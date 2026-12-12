@@ -72,6 +72,27 @@ async def owner_only(user: Account, db: Database):
 Owner = Annotated[User, Depends(owner_only)]
 
 
+def check_plex(token, selected):
+    try:
+        connector = PlexConnector(decrypt_value(token), server_id=selected.server_id if selected else None)
+        servers = connector.servers()
+    except Exception:
+        return False, "Cannot verify the Plex account. Check connectivity or reconnect Plex."
+    if not servers:
+        return False, "No Plex servers are available to this account."
+    if not selected and len(servers) > 1:
+        return False, "Choose a Plex server"
+    if selected and not any(s["id"] == selected.server_id for s in servers):
+        return False, "The selected Plex server is no longer available."
+    try:
+        libraries = connector.get_libraries()
+    except Exception:
+        return False, "Could not reach the Plex server. Check server access."
+    if not libraries or (selected and set(selected.libraries) - {lib["key"] for lib in libraries}):
+        return False, "Plex libraries are unavailable. Check library access and selection."
+    return True, "Server and libraries accessible."
+
+
 @router.get("/diagnostics")
 async def diagnostics(user: Account, db: Database):
     try:
@@ -106,13 +127,10 @@ async def diagnostics(user: Account, db: Database):
             checks.append(dict(name="Backup storage", ok=False, detail="Check the server backup directory."))
     if user.plex_token:
         try:
-            connector = PlexConnector(decrypt_value(user.plex_token), server_id=selected.server_id if selected else None)
-            libraries = await asyncio.wait_for(asyncio.to_thread(connector.get_libraries), timeout=25)
-            if selected and set(selected.libraries) - {lib["key"] for lib in libraries}:
-                raise ValueError
-            checks.append(dict(name="Plex", ok=True, detail="Server and libraries accessible."))
-        except Exception:
-            checks.append(dict(name="Plex", ok=False, detail="Check server selection and reconnect in Account."))
+            ok, detail = await asyncio.wait_for(asyncio.to_thread(check_plex, user.plex_token, selected), timeout=25)
+        except TimeoutError:
+            ok, detail = False, "Plex timed out. Check server access."
+        checks.append(dict(name="Plex", ok=ok, detail=detail, selection_needed=not ok))
     else:
         checks.append(dict(name="Plex", ok=None, detail="No linked account."))
     return {"checks": checks, "owner": owner}

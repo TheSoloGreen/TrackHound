@@ -90,3 +90,19 @@ async def test_choice_validated_and_identical_rating_keys_qualified_by_server(qu
     queue.app.dependency_overrides[get_current_user] = lambda: queue.other
     assert (await queue.client.get(url)).json()["selection"] is None
     assert (await queue.client.put(url, json=selection)).status_code == 422
+
+
+def test_diagnostics_distinguish_server_choice_from_access(monkeypatch):
+    from app.api.maintenance import check_plex
+    servers = [resource("a", movie("Test", "/films/test.mkv")), resource("b")]
+    monkeypatch.setattr(PlexConnector, "_resources", lambda self: servers)
+    assert check_plex("token", None) == (False, "Choose a Plex server")
+    assert not any(server.connect.called for server in servers)
+    assert check_plex("token", NS(server_id="a", libraries=["1"]))[0]
+    assert "libraries" in check_plex("token", NS(server_id="a", libraries=["2"]))[1]
+    servers.pop()
+    assert check_plex("token", None)[0]
+    servers[0].connect.side_effect = RuntimeError("private")
+    assert "reach" in check_plex("token", None)[1]
+    monkeypatch.setattr(PlexConnector, "servers", Mock(side_effect=ValueError("private")))
+    assert "verify" in check_plex("token", None)[1]

@@ -4,26 +4,19 @@ import { settingsApi, scanApi } from '../api/client'
 import { apiError } from '../api/errors'
 import type { PlexChoice, ScanLocation } from '../types'
 
-export default function PlexSelection() {
-  const [open, setOpen] = useState(false)
-  return <details className="file-action" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>Server, libraries &amp; folder mapping</summary>
-    {open && <ServerPicker />}
-  </details>
-}
-
-function ServerPicker() {
+export default function PlexSelection({ initiallyOpen = false }: { initiallyOpen?: boolean }) {
+  const [open, setOpen] = useState(initiallyOpen)
   const [draft, setDraft] = useState<PlexChoice>()
   const client = useQueryClient()
-  const { data, error, isLoading } = useQuery({queryKey: ['plexServers'],
+  const { data, error, isLoading } = useQuery({queryKey: ['plexServers'], retry: false,
     queryFn: async () => (await settingsApi.plex()).data })
   const current: PlexChoice = draft ?? data?.selection ?? {
     server_id: data?.servers.length === 1 ? data.servers[0].id : '', libraries: [], mappings: [],
   }
   const valid = !!data?.servers.some(server => server.id === current.server_id)
-  const sections = useQuery({queryKey: ['plexLibraries', current.server_id], enabled: valid,
+  const sections = useQuery({queryKey: ['plexLibraries', current.server_id], enabled: open && valid,
     queryFn: async () => (await settingsApi.libraries(current.server_id)).data })
-  const folders = useQuery<ScanLocation[]>({ queryKey: ['scanLocations'], enabled: valid,
+  const folders = useQuery<ScanLocation[]>({ queryKey: ['scanLocations'], enabled: open && valid,
     queryFn: async () => (await scanApi.getLocations()).data })
   const save = useMutation({ mutationFn: settingsApi.savePlex, onSuccess: async () => {
     await client.invalidateQueries({ queryKey: ['plexServers'] })
@@ -32,20 +25,31 @@ function ServerPicker() {
   const roots = Array.from(new Set(sections.data?.filter(section => current.libraries.includes(section.key))
     .flatMap(section => section.roots)))
   const issue = error || sections.error || folders.error || save.error
-  return <fieldset className="space-y-3" disabled={save.isPending}>
+  const needsChoice = data && !data.selection && data.servers.length > 1
+  const lostServer = data?.selection && !data.servers.some(s => s.id === data.selection?.server_id)
+  const missingLibrary = sections.data && current.libraries.some(key => !sections.data.some(s => s.key === key))
+  return <>
+    {needsChoice && !open && <button className="secondary" onClick={() => setOpen(true)}>Choose a Plex server</button>}
+    {lostServer && <p role="alert">The saved Plex server is unavailable. Choose another server.</p>}
+    {error && !open && <p role="alert">Cannot verify the Plex account. Check connectivity or reconnect Plex.</p>}
+    <details className="file-action" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary>Server, libraries &amp; folder mapping</summary>
+      {open && <fieldset className="space-y-3" disabled={save.isPending}>
     {isLoading && <p>Finding servers…</p>}
     {issue && <p role="alert">{apiError(issue, 'Could not load Plex. Check access and try again.')}</p>}
     {data && (data.servers.length ? <label className="block">Plex server
       <select className="field w-full" value={valid ? current.server_id : ''} onChange={e => change({
         server_id: e.target.value, libraries: [], mappings: [],
       })}>
-        <option value="">Choose a server</option>
+        <option value="">Choose a Plex server</option>
         {data.servers.map(server => <option value={server.id} key={server.id}>{server.name}</option>)}
       </select>
     </label> : <p>No servers available to this account.</p>)}
     {sections.isLoading && <p>Loading libraries…</p>}
     {sections.data && <>
-      <p>Use metadata from these libraries</p>
+      {missingLibrary && <p role="alert">A saved library is unavailable. Select the server again to reset the library list.</p>}
+      {missingLibrary && <button type="button" className="secondary" onClick={() => change({...current, libraries: [], mappings: []})}>Reset library selection</button>}
+      <p>{sections.data.length ? 'Use metadata from these libraries' : 'No libraries available on this server.'}</p>
       {sections.data.map(section => <label className="flex gap-2 items-center" key={section.key}>
         <input type="checkbox" checked={current.libraries.includes(section.key)} onChange={event => {
           const libraries = event.target.checked ? [...current.libraries, section.key] : current.libraries.filter(key => key !== section.key)
@@ -66,8 +70,10 @@ function ServerPicker() {
             <option key={folder.id} value={folder.id}>{folder.label} · {folder.path}</option>)}
         </select>
       </label>)}
-      <button className="primary" disabled={!current.libraries.length} onClick={() => save.mutate(current)}>Save Plex selection</button>
+      <button className="primary" disabled={!current.libraries.length || missingLibrary} onClick={() => save.mutate(current)}>Save Plex selection</button>
       {save.isSuccess && <p role="status">Saved. Your next library scan will use these paths.</p>}
     </>}
-  </fieldset>
+      </fieldset>}
+    </details>
+  </>
 }

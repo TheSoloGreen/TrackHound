@@ -5,7 +5,7 @@ import { apiError } from '../api/errors'
 import { formatServerDate } from '../utils/dates'
 import { sizeLabel } from '../utils/size'
 
-type Check = { name: string; ok: boolean | null; detail: string; free?: number }
+type Check = { name: string; ok: boolean | null; detail: string; free?: number; selection_needed?: boolean }
 type Backups = {owner: boolean; interval_days: number | null; retention: number; next_run?: string
   latest?: { id: number; status: string; error: string | null }
   items: {filename: string; size: number; sha256: string; created_at: string}[]}
@@ -40,6 +40,7 @@ export default function Maintenance() {
         <strong className={item.ok === false ? 'text-orange-700 dark:text-orange-300' : ''}>{item.name}</strong>
         {item.ok === false && <span>Needs attention</span>}
         <span>{item.detail}{item.free != null && ' · ' + sizeLabel(item.free) + ' free'}</span>
+        {item.selection_needed && <Link to="/account?section=plex" className="underline">Plex settings</Link>}
       </li>)}</ul>}
     </section>
     {isError && <p role="alert">Cannot load backup settings.</p>}
