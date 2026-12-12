@@ -166,12 +166,14 @@ def _build_media_file_response(mf: MediaFile) -> MediaFileResponse:
     )
 
 
-async def _refresh_media_file_analysis(db: AsyncSession, mf: MediaFile, current_user: User) -> None:
+async def _refresh_media_file_analysis(db: AsyncSession, mf: MediaFile, current_user: User, *,
+                                       release_snapshot=True) -> None:
     """Re-analyze one media file and refresh audio track + issue metadata."""
     analyzer = AudioAnalyzer()
     # Worker sessions use expire_on_commit=False. Release the read snapshot
     # before probing so queue admissions cannot invalidate a SQLite WAL upgrade.
-    await db.commit()
+    if release_snapshot:
+        await db.commit()
     try:
         before = await asyncio.to_thread(Path(mf.file_path).stat)
         refreshed_audio = require_successful_analysis(
@@ -1001,6 +1003,8 @@ async def reset_media_library(
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Reset scanned library data for the current user."""
+    from app.core.replacements import pause_all
+    await pause_all(db, current_user.id)
     media_deleted = (
         await db.execute(delete(MediaFile).where(MediaFile.user_id == current_user.id))
     ).rowcount or 0

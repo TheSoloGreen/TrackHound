@@ -9,7 +9,7 @@ import type { Job } from '../types'
 import { formatServerDate } from '../utils/dates'
 
 const labels: Record<Job['kind'], string> = {
-  backup: 'Catalog backup', hash: 'Exact duplicate check', batch: 'Reviewed batch', restore: 'Backup restore', scan: 'Library scan', rescan_file: 'File rescan', rescan_show: 'Title rescan',
+  replacement: 'Audio replacement', backup: 'Catalog backup', hash: 'Exact duplicate check', batch: 'Reviewed batch', restore: 'Backup restore', scan: 'Library scan', rescan_file: 'File rescan', rescan_show: 'Title rescan',
   language_tag: 'Language tag correction', default_audio: 'Default audio edit', remove_audio: 'Audio track removal',
   reevaluate: 'Cached audio reevaluation',
 }
@@ -39,6 +39,7 @@ export default function JobsPage() {
       <p className="text-sm text-gray-500">Queued {formatServerDate(job.created_at)}{job.finished_at && ` · Finished ${formatServerDate(job.finished_at)}`}</p>
       {job.progress.files_total !== undefined && <p>{job.progress.files_scanned || 0} / {job.progress.files_total} files processed</p>}
       {job.progress.current_file && job.status === 'running' && <p>{job.progress.current_file}</p>}
+      {job.kind === 'replacement' && <Link className="underline" to="/settings?section=integrations">Manage automatic requests</Link>}
       {job.kind === 'backup' && <Link className="underline" to="/settings?section=maintenance">Review catalog backups</Link>}
       {job.kind === 'hash' && <Link className="underline" to="/files?storage=1">Review storage</Link>}
       {job.kind === 'batch'  && <details className="text-sm">

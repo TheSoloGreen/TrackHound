@@ -131,6 +131,10 @@ export const settingsApi = {
   schedule: (id: number, interval_hours: number | null, incremental: boolean) =>
     api.put('/api/settings/schedules/' + id, {interval_hours, incremental}),
   notifications: (channel: string) => api.put('/api/settings/schedules/notifications', {channel}),
+  previewReplacements: (service: string, include_dubs: boolean, offset: number) =>
+    api.get('/api/settings/managers/' + service + '/replacements', { params: { include_dubs, offset } }),
+  setReplacements: (service: string, body: { enabled: boolean; include_dubs: boolean; confirmation?: string }) =>
+    api.put('/api/settings/managers/' + service + '/replacements', body),
   managers: () => api.get('/api/settings/managers'),
   connectManager: (service: string, body: { root: string; location_id: number; api_key: string }) =>
     api.put('/api/settings/managers/' + service, body),

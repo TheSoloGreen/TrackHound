@@ -1,7 +1,8 @@
-"""Verified, read-only managed library connections and cached title evidence."""
+"""Managed library connections, cached title evidence and explicit replacement consent."""
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Literal
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, SecretStr, field_validator
@@ -9,12 +10,13 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.auth import get_current_user
-from app.core import jobs
+from app.core import jobs, replacements
+from app.config import get_settings
 from app.core.encryption import decrypt_value, encrypt_value
 from app.core.managers import Manager, binding, endpoint
 from app.core.plex_settings import absolute_path
 from app.models.database import get_db
-from app.models.entities import User, Show, MediaFile, ScanLocation, ManagerConnection, ManagedTitle
+from app.models.entities import User, Show, MediaFile, ScanLocation, ManagerConnection, ManagedTitle, ReplacementPlan
 
 router = APIRouter(prefix="/managers")
 Account = Annotated[User, Depends(get_current_user)]
@@ -53,7 +55,10 @@ async def managers(user: Account, db: Database):
     for service in ("sonarr", "radarr"):
         item = await find_connection(db, user.id, service)
         base = endpoint(service)
-        result.append(dict(service=service, available=bool(base), connected=bool(item),
+        plan = await db.get(ReplacementPlan, item.id) if item else None
+        result.append(dict(replacement_access=get_settings().replacement_requests_enabled and await replacements.owner(db, user.id),
+                           automated=bool(plan), include_dubs=bool(plan and plan.include_dubs),
+                           service=service, available=bool(base), connected=bool(item),
                            changed=bool(item and (not base or item.endpoint_digest != binding(base))),
                            root=item.root if item else "", location_id=item.location_id if item else None))
     return result
@@ -165,3 +170,40 @@ async def refresh_title(show_id: int, user: Account, db: Database):
         saved.refreshed = datetime.now(timezone.utc).replace(tzinfo=None)
         await db.commit()
     return {"updated": True}
+
+
+class Automation(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled: bool
+    include_dubs: bool = False
+    confirmation: str | None = None
+
+
+@router.get("/{service}/replacements")
+async def preview_replacements(service: Service, user: Account, db: Database, include_dubs: bool = False,
+                               offset: int = 0):
+    conn = await find_connection(db, user.id, service)
+    if not conn:
+        raise HTTPException(404, "Connect the manager first.")
+    if not 0 <= offset <= 10000000:
+        raise HTTPException(400, "Invalid page.")
+    conn, folder = await replacements.context(db, user.id, conn.id)
+    return await replacements.preview(db, conn, folder, include_dubs, jobs.utcnow(), offset)
+
+
+@router.put("/{service}/replacements")
+async def set_replacements(service: Service, request: Automation, user: Account, db: Database):
+    async with jobs.job_manager.coordination:
+        conn = await find_connection(db, user.id, service)
+        if not conn:
+            raise HTTPException(404, "Connect the manager first.")
+        if request.enabled:
+            conn, folder = await replacements.context(db, user.id, conn.id)
+            if request.confirmation != replacements.preview_key(conn, folder, request.include_dubs):
+                raise HTTPException(409, "Preview this library and dub option again before enabling requests.")
+        await db.execute(delete(ReplacementPlan).where(ReplacementPlan.connection_id == conn.id))
+        if request.enabled:
+            db.add(ReplacementPlan(connection_id=conn.id, folder=folder, generation=uuid4().hex,
+                include_dubs=request.include_dubs, next_run=jobs.utcnow()))
+        await db.commit()
+    return {"enabled": request.enabled}
