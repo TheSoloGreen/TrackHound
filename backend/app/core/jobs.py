@@ -18,7 +18,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from app.core import catalog_backup, schedules
 from app.core.job_context import JobExecution, current_job
 from app.models.database import async_session_maker
-from app.models.entities import EditRecord, Job, MediaFile, ScanLocation, Show, User
+from app.models.entities import EditRecord, Job, MediaFile, ScanAlert, ScanLocation, Show, User
 from app.models.schemas import ScanStatus
 
 logger = logging.getLogger(__name__)
@@ -81,6 +81,15 @@ class JobManager:
 
     async def recover(self):
         async with async_session_maker() as db:
+            # The single worker commits its running backup job before taking
+            # either type of managed snapshot. On startup this marker means
+            # a restored catalog or a hard stop during a backup. Never replay
+            # queued work (including auto-fixing scans) from that database.
+            if await db.scalar(select(Job.id).where(Job.kind == "backup", Job.status == "running").limit(1)):
+                await db.execute(update(Job).where(Job.status == "queued").values(
+                    status="cancelled", active_key=None, finished_at=utcnow(),
+                    error="Catalog restored or backup interrupted. Review and resubmit this work."))
+                await db.execute(update(ScanAlert).where(ScanAlert.status == "pending").values(status="cancelled"))
             await db.execute(update(EditRecord).where(EditRecord.stage.in_(
                 ("writing", "replacing", "restoring"))).values(stage="interrupted"))
             for job in await db.scalars(select(Job).where(Job.kind == "scan", Job.status == "running")):
@@ -152,12 +161,12 @@ class JobManager:
             self.wake.clear()
             if time.monotonic() >= next_tick:
                 next_tick = time.monotonic() + 15
-                try:
-                    await schedules.run_due(self, utcnow())
-                    await catalog_backup.run_due(self, utcnow())
-                    await schedules.deliver_one(utcnow())
-                except Exception as exc:
-                    logger.warning("Scheduled work deferred (%s)", type(exc).__name__)
+                for action, args in ((schedules.run_due, (self,)), (catalog_backup.run_due, (self,)),
+                                     (schedules.deliver_one, ())):
+                    try:
+                        await action(*args, utcnow())
+                    except Exception as exc:
+                        logger.warning("Scheduled work deferred (%s, %s)", action.__module__, type(exc).__name__)
             if self.stopping:
                 break
             try:

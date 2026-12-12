@@ -50,6 +50,10 @@ def pg_snapshot(url, destination):
                        stdout=stream, stderr=subprocess.DEVNULL, timeout=3600)
         stream.flush()
         os.fsync(stream.fileno())
+    contents = subprocess.run(["pg_restore", "--list", str(destination)], capture_output=True,
+                              check=True, timeout=60).stdout
+    if not re.search(rb" TABLE DATA [^ ]+ media_files ", contents):
+        raise ValueError("Not a TrackHound catalog")
     # Decode the entire archive without connecting to a target database.
     subprocess.run(["pg_restore", "--exit-on-error", "--file=-", str(destination)],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=3600)
@@ -99,21 +103,27 @@ def snapshot():
         work.unlink(missing_ok=True)
 
 
-def expire(item):
-    """Never prune unregistered, modified, linked or non-catalog files."""
+def retain_or_expire(item, keep):
+    """Only count verified snapshots. Never prune unregistered, modified or linked files."""
     if not FILENAME.fullmatch(item.filename):
-        return False
+        return "review"
     path = directory() / item.filename
     try:
         info = path.lstat()
         if path.is_symlink() or not path.is_file() or info.st_nlink != 1 or info.st_size != item.size:
-            return False
-        if checksum(path) != item.sha256 or info.st_ino != path.lstat().st_ino:
-            return False
+            return "review"
+        if checksum(path) != item.sha256:
+            return "review"
+        after = path.lstat()
+        if ((info.st_dev, info.st_ino, info.st_mtime_ns) != (after.st_dev, after.st_ino, after.st_mtime_ns)
+                or after.st_nlink != 1 or path.is_symlink()):
+            return "review"
+        if keep:
+            return "kept"
         path.unlink()
     except FileNotFoundError:
         pass
-    return True
+    return "expired"
 
 
 async def run_due(manager, now):
@@ -148,13 +158,18 @@ async def execute(uid):
         await db.commit()
         plan = await db.get(BackupPlan, 1)
         keep = plan.retention if plan else DEFAULT_RETENTION
-        earlier = (await db.scalars(select(CatalogBackup).order_by(
-            CatalogBackup.created_at.desc(), CatalogBackup.id.desc()).offset(keep))).all()
+        earlier = (await db.scalars(select(CatalogBackup).where(CatalogBackup.filename != data["filename"])
+            .order_by(CatalogBackup.created_at.desc(), CatalogBackup.id.desc()))).all()
+        # The newly published, verified snapshot always occupies the first slot.
+        remaining = keep - 1
         await db.commit()
         for item in earlier:
             try:
-                if await asyncio.to_thread(expire, item):
+                state = await asyncio.to_thread(retain_or_expire, item, remaining > 0)
+                if state == "expired":
                     await db.delete(item)
+                elif state == "kept":
+                    remaining -= 1
                 else:
                     warnings += 1
             except (OSError, HTTPException):

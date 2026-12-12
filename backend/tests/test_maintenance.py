@@ -68,6 +68,7 @@ async def test_verified_scheduled_backup_and_conservative_retention(instance, mo
     assert sha256(original.read_bytes()).hexdigest() == first.result["sha256"]
     if q.engine.dialect.name == "sqlite":
         with closing(sqlite3.connect(original)) as copy:
+            assert copy.execute("SELECT status FROM jobs WHERE id = ?", (first.id,)).fetchone() == ("running",)
             assert copy.execute("PRAGMA integrity_check").fetchone() == ("ok",)
             assert copy.execute("SELECT filename FROM media_files").fetchone() == ("movie.mkv",)
     else:
@@ -119,3 +120,50 @@ async def test_diagnostics_show_owned_mount_status_and_hide_upstream_errors(inst
     q.app.dependency_overrides[get_current_user] = lambda: q.other
     result = (await q.client.get(URL + "/diagnostics")).json()
     assert not result["owner"] and not any(row["name"] in ("Movies", "Backup storage") for row in result["checks"])
+
+
+@pytest.mark.asyncio
+async def test_restored_catalog_never_dispatches_queued_edits_or_old_alerts(instance):
+    from app.models.entities import Job, ScanAlert
+    q = instance
+    now = jobs.utcnow()
+    async with q.sessions() as db:
+        backup = await q.manager.enqueue(db, q.user.id, "backup", {})
+    assert await q.manager.claim() == backup.id
+    async with q.sessions() as db:
+        for i, kind in enumerate(("scan", "batch", "language_tag", "restore", "default_audio", "remove_audio"), 1):
+            owner = q.user.id if kind == "scan" else q.other.id
+            await q.manager.enqueue(db, owner, kind, {"file_id": i})
+        db.add(ScanAlert(job_id=backup.id, channel="webhook", due=now))
+        await db.commit()
+    # A restored managed snapshot contains the committed running backup row.
+    await q.manager.recover()
+    await q.manager.recover()
+    assert await q.manager.claim() is None
+    async with q.sessions() as db:
+        work = (await db.scalars(select(Job).where(Job.id != backup.id))).all()
+        assert len(work) == 6
+        assert all(j.status == "cancelled" and not j.active_key and "resubmit" in j.error for j in work)
+        assert (await db.get(Job, backup.id)).status == "interrupted"
+        assert (await db.get(ScanAlert, backup.id)).status == "cancelled"
+    await enqueue_scan(q)
+    assert (await execute_next(q)).status == "completed"
+
+
+@pytest.mark.asyncio
+async def test_modified_snapshot_does_not_displace_a_good_copy(instance):
+    q = instance
+    assert (await q.client.put(BACKUPS, json=dict(interval_days=None, retention=2))).status_code == 200
+
+    async def backup():
+        assert (await q.client.post(BACKUPS)).status_code == 202
+        job = await execute_next(q)
+        return q.backups / job.result["filename"]
+
+    original, bad = await backup(), await backup()
+    with bad.open("r+b") as stream:
+        stream.write(b"changed")
+    latest = await backup()
+    assert original.exists() and latest.exists() and bad.read_bytes().startswith(b"changed")
+    assert (await backup()).exists()
+    assert not original.exists() and latest.exists() and bad.exists()
