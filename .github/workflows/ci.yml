@@ -68,7 +68,7 @@ jobs:
           python -m pip check
 
       - name: Install media tools for real MKV integration tests
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg mediainfo mkvtoolnix
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg mediainfo mkvtoolnix postgresql-client
 
       - name: Run backend tests
         env:
@@ -267,6 +267,46 @@ jobs:
           else:
               raise AssertionError("Cached policy job did not finish")
           PY
+      - name: Verify diagnostic probes and a queued SQLite backup in the running image
+        run: |
+          docker exec -i trackhound-smoke python - <<'PY'
+          import hashlib, json, pathlib, time, urllib.request
+          base = "http://localhost:8000/api"
+          def request(path, data=None):
+              with urllib.request.urlopen(base + path, data=data, timeout=30) as response:
+                  return json.load(response)
+          checks = request("/settings/maintenance/diagnostics")["checks"]
+          assert all(check["ok"] is not False for check in checks), checks
+          job = request("/settings/maintenance/backups", b"")
+          for attempt in range(60):
+              result = request("/jobs/" + str(job["id"]))
+              if result["status"] not in ("queued", "running"):
+                  break
+              time.sleep(0.25)
+          assert result["status"] == "completed", result
+          record = request("/settings/maintenance/backups")["items"][0]
+          path = pathlib.Path("/app/data/backups") / record["filename"]
+          assert hashlib.sha256(path.read_bytes()).hexdigest() == record["sha256"]
+          PY
+      - name: Restore a PostgreSQL snapshot into a second disposable database
+        run: |
+          docker run -d --name trackhound-pg-smoke -e POSTGRES_PASSWORD=ci-only-database -e POSTGRES_DB=catalog postgres:16-alpine
+          for attempt in $(seq 1 30); do
+            if docker exec trackhound-pg-smoke pg_isready -h 127.0.0.1 -U postgres -d catalog; then break; fi
+            sleep 1
+          done
+          docker exec trackhound-pg-smoke createdb -U postgres restored
+          docker exec trackhound-pg-smoke psql -U postgres -d catalog -v ON_ERROR_STOP=1 -c "CREATE TABLE media_files(id integer); INSERT INTO media_files VALUES (42)"
+          docker run --rm -i --network container:trackhound-pg-smoke -e SECRET_KEY -e ENCRYPTION_KEY \
+            -e DATABASE_URL=postgresql+asyncpg://postgres:ci-only-database@127.0.0.1:5432/catalog \
+            -e PGPASSWORD=ci-only-database trackhound:test python - <<'PY'
+          import subprocess
+          from app.core.catalog_backup import directory, snapshot
+          record = snapshot()
+          subprocess.run(["pg_restore", "--exit-on-error", "--no-owner", "--single-transaction",
+              "-h", "127.0.0.1", "-U", "postgres", "-d", "restored", str(directory() / record["filename"])], check=True)
+          PY
+          test "$(docker exec trackhound-pg-smoke psql -U postgres -d restored -Atc 'SELECT id FROM media_files')" = 42
       - name: Clean up smoke container
         if: always()
-        run: docker rm -f trackhound-smoke || true
+        run: docker rm -f trackhound-smoke trackhound-pg-smoke || true

@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     # Database - supports both SQLite and PostgreSQL
     # SQLite: sqlite+aiosqlite:///./data/trackhound.db
     # PostgreSQL: postgresql+asyncpg://user:pass@host:5432/dbname
+    catalog_backup_dir: str = './data/backups'
     database_url: str = "sqlite+aiosqlite:///./data/trackhound.db"
 
     # Security

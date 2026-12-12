@@ -122,6 +122,11 @@ export const mediaApi = {
 
 // Settings API
 export const settingsApi = {
+  diagnostics: () => api.get('/api/settings/maintenance/diagnostics'),
+  backups: () => api.get('/api/settings/maintenance/backups'),
+  saveBackups: (interval_days: number | null, retention: number) =>
+    api.put('/api/settings/maintenance/backups', {interval_days, retention}),
+  backupNow: () => api.post<{id: number}>('/api/settings/maintenance/backups'),
   schedules: () => api.get('/api/settings/schedules'),
   schedule: (id: number, interval_hours: number | null, incremental: boolean) =>
     api.put('/api/settings/schedules/' + id, {interval_hours, incremental}),

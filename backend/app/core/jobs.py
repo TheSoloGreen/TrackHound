@@ -15,7 +15,7 @@ from fastapi import HTTPException
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 
-from app.core import schedules
+from app.core import catalog_backup, schedules
 from app.core.job_context import JobExecution, current_job
 from app.models.database import async_session_maker
 from app.models.entities import EditRecord, Job, MediaFile, ScanLocation, Show, User
@@ -57,7 +57,7 @@ class JobManager:
         if count >= 100:
             raise HTTPException(429, "The work queue is full. Wait for existing jobs to finish.")
         job = Job(user_id=user_id, kind=kind, payload=payload,
-                  active_key=f"{kind}:{user_id}" if kind in ("scan", "reevaluate", "batch", "hash") else
+                  active_key=f"{kind}:{user_id}" if kind in ("scan", "reevaluate", "batch", "hash", "backup") else
                              f"file:{user_id}:{payload['file_id']}" if "file_id" in payload else
                              f"show:{user_id}:{payload['show_id']}")
         db.add(job)
@@ -109,7 +109,7 @@ class JobManager:
         self.stopping = True
         self.wake.set()
         # Do not abandon a native write in a thread. Its own execution deadline applies.
-        if self.execution and self.execution.kind not in EDITS:
+        if self.execution and self.execution.kind not in (*EDITS, 'backup'):
             self.execution.cancelled.set()
         interrupted = False
         try:
@@ -154,6 +154,7 @@ class JobManager:
                 next_tick = time.monotonic() + 15
                 try:
                     await schedules.run_due(self, utcnow())
+                    await catalog_backup.run_due(self, utcnow())
                     await schedules.deliver_one(utcnow())
                 except Exception as exc:
                     logger.warning("Scheduled work deferred (%s)", type(exc).__name__)
@@ -189,6 +190,8 @@ class JobManager:
                 outcome = "cancelled"
             elif kind == "scan":
                 result, outcome = await self.execute_scan(user_id, payload)
+            elif kind == "backup":
+                result, outcome = await catalog_backup.execute(user_id)
             elif kind == "hash":
                 from app.core.storage import hash_files
                 result, outcome = await hash_files(user_id, payload, self.save_progress)
@@ -364,6 +367,8 @@ class JobManager:
     async def cancel(self, db, job):
         if job.status not in ACTIVE:
             raise HTTPException(409, "This job has already finished.")
+        if job.status == "running" and job.kind == "backup":
+            raise HTTPException(409, "A backup is in progress. Wait for verification to finish.")
         if job.status == "running" and job.kind in EDITS:
             raise HTTPException(409, "A media edit is already running. It must finish safely; it cannot be cancelled mid-write.")
         job.cancel_requested = True

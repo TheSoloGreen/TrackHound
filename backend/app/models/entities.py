@@ -410,3 +410,23 @@ class ScanAlert(Base):
     status: Mapped[str] = mapped_column(String(16), default="pending")
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     due: Mapped[datetime] = mapped_column(DateTime, index=True)
+
+
+class BackupPlan(Base):
+    """The entire database has one backup schedule, controlled by its owner."""
+    __tablename__ = "backup_plan"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_backup_singleton"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    interval_days: Mapped[Optional[int]] = mapped_column(Integer)
+    retention: Mapped[int] = mapped_column(Integer, default=7)
+    next_run: Mapped[Optional[datetime]] = mapped_column(DateTime)
+
+
+class CatalogBackup(Base):
+    """Only verified, registered snapshots qualify for automatic retention."""
+    __tablename__ = "catalog_backups"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    filename: Mapped[str] = mapped_column(String(128), unique=True)
+    size: Mapped[int] = mapped_column(BigInteger)
+    sha256: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)

@@ -58,6 +58,7 @@ it('ignores malformed page/filter values and never follows external return links
 })
 
 function setupSettings() {
+  vi.spyOn(settingsApi, 'backups').mockResolvedValue({ data: {owner: false} } as never)
   vi.spyOn(settingsApi, 'getEvaluation').mockResolvedValue({ data: { policy_revision: 'test', files_total: 1,
     files_current: 1, files_pending: 0, files_needing_scan: 0, latest_job: null } } as never)
   vi.spyOn(settingsApi, 'get').mockResolvedValue({ data: settings } as never)

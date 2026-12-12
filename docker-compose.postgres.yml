@@ -16,6 +16,7 @@ services:
       - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:8080}
       - ENVIRONMENT=production
       - ALLOWED_PLEX_USER_IDS=${ALLOWED_PLEX_USER_IDS:-}
+      - CATALOG_BACKUP_DIR=${CATALOG_BACKUP_DIR:-/app/data/backups}
       - SCAN_WEBHOOK_URL=${SCAN_WEBHOOK_URL:-}
       - SCAN_WEBHOOK_TOKEN=${SCAN_WEBHOOK_TOKEN:-}
       - NTFY_URL=${NTFY_URL:-}

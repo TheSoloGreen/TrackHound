@@ -8,6 +8,7 @@ from sqlalchemy import select, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.auth import get_current_user
+from app.api.maintenance import router as maintenance_router
 from app.api.schedules import router as schedules_router
 from app.api.managers import router as managers_router
 from app.api.plex import router as plex_router
@@ -30,6 +31,7 @@ router.include_router(profiles_router)
 router.include_router(plex_router)
 router.include_router(managers_router)
 router.include_router(schedules_router)
+router.include_router(maintenance_router)
 
 async def set_user_preference(
     db: AsyncSession, user_id: int, key: str, value: str
