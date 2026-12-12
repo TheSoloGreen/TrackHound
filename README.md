@@ -308,4 +308,4 @@ Tips:
 
 ## License
 
-MIT
+[MIT](LICENSE) © 2026 TheSoloGreen and TrackHound contributors.
