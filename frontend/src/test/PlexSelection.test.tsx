@@ -20,3 +20,12 @@ it('presents discovered resources and maps a Plex root only to enabled folders',
   await userEvent.click(screen.getByText('Save Plex selection'))
   await waitFor(() => expect(save).toHaveBeenCalledWith({server_id: 'a', libraries: ['3'], mappings: [{root: '/tv', location_id: 4}]}, expect.anything()))
 })
+
+it('offers a direct choice for multiple servers and keeps selection explicit', async () => {
+  vi.spyOn(settingsApi, 'plex').mockResolvedValue({ data: { servers: [{id: 'a', name: 'A'}, {id: 'b', name: 'B'}] } } as never)
+  const libraries = vi.spyOn(settingsApi, 'libraries').mockClear()
+  renderWithClient(<PlexSelection />)
+  await userEvent.click(await screen.findByRole('button', { name: 'Choose a Plex server' }))
+  expect(screen.getByRole('combobox', { name: 'Plex server' })).toHaveValue('')
+  expect(libraries).not.toHaveBeenCalled()
+})

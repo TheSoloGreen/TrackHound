@@ -18,6 +18,26 @@ import { animeFilters, type AnimeFilter } from '../types'
 import type { MediaFile, PaginatedResponse, AudioTrackRemovalPlan, IssueCategory, MediaType } from '../types'
 import { apiError } from '../api/errors'
 
+function ReviewReasons({ file }: { file: MediaFile }) {
+  const issues = file.issues?.length ? file.issues : [{
+    code: 'legacy', message: file.issue_details || 'Recheck saved audio to identify the issue', details: {},
+  }]
+  return <div className="flex items-start gap-1.5 text-sm text-orange-800 dark:text-orange-300 max-w-sm [overflow-wrap:anywhere]">
+    <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+    <ul aria-label="Review reasons" className="space-y-1">
+      {issues.map(({ code, message, details }) => {
+        const info: Record<string, unknown> = details
+        const ids = Array.isArray(info.track_indices) ? info.track_indices : [info.track_index]
+        const numbers = ids.filter(Number.isInteger).map(n => '#' + n).join(', ')
+        const reason = code === 'UNKNOWN_LANGUAGE' ? 'Missing or unrecognized language tag'
+          : code === 'WRONG_DEFAULT' && message.endsWith('expected English') ? 'English audio available but not default'
+          : message
+        return <li key={code}>{numbers && <strong>{numbers} · </strong>}{reason}</li>
+      })}
+    </ul>
+  </div>
+}
+
 function AudioTrackBadge({ track }: { track: MediaFile['audio_tracks'][0] }) {
   const langColors: Record<string, string> = {
     en: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400',
@@ -203,7 +223,7 @@ export default function FilesPage() {
     removeAudioTracks.mutate({ file, keepTrackIndices })
   }
 
-  const roleLabel = (role?: string) => role === 'commentary' ? 'Commentary' : role === 'audio_description' ? 'Audio description' : 'Main audio'
+  const roleLabel = (role?: string) => role === 'music' ? 'Music only' : role === 'commentary' ? 'Commentary' : role === 'audio_description' ? 'Audio description' : 'Main audio'
   const handleDefaultAudio = (file: MediaFile) => {
     const selection = defaultTrackSelections[`${file.id}:${file.last_scanned}`]
     if (selection === undefined || selection === '') return
@@ -362,7 +382,7 @@ export default function FilesPage() {
                           className="text-left text-sm text-gray-900 dark:text-white max-w-sm min-w-0 [overflow-wrap:anywhere] font-medium">
                           {file.filename}
                           {mediaType === 'anime' && <span className="block mt-1 text-xs text-gray-500 dark:text-gray-400">
-                            {animeFilters[`dub_${file.dub_status ?? 'unknown'}`]} · {file.english_subtitles === 'embedded' || file.english_subtitles === 'external'
+                            {animeFilters[`dub_${file.dub_status ?? 'unknown'}`]} · {file.subtitle_tracks == null ? animeFilters.sub_unchecked : file.english_subtitles === 'embedded' || file.english_subtitles === 'external'
                               ? 'English subtitles (' + file.english_subtitles + ')' : animeFilters[`sub_${file.english_subtitles ?? 'unchecked'}`]}
                           </span>}
                         </button>
@@ -382,14 +402,7 @@ export default function FilesPage() {
                       </div>
                     </td>
                     <td className="px-4 py-3">
-                      {file.has_issues ? (
-                        <span className="flex items-center gap-1 text-sm text-orange-700 dark:text-orange-400">
-                          <AlertTriangle className="w-4 h-4" />
-                          Review
-                        </span>
-                      ) : (
-                        <span className="text-sm text-gray-500">OK</span>
-                      )}
+                      {file.has_issues ? <ReviewReasons file={file} /> : <span className="text-sm text-gray-500">OK</span>}
                     </td>
                     <td className="px-4 py-3">
                       {expandedFile === file.id ? (
@@ -407,14 +420,6 @@ export default function FilesPage() {
                             <strong>{file.profile_snapshot.name}</strong> ({file.profile_snapshot.source})<br />
                             <ProfileSummary rules={file.profile_snapshot} />
                           </> : <Link className="underline" to="/settings?section=preferences">account preferences</Link>}</p>
-                          {file.issue_details && (
-                            <div>
-                              <span className="text-sm font-medium text-red-700 dark:text-red-400">Issues:</span>
-                              {file.issues?.length ? <ul className="text-sm text-red-600 dark:text-red-400 list-disc pl-5">
-                                {file.issues.map((issue) => <li key={issue.code}>{issue.message}</li>)}
-                              </ul> : <p className="text-sm text-red-600 dark:text-red-400">{file.issue_details}</p>}
-                            </div>
-                          )}
                           <div>
                             <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Audio tracks</span>
                             <div className="mt-2 space-y-2">
@@ -422,6 +427,7 @@ export default function FilesPage() {
                                 <div key={track.id} className="flex flex-wrap items-center gap-2 text-sm">
                                   <span>#{track.track_index} · Tag: {track.language_raw || 'not tagged'}</span>
                                   <AudioTrackBadge track={track} />
+                                  {track.role && track.role !== 'main' && <span>{roleLabel(track.role)}</span>}
                                   {track.verified_language && <span>Verified</span>}
                                   <span className="text-gray-600 dark:text-gray-400">
                                     {track.codec} • {track.channel_layout || `${track.channels}ch`}
@@ -457,7 +463,8 @@ export default function FilesPage() {
                           </details>
                           <details className="file-action">
                             <summary>Subtitles · {file.subtitle_tracks?.length ?? 'Not checked'}</summary>
-                            {!file.subtitle_tracks ? <p>Rescan this file to see subtitle details.</p> :
+                            {!file.subtitle_tracks ? <p>Rescan this file to see subtitle details.
+                              {file.english_subtitles && ' Previous English subtitle result: ' + file.english_subtitles + '.'}</p> :
                               !file.subtitle_tracks.length ? <p>No subtitle tracks found.</p> :
                                 <ul className="space-y-2">{file.subtitle_tracks.map((track, i) => <li key={i}>
                                   <strong>{(track.language || 'und').toUpperCase()}</strong> · {track.source} · {track.format || 'Unknown format'}

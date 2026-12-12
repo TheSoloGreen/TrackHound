@@ -49,7 +49,7 @@ def test_special_tracks_never_satisfy_main_audio_or_automatic_selection():
     assert "MISSING_ENGLISH" in {issue.code for issue in issues}
     assert audio_role({"title": "Director's Cut"}) == "main"
     assert build_keep_audio_track_indices([{"index": 4, "language_raw": "not-a-language"}]) == [4]
-    assert "No track tagged English; audio language needs review" in PreferenceEngine().evaluate([
+    assert "Missing English audio track" in PreferenceEngine().evaluate([
         {"index": 0, "language": None, "title": "Commentary", "is_default": True}])
 
 
@@ -175,3 +175,24 @@ async def test_verifying_a_language_invalidates_an_otherwise_safe_removal(scanne
                     expected_policy_revision=revision, acknowledge_policy_warnings=True), user, db)
             assert stale.value.status_code == 409
         remove.assert_not_called()
+
+
+def test_supplementary_audio_never_supplies_dialogue_or_triggers_unknown_review():
+    from app.core.preference_engine import PreferenceEngine
+    from app.core.audio_policy import suggested_indices
+    from app.core.anime import dub_status
+    from app.core.audio_roles import select_main_track
+    engine = PreferenceEngine()
+    english = dict(index=0, language="en", is_default=True)
+    commentary = dict(index=1, language="en", title="Commentary by historian")
+    music = dict(index=2, language=None, title="Music-only track / Dolby Digital")
+    tracks = [english, commentary, music]
+    assert not engine.evaluate(tracks)
+    assert suggested_indices(engine, tracks, False) == [0, 1, 2]
+    assert not engine.evaluate([english, dict(commentary, language=None), dict(music, title="Isolated Score")])
+    assert engine.evaluate_detailed([english, dict(music, title="Stereo")])[0].details["track_indices"] == [2]
+    score = [dict(music, language="en", is_default=True)]
+    assert {i.code for i in engine.evaluate_detailed(score)} == {"MISSING_ENGLISH", "SPECIAL_DEFAULT"}
+    assert dub_status(score) == "unknown" and select_main_track(score, "en") is None
+    wrong = [dict(english, is_default=False), dict(index=3, language="fr", is_default=True), music]
+    assert [i.code for i in engine.evaluate_detailed(wrong)] == ["WRONG_DEFAULT"]

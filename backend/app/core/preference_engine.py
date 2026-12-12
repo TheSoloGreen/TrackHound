@@ -7,7 +7,7 @@ from typing import Optional
 from app.core.analyzer import normalize_language
 from app.core.audio_roles import audio_role
 
-EVALUATION_VERSION = 1
+EVALUATION_VERSION = 2
 
 
 @dataclass
@@ -73,7 +73,11 @@ class PreferenceEngine:
         main = [track for track in audio_tracks if audio_role(track) == "main"]
         languages = {normalize_language(track.get("language")) for track in main}
         all_languages = {normalize_language(track.get("language")) for track in audio_tracks}
-        unknown = None in all_languages
+        unknown_tracks = [t for t in main if not normalize_language(t.get("language"))]
+        unknown = bool(unknown_tracks)
+
+        def indices(tracks):
+            return [t["index"] for t in tracks if isinstance(t.get("index"), int)]
 
         def missing(language: str, code: str, message: str, *, dual=False):
             if language in languages:
@@ -82,9 +86,11 @@ class PreferenceEngine:
             if unknown:
                 message = f"No track tagged {name}; audio language needs review" + (" for dual audio (anime)" if dual else "")
             elif language in all_languages:
-                message = f"No main {name} audio track found (only commentary or audio description)" + (" for dual audio (anime)" if dual else "")
+                message = f"No main {name} audio track found (supplementary tracks only)" + (" for dual audio (anime)" if dual else "")
             issues.append(Issue("error", code, message,
-                                {"language": language, "needs_language_review": unknown, "main_audio_required": True}))
+                                {"language": language, "needs_language_review": unknown, "main_audio_required": True,
+                                 "track_indices": indices(unknown_tracks if unknown else
+                                    [t for t in audio_tracks if normalize_language(t.get("language")) == language])}))
 
         if self.profile:
             for language in self.profile.required_audio:
@@ -93,7 +99,8 @@ class PreferenceEngine:
             if self.profile.min_channels and not any(int(t.get("channels") or 0) >= self.profile.min_channels for t in main):
                 issues.append(Issue("warning", "LOW_CHANNEL_COUNT", f"No main track with at least {self.profile.min_channels} channels"))
             if self.profile.commentary == "review" and any(audio_role(t) == "commentary" for t in audio_tracks):
-                issues.append(Issue("warning", "COMMENTARY_REVIEW", "Review commentary tracks"))
+                issues.append(Issue("warning", "COMMENTARY_REVIEW", "Review commentary tracks",
+                                        {"track_indices": indices([t for t in audio_tracks if audio_role(t) == "commentary"])}))
         if not is_anime and self.preferences.require_english_non_anime:
             missing("en", "MISSING_ENGLISH", "Missing English audio track")
         if is_anime and self.preferences.require_japanese_anime:
@@ -102,7 +109,8 @@ class PreferenceEngine:
             missing("en", "MISSING_DUAL_ENGLISH", "Missing English audio for dual audio (anime)", dual=True)
             missing("ja", "MISSING_DUAL_JAPANESE", "Missing Japanese audio for dual audio (anime)", dual=True)
         if unknown:
-            issues.append(Issue("warning", "UNKNOWN_LANGUAGE", "Unknown or unrecognized audio language metadata"))
+            issues.append(Issue("warning", "UNKNOWN_LANGUAGE", "Unknown or unrecognized audio language metadata",
+                                {"track_indices": indices(unknown_tracks)}))
 
         if self.preferences.check_default_track:
             defaults = [track for track in audio_tracks if track.get("is_default")]
@@ -116,18 +124,22 @@ class PreferenceEngine:
                 language = normalize_language(track.get("language"))
                 role = audio_role(track)
                 if role != "main":
-                    issues.append(Issue("warning", "SPECIAL_DEFAULT", "Default audio is a commentary or audio description track",
+                    issues.append(Issue("warning", "SPECIAL_DEFAULT", "Default audio is " + {"music": "music only", "commentary": "commentary",
+                                        "audio_description": "audio description"}[role],
                                         {"track_index": track.get("index"), "role": role}))
                 if self.profile:
                     wanted = self.profile.default_language
                     if wanted and language != wanted:
-                        issues.append(Issue("warning", "WRONG_DEFAULT", f"Expected {wanted.upper()} as default audio"))
+                        issues.append(Issue("warning", "WRONG_DEFAULT", f"Expected {wanted.upper()} as default audio",
+                                            {"track_index": track.get("index")}))
                 elif is_anime and language not in ("en", "ja"):
                     issues.append(Issue("warning", "WRONG_DEFAULT_ANIME",
-                                        f"Default audio track is '{language or 'unknown'}', expected English or Japanese (anime)"))
+                                        f"Default audio track is '{language or 'unknown'}', expected English or Japanese (anime)",
+                                        {"track_index": track.get("index")}))
                 elif not is_anime and language != "en" and "en" in languages:
                     issues.append(Issue("warning", "WRONG_DEFAULT",
-                                        f"Default audio track is '{language or 'unknown'}', expected English"))
+                                        f"Default audio track is '{language or 'unknown'}', expected English",
+                                        {"track_index": track.get("index")}))
 
         if self.preferences.preferred_codecs:
             codecs = {str(track.get("codec") or "").casefold() for track in main if track.get("codec")}

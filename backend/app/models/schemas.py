@@ -239,7 +239,7 @@ class AudioTrackResponse(BaseModel):
     is_default: bool
     is_forced: bool
     title: Optional[str] = None
-    role: Literal["main", "commentary", "audio_description"] = "main"
+    role: Literal["main", "commentary", "audio_description", "music"] = "main"
 
 
 # ============== Media File Schemas ==============

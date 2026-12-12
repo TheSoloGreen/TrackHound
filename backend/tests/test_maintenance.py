@@ -109,6 +109,7 @@ async def test_diagnostics_show_owned_mount_status_and_hide_upstream_errors(inst
     q.user.plex_token = "synthetic-credential"
     def unavailable(*args):
         raise RuntimeError("https://untrusted.invalid?X-Plex-Token=synthetic-credential")
+    monkeypatch.setattr(maintenance.PlexConnector, "servers", lambda self: [{"id": "one"}])
     monkeypatch.setattr(maintenance.PlexConnector, "get_libraries", unavailable)
     response = await q.client.get(URL + "/diagnostics")
     assert response.status_code == 200

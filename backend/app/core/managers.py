@@ -1,4 +1,4 @@
-"""Sonarr and Radarr v3. No interactive URL entry, redirects or remote writes."""
+"""Sonarr and Radarr v3. Only opted-in replacements can submit a manager-selected release."""
 import asyncio
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -37,10 +37,17 @@ class Manager:
         self.key = token
 
     async def get(self, route, **params):
+        return await self._request("GET", route, params)
+
+    async def request_release(self, indexer_id, guid):
+        # Only a reference to a manager-cached result. Never supply URLs, override flags or a client.
+        return await self._request("POST", "release", {}, {"indexerId": positive(indexer_id), "guid": guid})
+
+    async def _request(self, method, route, params, body=None):
         try:
-            async with asyncio.timeout(25), httpx.AsyncClient(timeout=10, trust_env=False,
+            async with asyncio.timeout(45), httpx.AsyncClient(timeout=40 if route == "release" else 10, trust_env=False,
                     follow_redirects=False, headers={"X-Api-Key": self.key, "Accept": "application/json"}) as client:
-                async with client.stream("GET", self.base + "/api/v3/" + route, params=params) as response:
+                async with client.stream(method, self.base + "/api/v3/" + route, params=params, json=body) as response:
                     if response.status_code != 200:
                         raise ValueError
                     content = bytearray()

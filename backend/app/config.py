@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     scan_webhook_token: str = ""
     ntfy_url: str = ""
     ntfy_token: str = ""
+    replacement_requests_enabled: bool = False
     sonarr_url: str = ""
     radarr_url: str = ""
 

@@ -228,3 +228,26 @@ it('only reads file contents for duplicate checks after an explicit action', asy
   expect(hash).toHaveBeenCalledWith(16)
   expect(screen.queryByText('Delete')).not.toBeInTheDocument()
 })
+
+it('shows all actionable track reasons before expansion and retains them alongside details', async () => {
+  const file = { ...mediaFile, has_issues: true, issues: [
+    { code: 'UNKNOWN_LANGUAGE', details: { track_indices: [3] }, message: 'Unknown or unrecognized audio language metadata' },
+    { code: 'MULTIPLE_DEFAULTS', details: { track_indices: [1, 2] }, message: 'Multiple audio tracks are flagged as default' },
+  ], subtitle_tracks: null, english_subtitles: 'embedded', dub_status: 'missing' }
+  vi.mocked(mediaApi.getFiles).mockResolvedValue({ data: { items: [file], total: 1, pages: 1 } } as never)
+  renderWithClient(<MemoryRouter initialEntries={['/files?media_type=anime']}><FilesPage /></MemoryRouter>)
+  const reasons = await screen.findByRole('list', { name: 'Review reasons' })
+  expect(reasons).toHaveTextContent('#3 · Missing or unrecognized language tag')
+  expect(reasons).toHaveTextContent('#1, #2 · Multiple audio tracks')
+  expect(screen.getByText(/Missing English dub · Subtitles not checked/)).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: 'Audio details for movie.mkv' }))
+  expect(reasons).toBeVisible()
+  expect(screen.getByText(/Previous English subtitle result: embedded/)).toBeInTheDocument()
+})
+
+it('preserves legacy review text directly on the row', async () => {
+  const file = { ...mediaFile, has_issues: true, issue_details: 'No default audio track is flagged' }
+  vi.mocked(mediaApi.getFiles).mockResolvedValue({ data: { items: [file], total: 1, pages: 1 } } as never)
+  renderWithClient(<MemoryRouter><FilesPage /></MemoryRouter>)
+  expect(await screen.findByText(file.issue_details)).toBeVisible()
+})

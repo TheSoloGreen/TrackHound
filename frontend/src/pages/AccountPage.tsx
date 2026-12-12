@@ -80,9 +80,9 @@ export default function AccountPage() {
     </form>
     {(authRequired === false || !user?.must_change_password) && <div className="border-t pt-4 space-y-2">
       <h2 className="font-semibold">Optional Plex connection</h2>
-      <p>{user?.plex_connected ? 'Plex is connected. You can sign in with either method.' : 'Connect Plex to use its metadata and sign in to this same library with Plex.'}</p>
+      <p>{user?.plex_connected ? 'Plex account linked. You can sign in with either method.' : 'Connect Plex to use its metadata and sign in to this same library with Plex.'}</p>
       <button disabled={busy} onClick={connectPlex} className="rounded border px-4 py-2 disabled:opacity-50">{user?.plex_connected ? 'Reconnect Plex' : 'Connect Plex'}</button>
-      {user?.plex_connected && <PlexSelection />}
+      {user?.plex_connected && <PlexSelection initiallyOpen={new URLSearchParams(window.location.search).get("section") === "plex"} />}
     </div>}
   </section>
 }

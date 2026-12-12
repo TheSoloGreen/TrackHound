@@ -13,13 +13,14 @@ from app.models.schemas import IssueCategory
 
 
 AnimeFilter = Literal["dub_missing", "dub_available", "dub_unknown", "sub_missing", "sub_unknown", "sub_unchecked"]
+SUB_UNCHECKED = or_(MediaFile.subtitle_tracks.is_(None), MediaFile.english_subtitles.is_(None))
 ANIME_FILTERS = {
     "dub_missing": MediaFile.dub_status == "missing",
     "dub_available": MediaFile.dub_status == "available",
     "dub_unknown": or_(MediaFile.dub_status.is_(None), MediaFile.dub_status == "unknown"),
-    "sub_missing": MediaFile.english_subtitles == "missing",
-    "sub_unknown": MediaFile.english_subtitles == "unknown",
-    "sub_unchecked": MediaFile.english_subtitles.is_(None),
+    "sub_missing": and_(~SUB_UNCHECKED, MediaFile.english_subtitles == "missing"),
+    "sub_unknown": and_(~SUB_UNCHECKED, MediaFile.english_subtitles == "unknown"),
+    "sub_unchecked": SUB_UNCHECKED,
 }
 
 

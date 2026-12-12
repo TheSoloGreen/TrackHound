@@ -35,6 +35,18 @@ already deleted are cleaned up before foreign keys are enforced. Back up first;
 inspect legacy ownership before exposing a restored instance to additional users.
 Future schema changes require new revisions; do not edit applied revisions.
 
+## Post-upgrade checklist
+
+Before replacing the image, finish Jobs and follow [the backup steps above](#before-upgrading-an-existing-installation). Preserve the previous image digest, database, `SECRET_KEY` and `ENCRYPTION_KEY` together. Keep a separate copy of your media. Leave `MEDIA_WRITES_ENABLED=false` and `REPLACEMENT_REQUESTS_ENABLED=false` during verification.
+
+1. Compare `/api/info` and the footer with the version and commit in the GitHub release. Verify the title and file counts. A completed job dated before this container started describes an earlier build.
+2. Review **Settings → Sign-in**. With login disabled, anyone who can reach the app acts as the owner. Limit access to trusted clients and require login before sharing with other users.
+3. In **Settings → Maintenance**, run diagnostics. Check the database, tools, backup storage, free space and each enabled mount. Confirm files are actually present on network shares. If Plex is linked, use **Account → Server, libraries & folder mapping** to select the intended server when several are available. Check the libraries, save and rerun diagnostics.
+4. Choose **Back up now**. Check the job completed and find its timestamp, size and SHA-256 in **Backup records**. Verify a separate copy against that checksum and rehearse recovery in isolation. You can leave scheduling off or choose a repeat interval and retention count under **Schedule**. Daily with seven copies is one option.
+5. In **Overview**, select **Full scan** and **Start Scan** after checking mounts. A manual scan can reconcile absent catalog paths. In **Jobs**, check the new job’s start time, status, errors and warnings. Inspect **Scan history → English audio added** for newly detected dubs. A first scan may have no earlier evidence for comparison.
+6. Check **Overview → Subtitles not checked** if present. Follow the count to the affected files and inspect **Subtitles** on a sample file. An empty inventory means the scan found no tracks. An unchecked inventory still needs a physical scan. **Settings → Maintenance → Audio checks** can recheck stored audio without reading media.
+7. Sonarr, Radarr and webhook or ntfy notifications are optional. Configure each only if wanted in **Integrations** or **Schedules**. A disconnected optional service is expected on a local-only installation.
+
 ## Durable jobs
 
 Run exactly one application process/container per catalog. The supplied Docker
@@ -113,7 +125,7 @@ schedules and alerts before decommissioning an account.
 
 ## Optional library services
 
-- **Plex** connects through Account. In **Settings → Integrations**, select the
+- **Plex** connects through Account. In **Account → Server, libraries & folder mapping**, select the
   intended server, libraries and local folder mappings. Choose a server explicitly
   if several are available. Verify that the mapped paths identify the same files
   on both systems. Recheck a few matches after a full scan.
@@ -126,7 +138,22 @@ schedules and alerts before decommissioning an account.
   or [Radarr](https://radarr.video/docs/api/) context. TrackHound uses GET requests
   to the manager, maps local paths and records provider IDs, external IDs and file
   quality. Sonarr gaps include monitored episodes that have aired. The result is a
-  snapshot. No manager searches, downloads, changes or deletions are requested.
+  snapshot. These lookups stay read-only. Automatic replacement is a separate opt-in.
+
+## Automatic audio replacements
+
+**Off by default.** Sonarr or Radarr can download and replace media even if TrackHound has read-only mounts. Keep independent backups and review the manager’s upgrade, quality and recycling settings first. Use trusted services and protect access to TrackHound. Anyone with access to a shared owner session can approve requests when the server permits them.
+
+1. Connect the manager and map the intended remote root to an enabled TrackHound folder. Run a full scan first. For owner access to this feature, set `REPLACEMENT_REQUESTS_ENABLED=true` and recreate the container.
+2. Open **Settings → Integrations** and expand the manager. Optionally enable the anime dub choice. With Sub first, Japanese dialogue and English subtitles remain required and missing English dubs stay outside Review. The separate dub choice lets the manager seek releases declaring both Japanese and English audio.
+3. Choose **Preview eligible files**. This checks local evidence only. Review the candidates and skips. **Enable library requests** applies to current and future files throughout that mapping. Changing the dub choice requires a new preview.
+4. **Jobs → Audio replacement** reports the filename, missing languages and search or verification outcome. Turn off requests in **Integrations** to stop future checks. Manage any download already submitted in the manager.
+
+Each enabled connection runs at most one scheduled check per hour, starting after approval. The worker rotates through local candidates and checks pending imports first. It requires explicit language tags or verified dialogue languages. Track titles alone cannot authorize a request or verify an import. It skips uncertain main languages and files with adequate dialogue, including files that only need a different default. It requires a current file identity, an exact mapped path and stable manager IDs. Sonarr requests are restricted to a single monitored episode. Season packs and ambiguous matches are skipped.
+
+The worker checks the queue and examines the manager’s prioritized release results. It accepts only an approved, downloadable, mapped candidate declaring all required audio languages. It submits the manager’s existing release reference with no override. See the [Sonarr release API](https://github.com/Sonarr/Sonarr/blob/develop/src/Sonarr.Api.V3/Indexers/ReleaseController.cs) and [Radarr release API](https://github.com/Radarr/Radarr/blob/develop/src/Radarr.Api.V3/Indexers/ReleaseController.cs). A manager that rejects all upgrades under its quality rules will yield no request. Language labels are estimates. Only the subsequent file scan can check the actual imported tags and subtitle inventory.
+
+Connection and mapping checks back off for 12 hours without spending a search. After a search miss, the same file and policy have a seven-day cooldown and at most three searches. Pending submissions, including ambiguous responses, are checked for up to 72 hours without resubmitting. A new managed file must appear before TrackHound rescans it. Check the manager and Jobs if the file is still unsuitable or cannot be verified. TrackHound does not delete the original or control the manager’s import process. Reconnecting a manager, resetting the catalog or recovering a managed snapshot disables automatic requests. Review the library before opting in again.
 
 ## Cached policy reevaluation
 

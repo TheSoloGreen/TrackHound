@@ -135,6 +135,7 @@ main :is(button,select) { overflow-wrap: anywhere; }
   .files-table tr:not([id]) td:first-child { grid-column: 1/3; }
   .files-table tr:not([id]) td:last-child { grid-column: 3; grid-row: 1; }
   .files-table tr:not([id]) td:nth-child(3) { padding-left: 28px; }
+  .files-table tr:not([id]) td:nth-child(4):has(ul) { grid-column: 1 / -1; padding-left: 28px; min-width: 0; }
   .files-table tr[id] > td { padding: 14px; }
   .file-filters { display: grid; grid-template-columns: 1fr 1fr; }
   .file-filters > :is(div,select:nth-child(3)) { grid-column: span 2; }

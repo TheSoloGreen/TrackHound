@@ -15,7 +15,7 @@ from fastapi import HTTPException
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 
-from app.core import catalog_backup, schedules
+from app.core import catalog_backup, schedules, replacements
 from app.core.job_context import JobExecution, current_job
 from app.models.database import async_session_maker
 from app.models.entities import EditRecord, Job, MediaFile, ScanAlert, ScanLocation, Show, User
@@ -57,7 +57,7 @@ class JobManager:
         if count >= 100:
             raise HTTPException(429, "The work queue is full. Wait for existing jobs to finish.")
         job = Job(user_id=user_id, kind=kind, payload=payload,
-                  active_key=f"{kind}:{user_id}" if kind in ("scan", "reevaluate", "batch", "hash", "backup") else
+                  active_key=f"{kind}:{user_id}" if kind in ("scan", "reevaluate", "batch", "hash", "backup", "replacement") else
                              f"file:{user_id}:{payload['file_id']}" if "file_id" in payload else
                              f"show:{user_id}:{payload['show_id']}")
         db.add(job)
@@ -89,6 +89,7 @@ class JobManager:
                 await db.execute(update(Job).where(Job.status == "queued").values(
                     status="cancelled", active_key=None, finished_at=utcnow(),
                     error="Catalog restored or backup interrupted. Review and resubmit this work."))
+                await replacements.pause_all(db)
                 await db.execute(update(ScanAlert).where(ScanAlert.status == "pending").values(status="cancelled"))
             await db.execute(update(EditRecord).where(EditRecord.stage.in_(
                 ("writing", "replacing", "restoring"))).values(stage="interrupted"))
@@ -162,7 +163,7 @@ class JobManager:
             if time.monotonic() >= next_tick:
                 next_tick = time.monotonic() + 15
                 for action, args in ((schedules.run_due, (self,)), (catalog_backup.run_due, (self,)),
-                                     (schedules.deliver_one, ())):
+                                     (replacements.run_due, (self,)), (schedules.deliver_one, ())):
                     try:
                         await action(*args, utcnow())
                     except Exception as exc:
@@ -206,6 +207,8 @@ class JobManager:
                 result, outcome = await self.execute_scan(user_id, payload)
             elif kind == "backup":
                 result, outcome = await catalog_backup.execute(user_id)
+            elif kind == "replacement":
+                result, outcome = await replacements.execute(user_id, payload)
             elif kind == "hash":
                 from app.core.storage import hash_files
                 result, outcome = await hash_files(user_id, payload, self.save_progress)

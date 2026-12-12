@@ -447,7 +447,8 @@ def test_anime_track_evidence():
 
 
 @pytest.mark.asyncio
-async def test_subtitle_upgrade_probes_only_unchecked_anime(library, monkeypatch):
+@pytest.mark.parametrize("legacy", [None, "embedded", "missing", "unknown"])
+async def test_subtitle_upgrade_probes_only_unchecked_anime(library, monkeypatch, legacy):
     from app.core.reevaluation import evaluation_status
     await settings(library, anime_detection={"anime_folder_keywords": ["anime"]},
                    audio_preferences={"require_dual_audio_anime": False, "require_english_subtitles_anime": True})
@@ -456,13 +457,22 @@ async def test_subtitle_upgrade_probes_only_unchecked_anime(library, monkeypatch
     await run(library)
     async with library.sessions() as db:
         for row in await db.scalars(select(MediaFile)):
-            row.english_subtitles = row.external_subtitles = None
+            row.english_subtitles = legacy
+            row.subtitle_tracks = None
         await db.commit()
         assert (await evaluation_status(db, library.user.id)).files_needing_scan == 1
+        counts = (await media.get_dashboard_stats(library.user, db)).anime_counts
+        assert counts["sub_unchecked"] == 1 and not counts["sub_missing"] and not counts["sub_unknown"]
+        page = await media.list_media_files(library.user, db, anime_filter="sub_unchecked")
+        assert page.total == 1 and page.items[0].subtitle_tracks is None
     probe = Mock(return_value=dict(JAPANESE, embedded_subtitles="embedded"))
     monkeypatch.setattr(scanning.AudioAnalyzer, "analyze", probe)
     await run(library, incremental=True)
     probe.assert_called_once_with(str(episode))
+    async with library.sessions() as db:
+        assert (await evaluation_status(db, library.user.id)).files_needing_scan == 0
+        counts = (await media.get_dashboard_stats(library.user, db)).anime_counts
+        assert counts["sub_unchecked"] == 0 and counts["dub_missing"] == 1
     assert not (await files(library))[0].has_issues
 
 

@@ -1,6 +1,8 @@
 # Library review regression checks
 
-## 1.0.0 release checklist
+## 1.1.0 release checklist
+
+Follow the [post-upgrade checklist](OPERATIONS.md#post-upgrade-checklist). Test automatic requests against simulated managers only. Verify a missing language, a locally fixable default, an untagged score, an uncertain main track, a pending download, a failed submission and an imported file that still lacks required dialogue. Confirm opt-out prevents new requests.
 
 Use a disposable database and media copies. Keep real credentials and production
 paths out of screenshots, fixtures and logs. Make a pre-upgrade backup, preserve
@@ -9,7 +11,7 @@ for stop, restore and rollback steps.
 
 ### Read-only checks
 
-1. Verify `/api/info` and the footer show **1.0.0** and the intended revision.
+1. Verify `/api/info` and the footer show **1.1.0** and the intended revision.
    Check the expected sign-in mode. In a new shared instance all reachable clients
    act as owner. With login enabled, use two test accounts and verify that saved
    views, files, exports, jobs, mappings and profile assignments are isolated.

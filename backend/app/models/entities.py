@@ -430,3 +430,26 @@ class CatalogBackup(Base):
     size: Mapped[int] = mapped_column(BigInteger)
     sha256: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+
+class ReplacementPlan(Base):
+    __tablename__ = "replacement_plans"
+    connection_id: Mapped[int] = mapped_column(ForeignKey("manager_connections.id", ondelete="CASCADE"), primary_key=True)
+    generation: Mapped[str] = mapped_column(String(32))
+    folder: Mapped[str] = mapped_column(Text)
+    include_dubs: Mapped[bool] = mapped_column(Boolean)
+    after_id: Mapped[int] = mapped_column(Integer, default=0)
+    next_run: Mapped[datetime] = mapped_column(DateTime, index=True)
+
+
+class ReplacementAttempt(Base):
+    """Survives job pruning and rescans. A lost POST response is never blindly replayed."""
+    __tablename__ = "replacement_attempts"
+    connection_id: Mapped[int] = mapped_column(ForeignKey("manager_connections.id", ondelete="CASCADE"), primary_key=True)
+    file_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source: Mapped[dict] = mapped_column(JSON)
+    target: Mapped[Optional[dict]] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(24))
+    searches: Mapped[int] = mapped_column(Integer)
+    due: Mapped[datetime] = mapped_column(DateTime, index=True)
+    expires: Mapped[datetime] = mapped_column(DateTime)
