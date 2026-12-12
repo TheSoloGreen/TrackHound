@@ -122,6 +122,12 @@ export const mediaApi = {
 
 // Settings API
 export const settingsApi = {
+  managers: () => api.get('/api/settings/managers'),
+  connectManager: (service: string, body: { root: string; location_id: number; api_key: string }) =>
+    api.put('/api/settings/managers/' + service, body),
+  disconnectManager: (service: string) => api.delete('/api/settings/managers/' + service),
+  managedTitle: (id: number) => api.get('/api/settings/managers/title/' + id),
+  refreshManaged: (id: number) => api.post('/api/settings/managers/title/' + id + '/refresh'),
   plex: () => api.get<{ servers: {id: string; name: string}[]; selection: PlexChoice | null }>('/api/settings/plex'),
   libraries: (server_id: string) => api.get<{key: string; title: string; type: string; roots: string[]}[]>(
     '/api/settings/plex/libraries', { params: { server_id } }),

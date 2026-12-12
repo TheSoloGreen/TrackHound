@@ -48,6 +48,10 @@ class Settings(BaseSettings):
     # Initial local account (only used when no local credentials exist).
     initial_admin_password_file: str = "./data/initial-admin-password"
 
+    # Only the instance administrator can designate outbound service origins.
+    sonarr_url: str = ""
+    radarr_url: str = ""
+
     # Plex OAuth
     plex_client_identifier: str = "trackhound"
     plex_product: str = "TrackHound"

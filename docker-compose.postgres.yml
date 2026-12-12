@@ -16,6 +16,8 @@ services:
       - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:8080}
       - ENVIRONMENT=production
       - ALLOWED_PLEX_USER_IDS=${ALLOWED_PLEX_USER_IDS:-}
+      - SONARR_URL=${SONARR_URL:-}
+      - RADARR_URL=${RADARR_URL:-}
       - MEDIA_WRITES_ENABLED=${MEDIA_WRITES_ENABLED:-false}
     depends_on:
       db:

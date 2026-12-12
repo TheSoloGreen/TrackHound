@@ -371,3 +371,25 @@ class ScanOutcome(Base):
     new_count: Mapped[int] = mapped_column(Integer, default=0)
     resolved_count: Mapped[int] = mapped_column(Integer, default=0)
     dub_arrived: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class ManagerConnection(Base):
+    __tablename__ = "manager_connections"
+    __table_args__ = (UniqueConstraint("user_id", "service", name="uq_manager_owner_service"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    service: Mapped[str] = mapped_column(String(8))
+    endpoint_digest: Mapped[str] = mapped_column(String(64))
+    credential: Mapped[str] = mapped_column(Text)
+    root: Mapped[str] = mapped_column(Text)
+    location_id: Mapped[int] = mapped_column(ForeignKey("scan_locations.id", ondelete="CASCADE"))
+
+
+class ManagedTitle(Base):
+    __tablename__ = "managed_titles"
+    show_id: Mapped[int] = mapped_column(ForeignKey("shows.id", ondelete="CASCADE"), primary_key=True)
+    connection_id: Mapped[int] = mapped_column(ForeignKey("manager_connections.id", ondelete="CASCADE"), index=True)
+    remote_id: Mapped[int] = mapped_column(Integer)
+    external_id: Mapped[Optional[int]] = mapped_column(Integer)
+    snapshot: Mapped[dict] = mapped_column(JSON)
+    refreshed: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)

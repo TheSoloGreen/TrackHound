@@ -1,3 +1,4 @@
+import { ManagedTitle } from '../components/Managers'
 import PlexMatch from '../components/PlexMatch'
 import { ProfileChoice } from '../components/Profiles'
 import { useParams, Link, useLocation, useSearchParams } from 'react-router-dom'
@@ -260,6 +261,7 @@ export default function ShowDetailPage() {
         </div>
       </div>
 
+      <ManagedTitle id={show.id} />
       {queuedJob && <p role="status" className="text-sm text-orange-700 dark:text-orange-400">Job #{queuedJob} queued. <Link className="underline" to="/jobs">View progress and results in Jobs</Link>.</p>}
       {rescanError && (
         <div className="p-4 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-lg">
