@@ -1,8 +1,16 @@
 import { Fragment, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
+import StorageReview, { Reduction } from '../components/StorageReview'
+import { sizeLabel } from '../utils/size'
+import PlexMatch from '../components/PlexMatch'
+import BatchReview from '../components/BatchReview'
+import ReviewFilters, { extraFilters } from '../components/ReviewFilters'
+import { ProfileSummary } from '../components/Profiles'
+import VerifyLanguage from '../components/VerifyLanguage'
 import LanguageReview from '../components/LanguageReview'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Search, AlertTriangle, FileVideo, ChevronDown, ChevronUp, Download, RefreshCw, Trash2 } from 'lucide-react'
+import { downloadFiles } from '../api/download'
 import { mediaApi } from '../api/client'
 import { refreshLibrary } from '../api/cache'
 import { useDebounce } from '../hooks/useDebounce'
@@ -111,23 +119,24 @@ export default function FilesPage() {
     onError: showActionError,
   })
 
+  const extra = extraFilters(params)
+  const filters = {
+    ...extra,
+    search: debouncedSearch || undefined, has_issues: hasIssues, issue_category: issueCategory,
+    media_type: mediaType, anime_filter: animeFilter, file_id: fileId,
+  }
   const { data, isLoading, error } = useQuery<PaginatedResponse<MediaFile>>({
-    queryKey: ['files', page, debouncedSearch, hasIssues, issueCategory, mediaType, animeFilter, fileId],
-    queryFn: async () => {
-      const response = await mediaApi.getFiles({
-        page,
-        page_size: 25,
-        search: debouncedSearch || undefined,
-        has_issues: hasIssues,
-        issue_category: issueCategory,
-        media_type: mediaType,
-        anime_filter: animeFilter,
-        file_id: fileId,
-      })
-      return response.data
-    },
+    queryKey: ['files', page, filters],
+    queryFn: async () => (await mediaApi.getFiles({ ...filters, page, page_size: 25 })).data,
   })
 
+  const storage = params.get('storage') === '1'
+  const [batch, setBatch] = useState(false)
+  const [checked, setChecked] = useState<number[] | null>([])
+  const currentFilters = { ...filters, search: searchDraft || undefined }
+  const updatingSearch = searchDraft !== debouncedSearch
+  const scope = JSON.stringify(currentFilters)
+  useEffect(() => { setChecked([]); setBatch(false) }, [scope])
   const expandedMediaFile = data?.items.find((file) => file.id === expandedFile)
   const previewKeepIndices = expandedMediaFile ? trackKeepSelections[`${expandedMediaFile.id}:${expandedMediaFile.last_scanned}`] : undefined
   const { data: removalPlan, isFetching: planLoading, error: planError } = useQuery<AudioTrackRemovalPlan>({
@@ -140,30 +149,10 @@ export default function FilesPage() {
   const handleExport = async (format: 'csv' | 'json' = 'csv') => {
     try {
       setActionError(null)
-      const response = await mediaApi.exportFiles({
-        format,
-        has_issues: hasIssues,
-        issue_category: issueCategory,
-        media_type: mediaType,
-        anime_filter: animeFilter,
-        file_id: fileId,
-        search: debouncedSearch || undefined,
-      })
-
-      const blob = new Blob([response.data], {
-        type: format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8',
-      })
-      const url = window.URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      const timestamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
-      link.href = url
-      link.download = `trackhound-files-${timestamp}.${format}`
-      document.body.appendChild(link)
-      link.click()
-      document.body.removeChild(link)
-      window.URL.revokeObjectURL(url)
-    } catch {
-      setActionError('Failed to export files. Please try again.')
+      await downloadFiles(currentFilters, format)
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return
+      setActionError('Failed to export files. Check the filters and try again.')
     }
   }
 
@@ -307,14 +296,27 @@ export default function FilesPage() {
           <option value="">All anime tracks</option>
           {Object.entries(animeFilters).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select>}
-        {(search || issueCategory || mediaType || hasIssues !== undefined) &&
-          <button onClick={() => update({ search: undefined, issue_category: undefined, anime_filter: undefined, media_type: undefined, has_issues: undefined, page: undefined })} className="text-sm text-orange-600 px-2">Clear filters</button>}
+        {(search || issueCategory || mediaType || hasIssues !== undefined || Object.values(extra).some(Boolean)) &&
+          <button onClick={() => setParams({})} className="text-sm text-orange-600 px-2">Clear filters</button>}
       </div>
+
+      <div className="flex flex-wrap gap-2 items-start">
+        <div className="w-full min-w-0 md:flex-1"><ReviewFilters filters={currentFilters} /></div>
+        <button className="secondary text-sm" aria-expanded={storage} onClick={() => update({ storage: storage ? undefined : '1' })}>
+          {storage ? 'Close storage' : 'Storage'}
+        </button>
+        <button className="secondary text-sm" aria-expanded={batch} disabled={updatingSearch} onClick={() => { setChecked([]); setBatch(!batch) }}>
+          {batch ? 'Exit selection' : 'Select files'}
+        </button>
+      </div>
+      {storage && <StorageReview />}
+      {batch && !updatingSearch && data && <BatchReview key={scope} filters={filters} checked={checked} select={setChecked} total={data.total}
+        done={id => { setBatch(false); setChecked([]); setQueuedJob(id) }} />}
 
       {/* Error message */}
       {error && (
         <div className="p-4 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-lg">
-          <p className="text-sm text-red-700 dark:text-red-400">Failed to load files. Please try again.</p>
+          <p className="text-sm text-red-700 dark:text-red-400">{apiError(error, 'Failed to load files. Please try again.')}</p>
         </div>
       )}
 
@@ -351,6 +353,9 @@ export default function FilesPage() {
                   >
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2">
+                        {batch && <input type="checkbox" aria-label={'Select ' + file.filename} disabled={checked === null}
+                          checked={checked === null || checked.includes(file.id)} onClick={e => e.stopPropagation()}
+                          onChange={e => setChecked(e.target.checked ? [...(checked ?? []), file.id] : checked?.filter(id => id !== file.id) ?? [])} />}
                         <FileVideo className="w-5 h-5 text-gray-400 flex-shrink-0" />
                         <button type="button" aria-label={`Audio details for ${file.filename}`} aria-expanded={expandedFile === file.id}
                           aria-controls={`file-details-${file.id}`}
@@ -398,6 +403,10 @@ export default function FilesPage() {
                     <tr id={`file-details-${file.id}`} className="bg-gray-50 dark:bg-gray-700/30">
                       <td colSpan={5} className="px-4 py-4">
                         <div className="space-y-3">
+                          <p className="text-sm">Last checked with {file.profile_snapshot ? <>
+                            <strong>{file.profile_snapshot.name}</strong> ({file.profile_snapshot.source})<br />
+                            <ProfileSummary rules={file.profile_snapshot} />
+                          </> : <Link className="underline" to="/settings?section=preferences">account preferences</Link>}</p>
                           {file.issue_details && (
                             <div>
                               <span className="text-sm font-medium text-red-700 dark:text-red-400">Issues:</span>
@@ -413,8 +422,10 @@ export default function FilesPage() {
                                 <div key={track.id} className="flex flex-wrap items-center gap-2 text-sm">
                                   <span>#{track.track_index} · Tag: {track.language_raw || 'not tagged'}</span>
                                   <AudioTrackBadge track={track} />
+                                  {track.verified_language && <span>Verified</span>}
                                   <span className="text-gray-600 dark:text-gray-400">
                                     {track.codec} • {track.channel_layout || `${track.channels}ch`}
+                                    {track.estimated_bytes ? ' · ~' + sizeLabel(track.estimated_bytes) : null}
                                     {track.bitrate && ` • ${Math.round(track.bitrate / 1000)}kbps`}
                                     {track.title && ` • "${track.title}"`}
                                   </span>
@@ -437,12 +448,25 @@ export default function FilesPage() {
                           </div>
                           <details className="file-action">
                             <summary>File information</summary>
+                            <PlexMatch match={file.plex_match} />
                           <div>
                             <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Full Path:</span>
                             <p className="text-sm text-gray-500 dark:text-gray-400 break-all">{file.file_path}</p>
                           </div>
                             <p className="text-sm">{formatFileSize(file.file_size)} · {file.container_format}</p>
                           </details>
+                          <details className="file-action">
+                            <summary>Subtitles · {file.subtitle_tracks?.length ?? 'Not checked'}</summary>
+                            {!file.subtitle_tracks ? <p>Rescan this file to see subtitle details.</p> :
+                              !file.subtitle_tracks.length ? <p>No subtitle tracks found.</p> :
+                                <ul className="space-y-2">{file.subtitle_tracks.map((track, i) => <li key={i}>
+                                  <strong>{(track.language || 'und').toUpperCase()}</strong> · {track.source} · {track.format || 'Unknown format'}
+                                  {track.is_default && ' · Default'}{track.is_forced && ' · Forced'}{track.is_sdh && ' · SDH'}
+                                  {!track.dialogue && !track.is_forced && ' · Supplemental'}
+                                  <span className="block text-gray-500">{track.filename || track.title}</span>
+                                </li>)}</ul>}
+                          </details>
+                          <VerifyLanguage file={file} />
                           <details className="file-action">
                             <summary>{file.language_review_note ? 'View review note' : 'Add review note'}</summary>
                           <LanguageReview key={file.id} file={file} />
@@ -479,6 +503,7 @@ export default function FilesPage() {
                               <p className="text-xs text-amber-700 dark:text-amber-400 mt-1">
                                 Select the tracks to keep. Suggestions preserve your saved languages and the languages required by this title's audio rules.
                               </p>
+                              {removalPlan && !planLoading && <Reduction file={file} keep={selectedKeepTrackIndices(file)} />}
                               {!!removalPlan?.warnings?.length && <div role="alert" className="text-sm text-amber-800 dark:text-amber-300 mt-2">
                                 This selection introduces audio issues:
                                 <ul className="list-disc pl-5">{removalPlan.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>

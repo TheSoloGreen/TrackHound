@@ -41,7 +41,7 @@ it('shows bounded, expandable errors and Plex warnings after completion', async 
   expect(within(screen.getByRole('list', { name: 'Scan errors' })).getAllByRole('listitem')).toHaveLength(50)
   expect(screen.getByText('Showing the first 50 errors.')).toBeVisible()
   expect(screen.queryByText('Unreadable file 50')).not.toBeInTheDocument()
-  await userEvent.click(screen.getByText('1 scan warnings'))
+  await userEvent.click(screen.getByText('1 scan warning'))
   expect(screen.getByText('Plex unavailable; local scanning continues.')).toBeVisible()
 })
 
@@ -75,4 +75,16 @@ it('guides an empty installation to folder setup before offering scans', async (
   expect(await screen.findByText('Start with a media folder')).toBeVisible()
   expect(screen.getByRole('link', { name: 'Manage folders' })).toHaveAttribute('href', '/settings')
   expect(screen.queryByRole('button', { name: 'Start Scan' })).not.toBeInTheDocument()
+})
+
+it('explains an unsuccessful first scan without suggesting it never ran', async () => {
+  vi.spyOn(mediaApi, 'getStats').mockResolvedValue({ data: { total_files: 0 } } as never)
+  vi.spyOn(scanApi, 'getLocations').mockResolvedValue({ data: [{ enabled: true }] } as never)
+  vi.spyOn(scanApi, 'getStatus').mockResolvedValue({ data: { ...runningScan, is_running: false,
+    outcome: 'completed_with_errors', error_count: 1, errors: ['Probe failed'] } } as never)
+  renderWithClient(<MemoryRouter><DashboardPage /></MemoryRouter>)
+  expect(await screen.findByText('No files indexed')).toBeVisible()
+  expect(screen.getByText(/Check the scan errors above/)).toBeVisible()
+  expect(screen.getByText('1 scan error')).toBeVisible()
+  expect(screen.queryByText('No files scanned yet')).not.toBeInTheDocument()
 })

@@ -22,56 +22,124 @@ def dialogue(title):
     return not re.search(r"\b(signs?|songs?)\b", title) or bool(re.search(r"\b(full|dialogue)\b", title))
 
 
-def embedded_status(tracks):
-    result = "missing"
+def _flag(track, name):
+    return str(getattr(track, name, "")).lower() in ("yes", "true", "1")
+
+
+def subtitle(source, raw, title, fmt, *, index=None, default=False, forced=False, sdh=False, filename=None):
+    label = (title or "").lower().replace("_", " ")
+    forced = forced or bool(re.search(r"\bforced\b", label))
+    return dict(
+        source=source, track_index=index, language_raw=raw,
+        language=normalize_language(raw) or infer_language_from_title(title),
+        title=title, format=fmt, is_default=default, is_forced=forced,
+        is_sdh=sdh or bool(re.search(r"\b(sdh|cc|hearing[ .-]+impaired|closed captions?)\b", label)),
+        dialogue=not forced and dialogue(title), filename=filename,
+    )
+
+
+def embedded_tracks(tracks):
+    result = []
     for track in tracks:
         if track.track_type != "Text":
             continue
-        title = getattr(track, "title", None)
-        if str(getattr(track, "forced", "")).lower() in ("yes", "true", "1") or not dialogue(title):
+        other = getattr(track, "other_language", None)
+        result.append(subtitle(
+            "embedded", getattr(track, "language", None) or (other[0] if other else None),
+            getattr(track, "title", None), getattr(track, "format", None) or getattr(track, "codec_id", None),
+            index=len(result), default=_flag(track, "default"), forced=_flag(track, "forced"),
+            sdh=_flag(track, "hearing_impaired") or _flag(track, "flag_hearing_impaired"),
+        ))
+    return result
+
+
+def subtitle_status(tracks, language="en"):
+    result = "missing"
+    for track in tracks:
+        if not track["dialogue"]:
             continue
-        language = normalize_language(getattr(track, "language", None)) or infer_language_from_title(title)
-        if language == "en":
-            return "embedded"
-        if not language:
+        if track["language"] == language:
+            return track["source"]
+        if not track["language"]:
             result = "unknown"
     return result
 
 
-SUB_EXTENSIONS = {".srt", ".ass", ".ssa", ".vtt"}
+def embedded_status(tracks):
+    return subtitle_status(embedded_tracks(tracks))
 
 
-def sidecar_status(filename, names=None):
+SUB_EXTENSIONS = {".srt", ".ass", ".ssa", ".vtt", ".sup"}
+
+
+def index_sidecars(names, extensions):
+    """Give a subtitle to the longest matching video stem in its directory."""
+    stems = {Path(n).stem.casefold() for n in names if Path(n).suffix.casefold() in extensions}
+    grouped = {}
+    for name in names:
+        path = Path(name)
+        if path.suffix.casefold() not in SUB_EXTENSIONS:
+            continue
+        candidate = path.stem.casefold()
+        while candidate:
+            if candidate in stems:
+                grouped.setdefault(candidate, []).append(name)
+                break
+            candidate = candidate.rpartition(".")[0]
+    return grouped
+
+
+def sidecar_tracks(filename, names=None):
+    """Use nearby regular files with the exact stem. Never read subtitle content."""
     path = Path(filename)
     prefix = path.stem.casefold() + "."
-    result = "missing"
+    records = []
     try:
         if names is None:
-            names = (p.name for p in path.parent.iterdir())
-        for name in names:
+            from app.core.scanner import DEFAULT_EXTENSIONS
+            siblings = [p.name for p in path.parent.iterdir()]
+            names = index_sidecars(siblings, DEFAULT_EXTENSIONS | {path.suffix.casefold()}).get(path.stem.casefold(), [])
+        for name in sorted(names):
             lower = name.casefold()
             if not lower.startswith(prefix) or Path(lower).suffix not in SUB_EXTENSIONS:
                 continue
             tags = lower[len(prefix):].split(".")[:-1]
-            if not dialogue(" ".join(tags)) or any(t.isdigit() for t in tags):
+            if any(t.isdigit() for t in tags):
                 continue
             sidecar = path.parent / name
             if sidecar.is_symlink() or not sidecar.is_file() or not sidecar.stat().st_size:
                 continue
-            language = normalize_language(tags[0]) if tags else None
-            if language == "en":
-                return "external"
-            if not language:
-                result = "unknown"
+            labels = {"default", "sdh", "cc", "forced", "signs", "songs", "commentary", "full", "hi"}
+            # 'hi' in first position is Hindi, after a language it means hearing impaired.
+            values = [t for i, t in enumerate(tags) if t not in labels or (i == 0 and t == "hi")]
+            if len(values) > 1:
+                continue
+            raw = values[0] if values else None
+            if raw and not normalize_language(raw) and not re.fullmatch(r"[a-z]{2,3}", raw):
+                continue
+            records.append(subtitle("external", raw, " ".join(tags) or None,
+                                    sidecar.suffix[1:].upper(), filename=name,
+                                    default="default" in tags, sdh="hi" in tags[1:]))
     except OSError:
-        return "unknown"
-    return result
+        return None
+    return records
+
+
+def external_changed(media, external):
+    if external is None:
+        return media.external_subtitles != "unknown"
+    if media.subtitle_tracks is None:
+        return (media.external_subtitles or "missing") != subtitle_status(external)
+    return ([t for t in media.subtitle_tracks if t["source"] == "external"] != external
+            or (media.external_subtitles or "missing") != subtitle_status(external))
 
 
 def record_subtitles(media, audio, external):
-    embedded = audio.get("embedded_subtitles", "unknown")
-    media.external_subtitles = external
-    if embedded == "embedded" or external == "external":
+    media.subtitle_tracks = audio.get("subtitle_tracks", []) + (external or [])
+    embedded = audio.get("embedded_subtitles", subtitle_status(audio["subtitle_tracks"]) if "subtitle_tracks" in audio else "unknown")
+    sidecars = subtitle_status(external) if external is not None else "unknown"
+    media.external_subtitles = sidecars
+    if embedded == "embedded" or sidecars == "external":
         media.english_subtitles = "embedded" if embedded == "embedded" else "external"
     else:
-        media.english_subtitles = "unknown" if "unknown" in (embedded, external) else "missing"
+        media.english_subtitles = "unknown" if "unknown" in (embedded, sidecars) else "missing"

@@ -15,14 +15,15 @@ from fastapi import HTTPException
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 
+from app.core import catalog_backup, schedules
 from app.core.job_context import JobExecution, current_job
 from app.models.database import async_session_maker
-from app.models.entities import EditRecord, Job, MediaFile, ScanLocation, Show, User
+from app.models.entities import EditRecord, Job, MediaFile, ScanAlert, ScanLocation, Show, User
 from app.models.schemas import ScanStatus
 
 logger = logging.getLogger(__name__)
 ACTIVE = ("queued", "running")
-EDITS = ("default_audio", "remove_audio", "restore")
+EDITS = ("default_audio", "remove_audio", "restore", "language_tag")
 HISTORY_LIMIT = 200
 
 
@@ -56,7 +57,7 @@ class JobManager:
         if count >= 100:
             raise HTTPException(429, "The work queue is full. Wait for existing jobs to finish.")
         job = Job(user_id=user_id, kind=kind, payload=payload,
-                  active_key=f"{kind}:{user_id}" if kind in ("scan", "reevaluate") else
+                  active_key=f"{kind}:{user_id}" if kind in ("scan", "reevaluate", "batch", "hash", "backup") else
                              f"file:{user_id}:{payload['file_id']}" if "file_id" in payload else
                              f"show:{user_id}:{payload['show_id']}")
         db.add(job)
@@ -74,14 +75,25 @@ class JobManager:
         async with self.coordination:
             active = await db.scalar(select(Job.id).where(Job.user_id == user_id, Job.status.in_(ACTIVE)).limit(1))
             if active:
-                raise HTTPException(409, "Queued or running jobs must finish or be cancelled before changing locations or resetting the catalog.")
+                raise HTTPException(409, "Queued or running jobs must finish or be cancelled before changing the catalog.")
             yield
             await db.commit()
 
     async def recover(self):
         async with async_session_maker() as db:
+            # The single worker commits its running backup job before taking
+            # either type of managed snapshot. On startup this marker means
+            # a restored catalog or a hard stop during a backup. Never replay
+            # queued work (including auto-fixing scans) from that database.
+            if await db.scalar(select(Job.id).where(Job.kind == "backup", Job.status == "running").limit(1)):
+                await db.execute(update(Job).where(Job.status == "queued").values(
+                    status="cancelled", active_key=None, finished_at=utcnow(),
+                    error="Catalog restored or backup interrupted. Review and resubmit this work."))
+                await db.execute(update(ScanAlert).where(ScanAlert.status == "pending").values(status="cancelled"))
             await db.execute(update(EditRecord).where(EditRecord.stage.in_(
                 ("writing", "replacing", "restoring"))).values(stage="interrupted"))
+            for job in await db.scalars(select(Job).where(Job.kind == "scan", Job.status == "running")):
+                await schedules.record(db, job.user_id, job.id, "interrupted", {}, utcnow())
             await db.execute(update(Job).where(Job.status == "running").values(
                 status="interrupted", active_key=None, finished_at=utcnow(),
                 error="The application stopped during this job. It was not retried. Rescan affected files before reviewing or retrying an edit; preserve any backup files."))
@@ -106,7 +118,7 @@ class JobManager:
         self.stopping = True
         self.wake.set()
         # Do not abandon a native write in a thread. Its own execution deadline applies.
-        if self.execution and self.execution.kind not in EDITS:
+        if self.execution and self.execution.kind not in (*EDITS, 'backup'):
             self.execution.cancelled.set()
         interrupted = False
         try:
@@ -144,8 +156,19 @@ class JobManager:
             return job_id
 
     async def run(self):
+        next_tick = 0.0
         while not self.stopping:
             self.wake.clear()
+            if time.monotonic() >= next_tick:
+                next_tick = time.monotonic() + 15
+                for action, args in ((schedules.run_due, (self,)), (catalog_backup.run_due, (self,)),
+                                     (schedules.deliver_one, ())):
+                    try:
+                        await action(*args, utcnow())
+                    except Exception as exc:
+                        logger.warning("Scheduled work deferred (%s, %s)", action.__module__, type(exc).__name__)
+            if self.stopping:
+                break
             try:
                 job_id = await self.claim()
                 if job_id:
@@ -163,7 +186,13 @@ class JobManager:
             job = await db.get(Job, job_id)
             if not job or job.status != "running":
                 return
-            execution = JobExecution(job.id, job.user_id, kind=job.kind, loop=asyncio.get_running_loop())
+            if not await schedules.eligible(db, job.user_id):
+                job.status, job.finished_at, job.active_key = "cancelled", utcnow(), None
+                job.error = "Account access changed. Review access before starting work again."
+                await db.commit()
+                return
+            execution = JobExecution(job.id, job.user_id, kind=job.kind, loop=asyncio.get_running_loop(),
+                                     scheduled=bool(job.payload.get("scheduled")))
             self.execution = execution
             if job.cancel_requested:
                 execution.cancelled.set()
@@ -175,6 +204,14 @@ class JobManager:
                 outcome = "cancelled"
             elif kind == "scan":
                 result, outcome = await self.execute_scan(user_id, payload)
+            elif kind == "backup":
+                result, outcome = await catalog_backup.execute(user_id)
+            elif kind == "hash":
+                from app.core.storage import hash_files
+                result, outcome = await hash_files(user_id, payload, self.save_progress)
+            elif kind == "batch":
+                from app.core.batches import execute_batch
+                result, outcome = await execute_batch(user_id, payload, self.save_progress)
             elif kind == "reevaluate":
                 from app.core.reevaluation import reevaluate_catalog
                 result, outcome = await reevaluate_catalog(user_id, payload, self.save_progress)
@@ -201,12 +238,16 @@ class JobManager:
                         await db.execute(update(EditRecord).where(
                             EditRecord.user_id == user_id, EditRecord.id == payload["edit_id"],
                             EditRecord.stage == "restoring").values(stage="review"))
-                    elif kind in ("scan", "default_audio", "remove_audio"):
+                    elif kind in ("scan", "batch", "default_audio", "remove_audio", "language_tag"):
                         await db.execute(update(EditRecord).where(
                             EditRecord.user_id == user_id, EditRecord.job_id == job_id,
                             EditRecord.stage.in_(("writing", "replacing"))).values(stage="review"))
                     await db.execute(update(Job).where(Job.id == job_id).values(
                         status=outcome, result=result, error=error, active_key=None, finished_at=utcnow()))
+                    if kind == "scan":
+                        from app.core.scan_history import trim
+                        await trim(db, user_id)
+                        await schedules.record(db, user_id, job_id, outcome, result, utcnow())
                     await self.prune_history(db, user_id)
                     await db.commit()
                 break
@@ -242,7 +283,12 @@ class JobManager:
                 warning = "Stored Plex credentials are unavailable. Local scanning continues; sign in again to reconnect Plex."
         await run_scan(paths, types, user_id, incremental=payload["incremental"], user_plex_token=plex_token, plex_warning=warning)
         status = await scan_state_manager.get_status(user_id)
-        return {"message": f"Scan {status.outcome}.", "files_scanned": status.files_scanned}, status.outcome
+        from app.core.scan_history import counts
+        async with async_session_maker() as db:
+            totals = await counts(db, current_job.get().job_id)
+        return {"message": f"Scan {status.outcome.replace('_', ' ')}.", "files_scanned": status.files_scanned,
+                "scheduled": payload.get("scheduled", False), "errors": status.error_count,
+                "changes": totals, "incremental": payload["incremental"], "locations": paths}, status.outcome
 
     async def execute_media(self, user_id, kind, payload):
         from app.api import media
@@ -293,6 +339,23 @@ class JobManager:
                     raise HTTPException(409, "Restored original. Metadata refresh failed. Rescan before further edits.") from exc
                 return {"message": "Original restored. The backup is unchanged." +
                         (f" Edited copy retained at {saved}." if saved else "")}, "completed"
+            if kind == "language_tag":
+                from app.api.languages import owned_track
+                from app.core.language_edit import write_verified_tag
+                target, track = await owned_track(db, user_id, payload["file_id"], payload["track_index"])
+                desired = track.verified_language
+                await db.commit()
+                await asyncio.to_thread(write_verified_tag, target, track, payload["key"])
+                try:
+                    await media._refresh_media_file_analysis(db, target, user)
+                    verified = any(t.track_index == payload["track_index"] and t.language == desired
+                                   for t in target.audio_tracks)
+                    await db.commit()
+                    if not verified:
+                        raise ValueError
+                except Exception as exc:
+                    raise HTTPException(409, "Tag written but refresh failed. Keep the backup and rescan before editing.") from exc
+                return {"message": "Language tag verified. Original preserved as .bak.", "file_id": target.id}, "completed"
             if kind == "default_audio":
                 response = await media.update_media_file_default_audio(payload["file_id"], UpdateDefaultAudioRequest(**payload["request"]), user, db)
             elif kind == "remove_audio":
@@ -318,6 +381,8 @@ class JobManager:
     async def cancel(self, db, job):
         if job.status not in ACTIVE:
             raise HTTPException(409, "This job has already finished.")
+        if job.status == "running" and job.kind == "backup":
+            raise HTTPException(409, "A backup is in progress. Wait for verification to finish.")
         if job.status == "running" and job.kind in EDITS:
             raise HTTPException(409, "A media edit is already running. It must finish safely; it cannot be cancelled mid-write.")
         job.cancel_requested = True

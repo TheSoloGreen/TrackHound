@@ -464,3 +464,15 @@ async def test_subtitle_upgrade_probes_only_unchecked_anime(library, monkeypatch
     await run(library, incremental=True)
     probe.assert_called_once_with(str(episode))
     assert not (await files(library))[0].has_issues
+
+
+@pytest.mark.asyncio
+async def test_discovery_never_indexes_backups_or_temporary_work(library):
+    source = write_media(library.root)
+    source.with_suffix(".mkv.bak").write_bytes(b"recovery")
+    source.with_suffix(".BAK").write_bytes(b"recovery")
+    source.with_name(".trackhound-working.mkv").write_bytes(b"temporary")
+    source.with_name("file.before-restore-1.mkv").write_bytes(b"recovery")
+    write_media(library.root, ".trackhound-working/inside.mkv")
+    scanner = scanning.MediaScanner(["mkv", "bak"])
+    assert scanner.discover_files(str(library.root)) == [str(source)]

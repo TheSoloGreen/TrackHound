@@ -14,6 +14,7 @@ class JobExecution:
     user_id: int
     kind: str = "scan"
     loop: asyncio.AbstractEventLoop | None = None
+    scheduled: bool = False
     cancelled: threading.Event = field(default_factory=threading.Event)
     last_progress_write: float = field(default_factory=time.monotonic)
 

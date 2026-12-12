@@ -105,6 +105,7 @@ class Show(Base):
     media_type: Mapped[str] = mapped_column(
         String(20), default="tv", nullable=False
     )  # tv, movie, anime
+    plex_server_id: Mapped[Optional[str]] = mapped_column(String(128))
     plex_key: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     plex_rating_key: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     is_anime: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -156,7 +157,12 @@ class MediaFile(Base):
     """Media file model."""
 
     __tablename__ = "media_files"
-    __table_args__ = (UniqueConstraint("user_id", "file_path", name="uq_media_files_user_path"),)
+    __table_args__ = (
+        UniqueConstraint("user_id", "file_path", name="uq_media_files_user_path"),
+        Index("ix_files_storage", "user_id", "file_size", "content_sha256"),
+        Index("ix_files_owner_show", "user_id", "show_id"),
+        Index("ix_files_season", "season_id"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     user_id: Mapped[int] = mapped_column(
@@ -171,6 +177,9 @@ class MediaFile(Base):
     file_path: Mapped[str] = mapped_column(String(1024), nullable=False)
     filename: Mapped[str] = mapped_column(String(512), nullable=False)
     episode_number: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    episode_end: Mapped[Optional[int]] = mapped_column(Integer)
+    episode_source: Mapped[Optional[str]] = mapped_column(String(16))
+    episode_review: Mapped[Optional[str]] = mapped_column(String(255))
     episode_title: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
     file_size: Mapped[int] = mapped_column(BigInteger, nullable=False)
     container_format: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
@@ -183,6 +192,13 @@ class MediaFile(Base):
     issue_details: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     issue_evaluation_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     dub_status: Mapped[Optional[str]] = mapped_column(String(16))
+    plex_match: Mapped[Optional[dict]] = mapped_column(JSON(none_as_null=True))
+    content_sha256: Mapped[Optional[str]] = mapped_column(String(64))
+    hash_identity: Mapped[Optional[list]] = mapped_column(JSON(none_as_null=True))
+    source_identity: Mapped[Optional[list]] = mapped_column(JSON(none_as_null=True))
+    language_reviews: Mapped[Optional[list[dict]]] = mapped_column(JSON(none_as_null=True))
+    profile_snapshot: Mapped[Optional[dict]] = mapped_column(JSON(none_as_null=True))
+    subtitle_tracks: Mapped[Optional[list[dict]]] = mapped_column(JSON(none_as_null=True))
     english_subtitles: Mapped[Optional[str]] = mapped_column(String(16))
     external_subtitles: Mapped[Optional[str]] = mapped_column(String(16))
     analysis_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
@@ -221,6 +237,7 @@ class AudioTrack(Base):
     """Audio track model."""
 
     __tablename__ = "audio_tracks"
+    __table_args__ = (Index("ix_audio_file_track", "media_file_id", "track_index"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     media_file_id: Mapped[int] = mapped_column(
@@ -230,6 +247,7 @@ class AudioTrack(Base):
     language: Mapped[Optional[str]] = mapped_column(
         String(50), nullable=True
     )  # Normalized to ISO 639-1
+    verified_language: Mapped[Optional[str]] = mapped_column(String(16))
     language_raw: Mapped[Optional[str]] = mapped_column(
         String(100), nullable=True
     )  # Original from file
@@ -318,4 +336,97 @@ class EditRecord(Base):
     kind: Mapped[str] = mapped_column(String(32))
     stage: Mapped[str] = mapped_column(String(32))
     evidence: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+
+class ReviewProfile(Base):
+    __tablename__ = "review_profiles"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    rules: Mapped[dict] = mapped_column(JSON)
+
+
+class ProfileAssignment(Base):
+    __tablename__ = "profile_assignments"
+    __table_args__ = (CheckConstraint(
+        "(show_id IS NULL AND location_id IS NOT NULL) OR (show_id IS NOT NULL AND location_id IS NULL)",
+        name="ck_profile_one_target"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    profile_id: Mapped[int] = mapped_column(ForeignKey("review_profiles.id", ondelete="CASCADE"), index=True)
+    show_id: Mapped[Optional[int]] = mapped_column(ForeignKey("shows.id", ondelete="CASCADE"), unique=True)
+    location_id: Mapped[Optional[int]] = mapped_column(ForeignKey("scan_locations.id", ondelete="CASCADE"), unique=True)
+
+
+class ScanOutcome(Base):
+    """Per-path evidence survives catalog reconciliation, scoped through the owning job."""
+    __tablename__ = "scan_outcomes"
+    __table_args__ = (Index("ix_scan_outcomes_job_state_id", "job_id", "state", "id"),
+                      Index("ix_scan_outcomes_job_id", "job_id", "id"))
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"))
+    path: Mapped[str] = mapped_column(Text)
+    state: Mapped[str] = mapped_column(String(16))
+    new_issues: Mapped[list] = mapped_column(JSON, default=list)
+    resolved: Mapped[list] = mapped_column(JSON, default=list)
+    new_count: Mapped[int] = mapped_column(Integer, default=0)
+    resolved_count: Mapped[int] = mapped_column(Integer, default=0)
+    dub_arrived: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class ManagerConnection(Base):
+    __tablename__ = "manager_connections"
+    __table_args__ = (UniqueConstraint("user_id", "service", name="uq_manager_owner_service"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    service: Mapped[str] = mapped_column(String(8))
+    endpoint_digest: Mapped[str] = mapped_column(String(64))
+    credential: Mapped[str] = mapped_column(Text)
+    root: Mapped[str] = mapped_column(Text)
+    location_id: Mapped[int] = mapped_column(ForeignKey("scan_locations.id", ondelete="CASCADE"))
+
+
+class ManagedTitle(Base):
+    __tablename__ = "managed_titles"
+    show_id: Mapped[int] = mapped_column(ForeignKey("shows.id", ondelete="CASCADE"), primary_key=True)
+    connection_id: Mapped[int] = mapped_column(ForeignKey("manager_connections.id", ondelete="CASCADE"), index=True)
+    remote_id: Mapped[int] = mapped_column(Integer)
+    external_id: Mapped[Optional[int]] = mapped_column(Integer)
+    snapshot: Mapped[dict] = mapped_column(JSON)
+    refreshed: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
+
+
+class ScanSchedule(Base):
+    __tablename__ = "scan_schedules"
+    location_id: Mapped[int] = mapped_column(ForeignKey("scan_locations.id", ondelete="CASCADE"), primary_key=True)
+    interval_hours: Mapped[int] = mapped_column(Integer)
+    incremental: Mapped[bool] = mapped_column(Boolean, default=True)
+    next_run: Mapped[datetime] = mapped_column(DateTime, index=True)
+
+
+class ScanAlert(Base):
+    __tablename__ = "scan_alerts"
+    job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), primary_key=True)
+    channel: Mapped[str] = mapped_column(String(8))
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    due: Mapped[datetime] = mapped_column(DateTime, index=True)
+
+
+class BackupPlan(Base):
+    """The entire database has one backup schedule, controlled by its owner."""
+    __tablename__ = "backup_plan"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_backup_singleton"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    interval_days: Mapped[Optional[int]] = mapped_column(Integer)
+    retention: Mapped[int] = mapped_column(Integer, default=7)
+    next_run: Mapped[Optional[datetime]] = mapped_column(DateTime)
+
+
+class CatalogBackup(Base):
+    """Only verified, registered snapshots qualify for automatic retention."""
+    __tablename__ = "catalog_backups"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    filename: Mapped[str] = mapped_column(String(128), unique=True)
+    size: Mapped[int] = mapped_column(BigInteger)
+    sha256: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)

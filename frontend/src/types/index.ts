@@ -22,7 +22,27 @@ export const animeFilters = {
   sub_unchecked: 'Subtitles not checked',
 } as const
 export type AnimeFilter = keyof typeof animeFilters
-export interface FileFilters { anime_filter?: AnimeFilter; page?: number; page_size?: number; has_issues?: boolean; show_id?: number; search?: string; issue_category?: IssueCategory; media_type?: MediaType; file_id?: number }
+export interface FileFilters {
+  anime_filter?: AnimeFilter
+  page?: number
+  page_size?: number
+  has_issues?: boolean
+  show_id?: number
+  season_id?: number
+  search?: string
+  issue_category?: IssueCategory
+  media_type?: MediaType
+  file_id?: number
+  location_id?: number
+  language?: string
+  codec?: string
+  channels?: number
+  default_status?: string
+  sort?: string
+  direction?: string
+}
+
+export interface SavedView { id: number; name: string; filters: FileFilters }
 
 // Media type union
 export type MediaType = 'tv' | 'movie' | 'anime'
@@ -51,12 +71,12 @@ export interface DirectoryBrowseResponse {
 
 export interface Job {
   id: number
-  kind: 'scan' | 'rescan_file' | 'rescan_show' | 'default_audio' | 'remove_audio' | 'restore' | 'reevaluate'
+  kind: 'scan' | 'rescan_file' | 'rescan_show' | 'default_audio' | 'remove_audio' | 'language_tag' | 'hash' | 'backup' | 'batch' | 'restore' | 'reevaluate'
   target_file_id?: number | null
   target_show_id?: number | null
   status: 'queued' | 'running' | 'completed' | 'completed_with_errors' | 'cancelled' | 'failed' | 'interrupted' | 'superseded'
-  progress: { files_scanned?: number; files_total?: number; current_file?: string; errors?: string[]; warnings?: string[] }
-  result: { message?: string; file_id?: number; backup_path?: string; reevaluated?: number; unchanged?: number; needs_scan?: number; policy_revision?: string }
+  progress: { items?: { id: number; path: string; state: string; message?: string }[]; files_scanned?: number; files_total?: number; current_file?: string; errors?: string[]; warnings?: string[] }
+  result: { scheduled?: boolean; changes?: Record<string, number>; incremental?: boolean; locations?: string[]; message?: string; file_id?: number; backup_path?: string; reevaluated?: number; unchanged?: number; needs_scan?: number; policy_revision?: string }
   error: string | null
   cancel_requested: boolean
   created_at: string
@@ -88,11 +108,14 @@ export interface AudioTrack {
   id: number
   track_index: number
   language: string | null
+  measured_language?: string | null
+  verified_language?: string | null
   language_raw: string | null
   codec: string | null
   channels: number | null
   channel_layout: string | null
   bitrate: number | null
+  estimated_bytes?: number | null
   is_default: boolean
   is_forced: boolean
   title: string | null
@@ -116,11 +139,29 @@ export interface AudioTrackRemovalPlan {
   policy_revision?: string
 }
 
+export interface SubtitleTrack {
+  source: 'embedded' | 'external'
+  language?: string | null
+  language_raw?: string | null
+  title?: string | null
+  format?: string | null
+  filename?: string | null
+  is_default: boolean
+  is_forced: boolean
+  is_sdh: boolean
+  dialogue: boolean
+}
+
 export interface MediaFile {
   id: number
   file_path: string
   filename: string
   episode_number: number | null
+  profile_snapshot?: ProfileRules & { source: string } | null
+  subtitle_tracks?: SubtitleTrack[] | null
+  episode_end?: number | null
+  episode_source?: string | null
+  episode_review?: string | null
   episode_title: string | null
   file_size: number
   container_format: string | null
@@ -134,6 +175,8 @@ export interface MediaFile {
   english_subtitles?: 'embedded' | 'external' | 'missing' | 'unknown' | null
   analysis_version?: number | null
   issue_policy_revision?: string | null
+  plex_match?: { status: string; strategy?: string; candidates?: number; confidence?: string } | null
+  language_reviews?: { index: number; language: string; status: string; verified_at: string; reviewer: number; language_raw: string | null }[]
   language_review_note?: string | null
   audio_tracks: AudioTrack[]
   edit_capabilities?: MediaEditCapabilities
@@ -239,4 +282,49 @@ export interface PaginatedResponse<T> {
   page: number
   page_size: number
   pages: number
+}
+
+export interface ProfileRules {
+  name: string
+  required_audio: string[]
+  required_subtitles: string[]
+  keep_languages: string[]
+  default_language: string | null
+  check_default: boolean
+  preferred_codecs: string[]
+  min_channels: number | null
+  commentary: string
+}
+export interface ReviewProfile extends ProfileRules {
+  id: number
+  location_ids: number[]
+  show_ids: number[]
+}
+
+export type BatchSelection = {
+  filters: FileFilters
+  ids?: number[]
+  action: 'rescan' | 'default' | 'remove'
+  language?: string
+}
+
+export type BatchPlan = {
+  key: string
+  ready: number
+  skipped: number
+  backup_bytes: number
+  enough_space: boolean
+  volumes: { folder: string; free: number; required: number }[]
+  items: {
+    id: number; path: string; size: number; skip?: string; backup?: string
+    estimated_bytes?: number | null; keep?: number[]; remove?: number[]; required: string[]; warnings: string[]; target?: number
+    tracks: { index: number; language: string | null; language_raw: string | null; is_default: boolean;
+      role: string; title?: string; codec?: string; channels?: number }[]
+  }[]
+}
+
+export interface PlexChoice {
+  server_id: string
+  libraries: string[]
+  mappings: { root: string; location_id: number }[]
 }

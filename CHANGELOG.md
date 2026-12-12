@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.0.0
+
+TrackHound can now tell you which files gained English audio since your last library scan. Open **Jobs → Scan history → English audio added**. To watch subbed anime first, choose **Settings → Preferences → Use Sub first**. Missing English dubs remain easy to find even when the file passes all your rules.
+
+### Review and organize
+
+- Assign audio, subtitle, commentary, codec and channel rules to a folder or title. Unassigned files keep using your existing preferences.
+- Review specials, absolute episode numbering and multi-episode files. Inspect embedded and external subtitles, including forced and SDH flags.
+- Verify a spoken language without editing your files. Original tags and review history remain visible. Replacements invalidate the verification.
+- Save filters, sort files and stream detailed CSV or JSON exports. The dashboard uses two aggregate queries.
+- Compare estimated track sizes and opt in to read-limited SHA-256 checks for exact duplicates. The report has no delete action.
+
+### Operate and recover
+
+- Preview up to 100 files before queuing rescans, default changes or track removal. Stale plans and unsafe removals are blocked. MKV tag corrections require a separate confirmation and a backup.
+- Select Plex servers and libraries, map folders and review ambiguous matches. Optional read-only Sonarr and Radarr connections report quality and aired, monitored episode gaps.
+- Schedule read-only scans that report missing paths without pruning the catalog. Opt in to summary alerts via webhook or ntfy. Run diagnostics and configure verified database backups in Maintenance. Restoring a managed backup cancels historical queued jobs and pending alerts.
+- Backend dependencies now use hashed lockfiles. The repository includes the MIT license.
+
+### Upgrade and rollback
+
+1. Let Jobs finish. Save the previous image digest, database, `SECRET_KEY` and `ENCRYPTION_KEY` securely. Preserve media backups separately.
+2. Recreate the container on `ghcr.io/thesologreen/trackhound:1.0.0`, with existing data and mounts and `MEDIA_WRITES_ENABLED=false`. Use one application worker. Upgrading from 0.6.0 applies migrations 0013 through 0023.
+3. Verify `/api/info`, access mode and catalog counts. Run diagnostics, then a full scan for complete subtitle, episode, Plex and file identity evidence. Configure new integrations and schedules only if wanted.
+4. To roll back, stop the app and restore the previous image with its matching pre-upgrade database and keys. Keep the migrated copy separately. Never run an older image against the upgraded catalog.
+
+See the [operations guide](https://github.com/TheSoloGreen/TrackHound/blob/v1.0.0/docs/OPERATIONS.md) and [verification checklist](https://github.com/TheSoloGreen/TrackHound/blob/v1.0.0/docs/REVIEW_REGRESSIONS.md).
+
 ## 0.6.0
 
 - Overview puts scan controls and Review issues first. The new responsive interface defaults to dark mode with orange accents. Reset catalog moved to Settings → Maintenance and still requires confirmation.

@@ -58,6 +58,7 @@ it('ignores malformed page/filter values and never follows external return links
 })
 
 function setupSettings() {
+  vi.spyOn(settingsApi, 'backups').mockResolvedValue({ data: {owner: false} } as never)
   vi.spyOn(settingsApi, 'getEvaluation').mockResolvedValue({ data: { policy_revision: 'test', files_total: 1,
     files_current: 1, files_pending: 0, files_needing_scan: 0, latest_job: null } } as never)
   vi.spyOn(settingsApi, 'get').mockResolvedValue({ data: settings } as never)
@@ -161,4 +162,69 @@ it('includes passing files in dub searches and clears anime filters on switching
   await user.selectOptions(screen.getByRole('combobox', { name: 'Media type' }), 'movie')
   expect(screen.queryByRole('combobox', { name: 'Anime tracks' })).toBeNull()
   expect(screen.getByLabelText('Current URL')).not.toHaveTextContent('anime_filter')
+})
+
+it('loads named views and keeps advanced filters in the file URL', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(scanApi, 'getLocations').mockResolvedValue({ data: [] } as never)
+  vi.spyOn(mediaApi, 'views').mockResolvedValue({ data: [{ id: 3, name: 'Surround', filters: { channels: 6, language: 'ja', sort: 'size', direction: 'asc' } }] } as never)
+  renderWithClient(<MemoryRouter initialEntries={['/files?page=8']}><Location /><FilesPage /></MemoryRouter>)
+  await user.click(screen.getByText(/More filters/))
+  await user.click(await screen.findByRole('button', { name: 'Surround' }))
+  expect(screen.getByLabelText('Current URL')).toHaveTextContent(/^\/files\?channels=6&language=ja&sort=size$/)
+  expect(mediaApi.getFiles).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, channels: 6, language: 'ja', sort: 'size' }))
+  await user.click(screen.getByRole('button', { name: 'Clear filters' }))
+  expect(screen.getByLabelText('Current URL')).toHaveTextContent(/^\/files$/)
+})
+
+it('verifies a language without writing media or opening a tag preview', async () => {
+  const verify = vi.spyOn(mediaApi, 'verifyLanguage').mockResolvedValue({ data: {} } as never)
+  const preview = vi.spyOn(mediaApi, 'previewTag')
+  const write = vi.spyOn(mediaApi, 'writeTag')
+  renderWithClient(<MemoryRouter initialEntries={['/files?expanded=1']}><FilesPage /></MemoryRouter>)
+  await userEvent.click(await screen.findByText('Verify spoken language'))
+  await userEvent.type(screen.getByLabelText('Verified language for track 3'), 'ja')
+  await userEvent.click(screen.getAllByRole('button', {name: 'Verify in catalog'})[2])
+  await waitFor(() => expect(verify).toHaveBeenCalledWith(1, 3, {language: 'ja', previous: null, expected_last_scanned: mediaFile.last_scanned}))
+  expect(preview).not.toHaveBeenCalled()
+  expect(write).not.toHaveBeenCalled()
+})
+
+it('requires a fresh batch preview for the current selection before queuing', async () => {
+  vi.spyOn(mediaApi, 'getCapabilities').mockResolvedValue({ data: { set_default_audio: false, remove_audio_tracks: false } } as never)
+  const preview = vi.spyOn(mediaApi, 'batchPlan').mockResolvedValue({data: {
+    key: 'reviewed', ready: 1, skipped: 0, enough_space: true, volumes: [],
+    items: [{ id: 1, path: '/media/movie.mkv', size: 1024, warnings: [] }],
+  }} as never)
+  const queue = vi.spyOn(mediaApi, 'queueBatch').mockResolvedValue({data: { id: 26 }} as never)
+  renderWithClient(<MemoryRouter initialEntries={['/files?search=movie']}><FilesPage /></MemoryRouter>)
+  await userEvent.click(await screen.findByText('Select files'))
+  const checkbox = await screen.findByRole('checkbox', {name: 'Select movie.mkv'})
+  expect(screen.getByText('Preview actions')).toBeDisabled()
+  await userEvent.click(checkbox)
+  await userEvent.click(screen.getByText('Preview actions'))
+  expect(await screen.findByText('Confirm and queue 1 file')).toBeVisible()
+  expect(preview).toHaveBeenCalledWith(expect.objectContaining({ids: [1], action: 'rescan', filters: expect.objectContaining({search: 'movie'})}))
+  await userEvent.click(checkbox)
+  expect(screen.queryByText('Confirm and queue 1 file')).not.toBeInTheDocument()
+  expect(queue).not.toHaveBeenCalled()
+  await userEvent.selectOptions(screen.getByLabelText('Apply to'), 'all')
+  await userEvent.click(screen.getByText('Preview actions'))
+  await userEvent.click(await screen.findByText('Confirm and queue 1 file'))
+  expect(await screen.findByText(/Job #26 queued/)).toBeVisible()
+  expect(queue).toHaveBeenCalledWith(expect.objectContaining({ids: undefined}), 'reviewed')
+})
+
+it('only reads file contents for duplicate checks after an explicit action', async () => {
+  const hash = vi.spyOn(mediaApi, 'hash').mockResolvedValue({data: {id: 13}} as never)
+  vi.spyOn(mediaApi, 'storage').mockResolvedValue({data: {candidates: 2, bytes: 2048, items: []}} as never)
+  renderWithClient(<MemoryRouter><FilesPage /></MemoryRouter>)
+  await userEvent.click(await screen.findByText('Storage'))
+  expect(await screen.findByText(/2 same-size candidates/)).toBeVisible()
+  expect(hash).not.toHaveBeenCalled()
+  await userEvent.selectOptions(screen.getByLabelText('Read limit'), '16')
+  await userEvent.click(screen.getByText('Hash same-size files'))
+  expect(await screen.findByText('Track job #13')).toBeVisible()
+  expect(hash).toHaveBeenCalledWith(16)
+  expect(screen.queryByText('Delete')).not.toBeInTheDocument()
 })

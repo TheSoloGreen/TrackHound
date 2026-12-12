@@ -1,8 +1,12 @@
+import Maintenance from '../components/Maintenance'
+import Schedules from '../components/Schedules'
+import { Managers } from '../components/Managers'
 import AuthenticationSettings from '../components/AuthenticationSettings'
 import { refreshLibrary } from '../api/cache'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useState } from 'react'
 import { apiError } from '../api/errors'
+import Profiles from '../components/Profiles'
 import PreferencesForm from '../components/PreferencesForm'
 import PolicyEvaluation from '../components/PolicyEvaluation'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -139,7 +143,7 @@ export default function SettingsPage() {
     queryFn: async () => (await mediaApi.getCapabilities()).data,
   })
   const [params, setParams] = useSearchParams()
-  const sections = ['Folders', 'Preferences', 'Sign-in', 'Maintenance']
+  const sections = ['Folders', 'Preferences', 'Profiles', 'Schedules', 'Integrations', 'Sign-in', 'Maintenance']
   const selected = sections.find(name => name.toLowerCase() === params.get('section')) ?? sections[0]
   const [showPicker, setShowPicker] = useState(false)
   const [newLocation, setNewLocation] = useState({
@@ -344,7 +348,11 @@ export default function SettingsPage() {
         <AuthenticationSettings />
         <Link to="/account" className="secondary">Manage account and Plex <ChevronRight size={16} /></Link>
       </div>
+      {selected === 'Schedules' && <Schedules folders={locations ?? []} />}
+      {selected === 'Integrations' && <Managers folders={locations ?? []} />}
+      {selected === 'Profiles' && <Profiles locations={locations ?? []} />}
       {selected === 'Maintenance' && <div className="space-y-5">
+        <Maintenance />
         <PolicyEvaluation />
         <ResetCatalog />
       </div>}
@@ -362,9 +370,9 @@ export function ResetCatalog() {
   })
   return <section className="panel space-y-3 p-6">
     <h2 className="font-semibold text-lg">Reset catalog</h2>
-    <p className="text-sm text-gray-500">Clears titles, scanned files, notes and issues from TrackHound. Your media files and scan folders stay in place.</p>
+    <p className="text-sm text-gray-500">Clears titles, scanned files, notes and issues from TrackHound. Media, scan folders, jobs and backup history stay in place.</p>
     <button disabled={reset.isPending} className="secondary text-red-600 dark:text-red-400" onClick={() => {
-      if (window.confirm('Reset scanned files? This will delete scanned files, shows, and issue history. Scan locations will be kept.')) reset.mutate()
+      if (window.confirm('Reset scanned files? This clears scanned files, shows, notes and current issues from the catalog. Media, scan locations and job history stay in place.')) reset.mutate()
     }}>{reset.isPending ? 'Resetting…' : 'Reset Scanned Files'}</button>
     {reset.isError && <p role="alert">{apiError(reset.error, 'Failed to reset scanned files. Please try again.')}</p>}
     {reset.isSuccess && <p role="status">Catalog cleared. Start a scan to rebuild it.</p>}

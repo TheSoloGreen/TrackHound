@@ -102,6 +102,16 @@ export default function DashboardPage() {
     queryFn: async () => (await scanApi.getLocations()).data,
   })
   const needsFolder = empty && locations && !locations.some(folder => folder.enabled)
+  const scanFailed = !isScanning && (scanStatus?.outcome === 'failed' || !!scanStatus?.error_count)
+  const emptyMessage = needsFolder
+    ? ['Start with a media folder', 'Add or enable a folder in Settings to get started.']
+    : isScanning
+      ? ['Scanning your folders', 'You can leave this page while the scan runs.']
+      : scanFailed
+        ? ['No files indexed', 'Check the scan errors above and verify your media folders before retrying.']
+        : scanStatus?.outcome === 'completed'
+          ? ['No matching files found', 'Check your folders and file extensions in Settings.']
+          : ['No files scanned yet', 'Start a scan to check the audio in your media folders.']
   const groups = [
     { label: 'Movies', type: 'movie', count: stats?.movie_count, icon: Film, color: '#ff924b' },
     { label: 'TV shows', type: 'tv', count: stats?.tv_count, icon: Tv, color: '#65c6be' },
@@ -149,12 +159,12 @@ export default function DashboardPage() {
         <Waveform />
         <div className="relative">
           <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight">
-            {empty ? (needsFolder ? 'Start with a media folder' : isScanning ? 'Scanning your folders' : 'No files scanned yet') : flagged ?
+            {empty ? emptyMessage[0] : flagged ?
               <>{flagged.toLocaleString()} {flagged === 1 ? 'file needs' : 'files need'} review</> :
-              <span className="flex items-center gap-2"><CheckCircle2 className="text-teal-400" />No audio issues found</span>}
+              <span className="flex items-center gap-2"><CheckCircle2 className="text-teal-400" />{scanFailed ? 'No issues in indexed files' : 'No issues found'}</span>}
           </h2>
           <p className="mt-2 mb-5 text-sm sm:text-base text-gray-300">
-            {empty ? (needsFolder ? 'Add or enable a folder in Settings to get started.' : isScanning ? 'You can leave this page while the scan runs.' : 'Start a scan to check the audio in your media folders.') :
+            {empty ? emptyMessage[1] :
               <><Link className="hover:underline" to="/files">{total.toLocaleString()} files</Link> across <Link className="hover:underline" to="/library">{stats.total_titles?.toLocaleString()} titles</Link></>}
           </p>
           {!(empty && isScanning) && <Link className="primary" to={empty ? '/settings' : flagged ? '/files?has_issues=true' : '/library'}>

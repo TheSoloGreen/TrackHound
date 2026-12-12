@@ -1,3 +1,6 @@
+import { ManagedTitle } from '../components/Managers'
+import PlexMatch from '../components/PlexMatch'
+import { ProfileChoice } from '../components/Profiles'
 import { useParams, Link, useLocation, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, AlertTriangle, RefreshCw } from 'lucide-react'
@@ -56,8 +59,13 @@ function FileRow({
       <div className="flex flex-col sm:flex-row items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="font-medium text-gray-900 dark:text-white [overflow-wrap:anywhere]">
-            {showEpisodeNumber && file.episode_number ? `E${file.episode_number} ` : ''}{file.filename}
+            {showEpisodeNumber && file.episode_number != null && <span className="text-orange-600 mr-2">
+              {file.episode_source === 'absolute' ? '#' : 'E'}{file.episode_number}{file.episode_end ? '–' + file.episode_end : ''}
+            </span>}{file.episode_title || file.filename}
           </p>
+          {file.episode_title && <p className="text-xs text-gray-500">{file.filename} · {file.episode_source === 'plex' ? 'Plex' : 'Filename'}</p>}
+          <PlexMatch match={file.plex_match} />
+          {file.episode_review && <p className="text-sm text-orange-600">{file.episode_review}</p>}
           {file.issue_details && (
             <p className="text-sm text-red-600 dark:text-red-400 mt-1">
               {file.issue_details}
@@ -220,13 +228,14 @@ export default function ShowDetailPage() {
             {renderSummary()}
             {show.issues_count > 0 && (
               <span className="text-red-500 ml-2">
-                • {show.issues_count} issue{show.issues_count !== 1 ? 's' : ''}
+                • {show.issues_count} file{show.issues_count !== 1 ? 's' : ''} with issues
               </span>
             )}
           </p>
           <p className="text-sm text-gray-500 dark:text-gray-400 mt-1" aria-label="Classification reason">
             {classificationReason(show)}
           </p>
+          <ProfileChoice target="title" id={show.id} label="Title profile" />
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -252,6 +261,7 @@ export default function ShowDetailPage() {
         </div>
       </div>
 
+      <ManagedTitle id={show.id} />
       {queuedJob && <p role="status" className="text-sm text-orange-700 dark:text-orange-400">Job #{queuedJob} queued. <Link className="underline" to="/jobs">View progress and results in Jobs</Link>.</p>}
       {rescanError && (
         <div className="p-4 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-lg">
@@ -298,10 +308,10 @@ export default function ShowDetailPage() {
                   }`}
                 >
                   <span className="font-medium text-gray-900 dark:text-white">
-                    Season {season.season_number}
+                    {season.season_number === 0 ? 'Specials' : 'Season ' + season.season_number}
                   </span>
                   <div className="flex items-center gap-2 text-sm">
-                    <span className="text-gray-500">{season.episode_count} eps</span>
+                    <span className="text-gray-500">{season.episode_count} {season.episode_count === 1 ? 'ep' : 'eps'}</span>
                     {season.issues_count > 0 && (
                       <span className="flex items-center gap-1 text-red-500">
                         <AlertTriangle className="w-4 h-4" />
@@ -322,7 +332,7 @@ export default function ShowDetailPage() {
           {/* Episode List */}
           <div className="lg:col-span-2 bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 p-4">
             <h2 className="font-semibold text-gray-900 dark:text-white mb-4">
-              {selectedSeason !== null ? `Season ${selectedSeason} Episodes` : 'Select a season'}
+              {selectedSeason === 0 ? 'Specials' : selectedSeason !== null ? `Season ${selectedSeason} Episodes` : 'Select a season'}
             </h2>
             {seasonLoading ? (
               <div className="flex items-center justify-center py-8">

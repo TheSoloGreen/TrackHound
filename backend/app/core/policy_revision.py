@@ -19,6 +19,8 @@ def evaluation_policy(preferences):
     return values
 
 
-def evaluation_revision(preferences):
+def evaluation_revision(preferences, profile=None, source="preferences"):
     payload = {"policy": evaluation_policy(preferences), "evaluator": EVALUATION_VERSION}
+    if profile:
+        payload.update(profile=profile.model_dump(), source=source)
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()

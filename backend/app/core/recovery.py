@@ -64,7 +64,7 @@ def validate_restore(entry):
     evidence = entry.evidence
     if not get_settings().media_writes_enabled:
         raise HTTPException(403, "Media editing is disabled by the server administrator.")
-    if (entry.kind != "remove_audio" or entry.stage not in ("completed", "interrupted", "review")
+    if (entry.kind not in ("remove_audio", "language_tag") or entry.stage not in ("completed", "interrupted", "review")
             or evidence.get("backup") != str(backup) or not evidence.get("output")):
         raise HTTPException(409, "This edit has no eligible backup.")
     try:

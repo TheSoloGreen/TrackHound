@@ -14,8 +14,8 @@
 4. Prefer configuring `ALLOWED_PLEX_USER_IDS` with the numeric IDs of every account
    permitted to use the instance. A non-empty list is authoritative for new logins
    and existing sessions; removing an ID and recreating the container revokes it.
-   On a truly new database only, an empty list lets the first Plex-verified account
-   become the sole owner. After that, an empty list accepts only that same stored
+   When no Plex account has been stored, an empty list lets the first verified
+   Plex account sign in. After that, an empty list accepts only that same stored
    Plex account and rejects every other account. A denial includes the verified
    Plex account ID so an administrator can add it to the configured list.
 5. Keep `MEDIA_WRITES_ENABLED=false` while verifying startup, sign-in, and scans.
@@ -35,7 +35,7 @@ already deleted are cleaned up before foreign keys are enforced. Back up first;
 inspect legacy ownership before exposing a restored instance to additional users.
 Future schema changes require new revisions; do not edit applied revisions.
 
-## Durable jobs (0.4.0)
+## Durable jobs
 
 Run exactly one application process/container per catalog. The supplied Docker
 command starts one Uvicorn worker. Do not add `--workers`, set `WEB_CONCURRENCY`
@@ -56,8 +56,9 @@ independently and reports failures without discarding the other files.
 
 The worker runs FIFO across accounts. Each account may have 100 queued/running
 jobs; a repeated job for the same file/title or a second library scan is rejected.
-The latest 200 terminal outcomes per account are retained. This is operational
-job history, not the per-file/new/resolved issue history planned in #78.
+The latest 200 terminal outcomes per account are retained. Open **Jobs → Scan history**
+to filter per-file changes for up to 20 recent scans. The English audio filter
+shows new local dubs. Missing or unreadable files never count as resolved issues.
 Payloads contain catalog IDs and reviewed options, never saved Plex credentials.
 Plex credentials and current preferences are loaded when work executes; write
 gates, file snapshots, ownership, and reviewed removal policies are checked again.
@@ -71,22 +72,63 @@ an OS-level blocked network filesystem call cannot be forcibly interrupted.
 Allow adequate container stop time for intentional large remuxes, or wait for the
 Jobs page to become idle before upgrading. A forced stop may interrupt a write.
 
-After restart, queued jobs resume; formerly running jobs are marked
-**interrupted** and are **not** retried automatically. An interrupted scan keeps
+On a normal restart, eligible queued jobs resume. Running jobs become
+**interrupted** and need manual review. A restored managed snapshot or a
+hard stop during backup triggers [additional safeguards](#managed-catalog-backups). An interrupted scan keeps
 already committed files but does not finish missing-file reconciliation. Rescan
 affected files after an interrupted edit and inspect any `.bak` or temporary
 files before reviewing another edit. Jobs > Edit history and backup recovery records
 original default flags and marks unfinished writes as interrupted after restart. Never delete recovery copies to
 clear an error without verifying the original first.
 
-Resetting the catalog or adding/updating/deleting locations returns 409 while
+Changing a title's classification, verifying audio, resetting the catalog or
+changing locations returns 409 while
 that account has queued/running jobs. Finish/cancel those jobs first. A reset
-does not erase retained job outcomes or media backups. Back up the catalog and
-keys before upgrading from 0.3.0; migration `0009_durable_jobs` only adds a queue
-table. For rollback, restore the old image and its matching pre-upgrade catalog
-backup rather than starting 0.3.0 against a newer schema.
+does not erase retained job outcomes or media backups. It does remove titles,
+files, notes, title assignments and the catalog references needed for in-app
+recovery. Resolve any interrupted media work first.
 
-## Cached policy reevaluation (0.5.0)
+## Scheduled scans and notifications
+
+In **Settings → Schedules**, choose an interval per enabled folder from 1 to
+720 hours. The default mode is incremental. An overdue schedule runs once and
+advances to the next future interval. The worker checks due work between jobs.
+It groups due folders for the same account and scan mode. Long jobs delay scans.
+Scheduled scans do not change media or prune missing catalog rows. Check the
+mount before a manual scan. See [scan behavior](SCANNING.md).
+
+Notifications start off. Set `SCAN_WEBHOOK_URL` or `NTFY_URL` on the server,
+optionally with `SCAN_WEBHOOK_TOKEN` or `NTFY_TOKEN`, and recreate the container.
+Use a trusted HTTPS URL, including the topic for [ntfy](https://docs.ntfy.sh/publish/).
+Each account chooses one configured channel or Off. The recipient gets a job
+number, outcome and counts of new issues and errors. No filenames, media paths
+or account credentials appear in the payload. No alerts are sent for an
+unchanged, successful scan. Failed sends retry after 1, 5 and 30 minutes.
+Use the job ID to deduplicate deliveries. Look under Schedules for failures.
+
+Removing an account's only Plex authorization prevents new scheduled work,
+dispatch of previously queued jobs and pending alert delivery. Password access
+and the shared owner follow the instance's sign-in mode. Explicitly disable
+schedules and alerts before decommissioning an account.
+
+## Optional library services
+
+- **Plex** connects through Account. In **Settings → Integrations**, select the
+  intended server, libraries and local folder mappings. Choose a server explicitly
+  if several are available. Verify that the mapped paths identify the same files
+  on both systems. Recheck a few matches after a full scan.
+- **Sonarr and Radarr** require server-configured `SONARR_URL` or `RADARR_URL`.
+  Include any reverse-proxy prefix and omit `/api/v3`. In Integrations add the
+  API key, one remote root per service and the corresponding enabled local folder.
+  Each account has separate encrypted credentials bound to the configured URL.
+  Reconnect after changing that URL or the encryption key.
+- Use the title's refresh action to read [Sonarr](https://sonarr.tv/docs/api/)
+  or [Radarr](https://radarr.video/docs/api/) context. TrackHound uses GET requests
+  to the manager, maps local paths and records provider IDs, external IDs and file
+  quality. Sonarr gaps include monitored episodes that have aired. The result is a
+  snapshot. No manager searches, downloads, changes or deletions are requested.
+
+## Cached policy reevaluation
 
 Saving changed audio-evaluation rules creates a durable `reevaluate` job in the
 same transaction as the preference save. Queue-full errors roll back the save,
@@ -165,7 +207,7 @@ paths. Do not delete appdata or rotate keys to resolve an image-version mismatch
 ## Keys and Plex reconnection
 
 `SECRET_KEY` signs browser sessions. Changing it requires users to sign in again.
-`ENCRYPTION_KEY` decrypts stored Plex tokens. Changing or losing it makes previously
+`ENCRYPTION_KEY` decrypts stored Plex tokens and Sonarr/Radarr API keys. Changing or losing it makes previously
 encrypted tokens unreadable; this update does not rotate or re-encrypt those tokens.
 Restore the matching key with a database backup. If an insecure key must be
 replaced, preserve the old database and key securely first, generate a new key,
@@ -180,6 +222,31 @@ non-empty list before inviting additional users. Restoring a database also resto
 its bootstrap owner; an empty list does not transfer ownership to the next login.
 
 ## Media edits and recovery
+
+The server needs `MEDIA_WRITES_ENABLED=true`, a writable mount under `/media` and
+the relevant MKVToolNix tools. Keep the gate off for a read-only installation.
+Only a manually started scan can use the optional non-anime English default fix.
+It skips profiles, ambiguous metadata and active language reviews. No scan
+removes audio, writes language tags or edits subtitles.
+
+- **Verify in catalog** changes only catalog evidence. A reviewed, separate
+  **Preview MKV tag change** checks the original, space and existing backup.
+  **Confirm MKV change** writes a copy, verifies the target and other tracks,
+  preserves the original as `.bak` and reanalyzes the result.
+- **Files → Select files** accepts 1–100 matching files. Check the per-file
+  target or keep/remove list, skipped files, backup paths and space per volume.
+  Free-space checks for removals sum the file sizes plus 64 MiB per ready file.
+  Batch removal preserves defaults, untagged/unknown audio and main dialogue.
+  It skips plans introducing new policy issues. A preview can expire after a
+  rescan, verification, policy change or replacement. Preview it again.
+- Batches run sequentially and can stop between files. They are not atomic.
+  Check every result and its recovery link. A failed final analysis can follow
+  a completed physical write. Rescan before deciding whether to retry.
+- **Storage** estimates bytes from bitrate and duration. Backup space and
+  remux overhead affect actual savings. Optional SHA-256 checks read same-size
+  candidates in 1 MiB chunks at the chosen limit. Review duplicate paths
+  manually. There is no automatic deletion.
+
 
 Before removing tracks, TrackHound requires free space on the source volume
 equal to the file size plus 64 MiB for overhead. If capacity cannot be checked,
@@ -205,7 +272,7 @@ analysis. Rescan the file before another edit.
 Open **Jobs > Edit history and backup recovery**. The edit journal persists
 independently of the last 200 jobs and includes automatic default edits.
 An interrupted entry requires inspection. Nothing is automatically replayed.
-For a recorded removal, use **Review backup**, check both paths and the size,
+For an eligible removal or tag edit, use **Review backup**, check both paths and the size,
 then **Confirm restore**. Stop external writers first. The worker rechecks
 catalog ownership, the write gate and file identity (device, inode, size and
 modification time). A changed mount or a missing catalog record may require
@@ -219,7 +286,7 @@ is interrupted, inspect all copies before taking any further action. A journal
 path describes an intended location and does not guarantee a complete file.
 A restored file is reanalyzed. Check playback and job status before cleanup.
 
-To restore a media backup manually:
+### Manual media recovery
 
 1. Stop TrackHound and any other process writing the media file.
 2. Verify the reported `.bak` file exists and contains the expected media. Preserve
@@ -243,13 +310,62 @@ between replacement steps may leave the original at its `.bak` path. Filesystem
 errors, insufficient disk space, and interrupted in-place edits still require
 operator recovery. Do not treat a `.bak` file as a substitute for a separate backup.
 
+## Managed catalog backups
+
+**Settings → Maintenance → Run diagnostics** checks database access, enabled
+folders, free space, the scanner's native library, MKV tools, backup storage
+and optional Plex connectivity. A missing edit tool does not block basic
+scanning. The lightweight `/api/health` endpoint only checks app availability.
+
+Only the instance owner manages backups. Set `CATALOG_BACKUP_DIR` to a private
+persistent directory outside the media mount. The Compose default is
+`/app/data/backups`. For local development use `./data/backups`. The app user
+needs read/write access. Snapshots include *all* accounts and encrypted
+credentials. Store a separate protected, off-host copy and keep the keys apart.
+
+1. Choose **Back up now** or open **Schedule**. Set a recurring interval
+   (API range 1–90 days) and retention (1–100, default 7). The worker runs
+   missed periods once. Check the result in Jobs and **Backup records**.
+2. SQLite uses the online backup API and checks integrity, media table access and
+   foreign keys. PostgreSQL uses a custom-format `pg_dump`, checks for media data
+   and decodes the archive via `pg_restore`. The image supplies PostgreSQL 16
+   client tools. For a newer server use compatible tools and test restoration.
+   See [pg_dump](https://www.postgresql.org/docs/current/app-pgdump.html)
+   and [pg_restore](https://www.postgresql.org/docs/current/app-pgrestore.html).
+3. Verify the recorded SHA-256 against `sha256sum /path/to/snapshot` after copying.
+   Check the size too. A hash detects changes after creation. Periodically
+   restore a copy in isolation to test your complete recovery process.
+4. Automatic retention runs after verification. Only registered, matching
+   catalog files qualify. Changed, linked or unrecognized files require manual
+   review. A damaged file cannot displace a good copy. Media, `.bak` files and
+   the two deployment keys are outside the database backup.
+
+### Restoring a managed snapshot
+
+Stop the app. Preserve the existing data and verify the snapshot checksum.
+For SQLite, use the `.sqlite3` file as `TRACKHOUND_BACKUP` in the fresh-directory
+steps below. For PostgreSQL, use the `.dump` file as `TRACKHOUND_PG_BACKUP` in
+the fresh-volume restore. Use the matching image and `ENCRYPTION_KEY`. Keep
+outbound integrations disconnected and media read-only until you have checked
+the restored account and schedule settings. Review login mode before exposing
+the instance. A restore can rewind logout and password changes. Rotate
+`SECRET_KEY` to invalidate pre-restore sessions if needed.
+
+The database contains the backup job as running at snapshot time. On first
+start TrackHound marks it interrupted and cancels pending alerts and all queued
+jobs across accounts. The same precaution applies after a hard stop during a
+backup. Review the interrupted job and resubmit only current work. Existing
+schedules can run again. The snapshot predates its own Backup records entry.
+A standalone database copy may lack the backup marker, so drain the queue
+before using the manual commands below.
+
 ## Restoring the application
 
 Stop TrackHound before restoring its data. Restore the SQLite data directory or
 the PostgreSQL dump together with the matching deployment configuration and
 encryption key. Restore ownership so the container's UID/GID `1000:1000` can read
 and write its data. Start with media writes disabled, check `/api/health`, sign in
-with an approved Plex account, and verify saved locations and a sample file scan.
+if login is required, and verify saved locations and a sample file scan.
 Application database backups do not contain your media files; restore those
 separately when needed.
 
@@ -357,5 +473,5 @@ Use HTTPS at the reverse proxy, restrict direct access to the backend port, and
 set `CORS_ORIGINS` to the exact browser origin. Avoid exposing the Unraid management
 interface alongside the application. Keep the account allowlist small: approved
 users are trusted instance operators and share the configured mounted filesystem.
-The allowlist is enforced on every authenticated API request; proxy identity
-headers do not grant access. Keep writable media mounts limited to intended paths.
+Every Plex-authenticated request checks the allowlist. Password access is
+separate. Proxy identity headers do not grant access. Keep writable media mounts limited to intended paths.

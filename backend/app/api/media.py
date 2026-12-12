@@ -1,18 +1,20 @@
 """Media API endpoints for querying shows, seasons, and files."""
 
 import asyncio
+from uuid import uuid4
 from datetime import datetime, timezone
 from pathlib import Path
 from math import ceil
 from typing import Annotated, Optional, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import select, func, and_, or_, delete
+from sqlalchemy import select, func, and_, or_, delete, case
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.auth import get_current_user
 from app.api.jobs import catalog_idle
+from app.api.languages import router as language_router
 from app.core.jobs import job_manager
 from app.models.database import get_db
 from app.models.entities import User, Show, Season, MediaFile, AudioTrack, ScanLocation, UserPreference
@@ -36,125 +38,90 @@ from app.models.schemas import (
     MediaEditCapabilities,
     JobResponse,
 )
-from app.services.exporter import Exporter
+from app.services.exporter import stream_files
+from fastapi.responses import StreamingResponse
 from app.core.issue_filters import issue_predicate
+from app.core.review import ANIME_FILTERS, FilePage, FileExport, FileCriteria, SavedView
 from app.core.artwork import artwork_reference, artwork_url
 from app.core.encryption import decrypt_value
 from app.core.plex_connector import artwork_connector, PlexArtworkError
-from app.models.schemas import IssueCategory, LanguageReviewRequest
+from app.models.schemas import LanguageReviewRequest
 
 router = APIRouter()
+from app.api.batches import router as batch_router
+from app.api.storage import router as storage_router
+from app.core.storage import estimate
+router.include_router(storage_router)
+router.include_router(batch_router)
+router.include_router(language_router)
 
 from app.core.analyzer import ANALYSIS_VERSION, AudioAnalyzer, AudioAnalysisError, require_successful_analysis
 from app.core.media_access import get_media_edit_capabilities
 from app.core.classification import classify_show
-from app.core.anime import record_subtitles, sidecar_status
+from app.core.anime import record_subtitles, sidecar_tracks
 from app.core.audio_roles import audio_role, select_main_track
 from app.core.issue_catalog import apply_evaluation, legacy_issues
-from app.core.audio_policy import policy_revision, removal_warnings
-from app.core.preference_engine import PreferenceEngine, AudioPreferences
+from app.core.audio_policy import policy_revision, removal_warnings, suggested_indices
+from app.core.profiles import load_policies
+from app.core.verification import public_reviews, reconcile_tracks, track_evidence as _audio_track_to_dict
 from app.core.audio_fixer import (
     AudioTrackRemovalError,
     build_keep_audio_track_indices,
     remove_unwanted_audio_tracks,
     set_default_track_by_index,
 )
-from app.models.schemas import AudioPreferences as AudioPreferencesSchema
 
 
-def _build_issue_predicate(*patterns: str):
-    """Build a SQL predicate that matches any known issue representation."""
-    return or_(*[MediaFile.issue_details.ilike(pattern) for pattern in patterns])
+def _owned_view(user_id):
+    return select(UserPreference).where(UserPreference.user_id == user_id,
+                                        UserPreference.key.startswith("review-view/"))
 
 
-AnimeFilter = Literal["dub_missing", "dub_available", "dub_unknown", "sub_missing", "sub_unknown", "sub_unchecked"]
-ANIME_FILTERS = {
-    "dub_missing": MediaFile.dub_status == "missing",
-    "dub_available": MediaFile.dub_status == "available",
-    "dub_unknown": or_(MediaFile.dub_status.is_(None), MediaFile.dub_status == "unknown"),
-    "sub_missing": MediaFile.english_subtitles == "missing",
-    "sub_unknown": MediaFile.english_subtitles == "unknown",
-    "sub_unchecked": MediaFile.english_subtitles.is_(None),
-}
+@router.get("/views")
+async def review_views(current_user: Annotated[User, Depends(get_current_user)], db: Annotated[AsyncSession, Depends(get_db)]):
+    rows = await db.scalars(_owned_view(current_user.id).order_by(UserPreference.id))
+    return [dict(id=row.id, **SavedView.model_validate_json(row.value).model_dump(exclude_none=True)) for row in rows]
 
 
-def _build_media_file_filters(
-    current_user: User,
-    has_issues: Optional[bool] = None,
-    show_id: Optional[int] = None,
-    search: Optional[str] = None,
-    issue_category: Optional[IssueCategory] = None,
-    media_type: Optional[Literal["tv", "movie", "anime"]] = None,
-    file_id: Optional[int] = None,
-    anime_filter: Optional[AnimeFilter] = None,
-) -> list:
-    """Build shared media-file filters for list/export endpoints."""
-    filters = [MediaFile.user_id == current_user.id]
-
-    if has_issues is not None:
-        filters.append(MediaFile.has_issues == has_issues)
-    if show_id is not None:
-        filters.append(
-            or_(
-                MediaFile.season_id.in_(
-                    select(Season.id).where(
-                        Season.show_id == show_id,
-                        Season.show.has(Show.user_id == current_user.id),
-                    )
-                ),
-                MediaFile.show_id == show_id,
-            )
-        )
-    if search:
-        filters.append(MediaFile.filename.ilike(f"%{search}%"))
-    if issue_category:
-        filters.append(issue_predicate(issue_category))
-    if media_type:
-        filters.append(MediaFile.show.has(and_(Show.user_id == current_user.id, Show.media_type == media_type)))
-    if anime_filter:
-        filters.extend([MediaFile.show.has(and_(Show.user_id == current_user.id, Show.is_anime.is_(True))), ANIME_FILTERS[anime_filter]])
-    if file_id is not None:
-        filters.append(MediaFile.id == file_id)
-
-    return filters
+@router.post("/views", status_code=201)
+async def create_view(view: SavedView, current_user: Annotated[User, Depends(get_current_user)],
+                      db: Annotated[AsyncSession, Depends(get_db)]):
+    uid = current_user.id
+    if view.filters.location_id and not await db.scalar(select(ScanLocation.id).where(
+            ScanLocation.user_id == uid, ScanLocation.id == view.filters.location_id)):
+        raise HTTPException(404, "Folder not found.")
+    row = UserPreference(user_id=uid, key="review-view/" + uuid4().hex, value=view.model_dump_json())
+    db.add(row)
+    await db.commit()
+    return dict(id=row.id, **view.model_dump(exclude_none=True))
 
 
-def _media_user_scope_filters(current_user: User) -> list:
-    """Return media filters scoped to the current user when ownership fields exist."""
-    filters = []
-    if hasattr(MediaFile, "user_id"):
-        filters.append(MediaFile.user_id == current_user.id)
-    return filters
+@router.delete("/views/{view_id}")
+async def delete_view(view_id: int, current_user: Annotated[User, Depends(get_current_user)],
+                      db: Annotated[AsyncSession, Depends(get_db)]):
+    row = await db.scalar(_owned_view(current_user.id).where(UserPreference.id == view_id))
+    if not row:
+        raise HTTPException(404, "View not found.")
+    await db.delete(row)
+    await db.commit()
+    return {"id": view_id}
 
 
-def _show_user_scope_filters(current_user: User) -> list:
-    """Return show filters scoped to the current user when ownership fields exist."""
-    filters = []
-    if hasattr(Show, "user_id"):
-        filters.append(Show.user_id == current_user.id)
-    return filters
-
-
-def _scan_location_user_scope_filters(current_user: User) -> list:
-    """Return scan-location filters scoped to the current user when ownership fields exist."""
-    filters = []
-    if hasattr(ScanLocation, "user_id"):
-        filters.append(ScanLocation.user_id == current_user.id)
-    return filters
-
-
-def _build_audio_track_responses(audio_tracks: list) -> list[AudioTrackResponse]:
+def _build_audio_track_responses(audio_tracks: list, duration=None, size=0) -> list[AudioTrackResponse]:
     """Build AudioTrackResponse list from ORM objects."""
     return [
         AudioTrackResponse(
             id=at.id,
             track_index=at.track_index,
-            language=at.language,
+            language=at.verified_language or at.language,
+            measured_language=at.language,
+            verified_language=at.verified_language,
             language_raw=at.language_raw,
             codec=at.codec,
             channels=at.channels,
             channel_layout=at.channel_layout,
             bitrate=at.bitrate,
+            estimated_bytes=estimate(duration, at.bitrate, size),
             is_default=at.is_default,
             is_forced=at.is_forced,
             title=at.title,
@@ -171,6 +138,9 @@ def _build_media_file_response(mf: MediaFile) -> MediaFileResponse:
         file_path=mf.file_path,
         filename=mf.filename,
         episode_number=mf.episode_number,
+        episode_end=mf.episode_end,
+        episode_source=mf.episode_source,
+        episode_review=mf.episode_review,
         episode_title=mf.episode_title,
         file_size=mf.file_size,
         container_format=mf.container_format,
@@ -186,75 +156,14 @@ def _build_media_file_response(mf: MediaFile) -> MediaFileResponse:
         analysis_version=mf.analysis_version,
         dub_status=mf.dub_status,
         english_subtitles=mf.english_subtitles,
+        subtitle_tracks=mf.subtitle_tracks,
+        profile_snapshot=mf.profile_snapshot,
+        plex_match={k: v for k, v in mf.plex_match.items() if k != "revision"} if mf.plex_match else None,
+        language_reviews=public_reviews(mf),
         issue_policy_revision=mf.issue_policy_revision,
-        audio_tracks=_build_audio_track_responses(mf.audio_tracks),
+        audio_tracks=_build_audio_track_responses(mf.audio_tracks, mf.duration_ms, mf.file_size),
         edit_capabilities=get_media_edit_capabilities(mf.file_path),
     )
-
-
-def _audio_track_to_dict(track: AudioTrack) -> dict:
-    """Convert ORM audio track to scanner-like dict."""
-    return {
-        "index": track.track_index,
-        "language": track.language,
-        "language_raw": track.language_raw,
-        "codec": track.codec,
-        "channels": track.channels,
-        "channel_layout": track.channel_layout,
-        "bitrate": track.bitrate,
-        "is_default": track.is_default,
-        "is_forced": track.is_forced,
-        "title": track.title,
-    }
-
-
-async def _load_user_audio_preferences(db: AsyncSession, user_id: int) -> AudioPreferences:
-    """Load per-user audio preferences with safe defaults."""
-    result = await db.execute(
-        select(UserPreference).where(
-            UserPreference.user_id == user_id,
-            UserPreference.key == "audio_preferences",
-        )
-    )
-    pref = result.scalar_one_or_none()
-    if not pref or not pref.value:
-        return AudioPreferences()
-
-    try:
-        parsed = AudioPreferencesSchema.model_validate_json(pref.value)
-    except Exception:
-        return AudioPreferences()
-
-    return AudioPreferences(
-        require_english_non_anime=parsed.require_english_non_anime,
-        require_japanese_anime=parsed.require_japanese_anime,
-        require_dual_audio_anime=parsed.require_dual_audio_anime,
-        require_english_subtitles_anime=parsed.require_english_subtitles_anime,
-        check_default_track=parsed.check_default_track,
-        preferred_codecs=parsed.preferred_codecs,
-        auto_fix_english_default_non_anime=parsed.auto_fix_english_default_non_anime,
-    )
-
-
-
-
-async def _load_user_audio_track_keep_languages(db: AsyncSession, user_id: int) -> list[str]:
-    """Load the user's default audio languages to keep during track removal."""
-    result = await db.execute(
-        select(UserPreference).where(
-            UserPreference.user_id == user_id,
-            UserPreference.key == "audio_preferences",
-        )
-    )
-    pref = result.scalar_one_or_none()
-    if not pref or not pref.value:
-        return AudioPreferencesSchema().audio_track_keep_languages
-
-    try:
-        parsed = AudioPreferencesSchema.model_validate_json(pref.value)
-    except Exception:
-        return AudioPreferencesSchema().audio_track_keep_languages
-    return parsed.audio_track_keep_languages
 
 
 async def _refresh_media_file_analysis(db: AsyncSession, mf: MediaFile, current_user: User) -> None:
@@ -281,12 +190,14 @@ async def _refresh_media_file_analysis(db: AsyncSession, mf: MediaFile, current_
     await db.refresh(mf, attribute_names=["show", "issue_records"])
 
     await db.execute(delete(AudioTrack).where(AudioTrack.media_file_id == mf.id))
+    overrides, effective = reconcile_tracks(mf, after, refreshed_tracks)
     for track_info in refreshed_tracks:
         db.add(
             AudioTrack(
                 media_file_id=mf.id,
                 track_index=track_info.get("index", 0),
                 language=track_info.get("language"),
+                verified_language=overrides.get(track_info.get("index")),
                 language_raw=track_info.get("language_raw"),
                 codec=track_info.get("codec"),
                 channels=track_info.get("channels"),
@@ -301,15 +212,14 @@ async def _refresh_media_file_analysis(db: AsyncSession, mf: MediaFile, current_
     mf.container_format = refreshed_audio.get("container")
     mf.duration_ms = refreshed_audio.get("duration_ms")
     mf.analysis_version = ANALYSIS_VERSION
-    record_subtitles(mf, refreshed_audio, await asyncio.to_thread(sidecar_status, mf.file_path))
+    record_subtitles(mf, refreshed_audio, await asyncio.to_thread(sidecar_tracks, mf.file_path))
     mf.last_scanned = datetime.now(timezone.utc).replace(tzinfo=None)
     mf.file_size = after.st_size
     mf.last_modified = datetime.fromtimestamp(after.st_mtime)
 
-    audio_preferences = await _load_user_audio_preferences(db, current_user.id)
-    preference_engine = PreferenceEngine(audio_preferences)
+    preference_engine = (await load_policies(db, current_user.id)).resolve(mf.file_path, mf.show_id)
     is_anime = bool(mf.show and mf.show.is_anime)
-    apply_evaluation(mf, preference_engine, refreshed_tracks, is_anime)
+    apply_evaluation(mf, preference_engine, effective, is_anime)
 
     await db.flush()
     await db.refresh(mf, attribute_names=["audio_tracks", "show"])
@@ -332,6 +242,8 @@ def _require_editable_current_file(mf: MediaFile, operation: Literal["default", 
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=reason)
     try:
         stat = Path(mf.file_path).stat()
+        if mf.source_identity and mf.source_identity != [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns]:
+            raise HTTPException(status_code=409, detail="The file has changed since its last scan. Rescan before editing.")
     except OSError as exc:
         raise HTTPException(status_code=409, detail="The media file is unavailable. Rescan before editing.") from exc
     if stat.st_size != mf.file_size or datetime.fromtimestamp(stat.st_mtime) != mf.last_modified:
@@ -350,113 +262,77 @@ async def get_dashboard_stats(
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    """Get dashboard statistics."""
-    show_scope_filters = _show_user_scope_filters(current_user)
-    media_scope_filters = _media_user_scope_filters(current_user)
-    scan_scope_filters = _scan_location_user_scope_filters(current_user)
+    """One title summary and one grouped file pass, including unclassified files."""
+    uid = current_user.id
+    titles = (await db.execute(select(
+        func.count(Show.id).label("total_titles"),
+        *(func.count().filter(Show.media_type == kind).label(f"{kind}_count")
+          for kind in ("movie", "anime", "tv")),
+        select(func.max(ScanLocation.last_scanned)).where(ScanLocation.user_id == uid)
+        .scalar_subquery().label("last_scan"),
+    ).where(Show.user_id == uid))).mappings().one()
 
-    total_titles = await db.scalar(select(func.count(Show.id)).where(*show_scope_filters)) or 0
+    categories = ("missing_english", "missing_japanese", "missing_dual_audio", "preferred_not_default")
+    rows = (await db.execute(select(
+        Show.media_type, Show.is_anime,
+        func.count().label("files"),
+        func.count().filter(MediaFile.has_issues).label("flagged"),
+        func.max(MediaFile.last_scanned).label("scanned"),
+        *(func.count().filter(issue_predicate(key)).label(key) for key in categories),
+        *(func.count().filter(test).label(key) for key, test in ANIME_FILTERS.items()),
+    ).select_from(MediaFile)
+        .outerjoin(Show, and_(Show.id == MediaFile.show_id, Show.user_id == uid))
+        .where(MediaFile.user_id == uid)
+        .group_by(Show.media_type, Show.is_anime))).mappings().all()
 
-    movie_count = await db.scalar(
-        select(func.count(Show.id)).where(*show_scope_filters, Show.media_type == "movie")
-    ) or 0
-    tv_count = await db.scalar(
-        select(func.count(Show.id)).where(*show_scope_filters, Show.media_type == "tv")
-    ) or 0
-    anime_count = await db.scalar(
-        select(func.count(Show.id)).where(*show_scope_filters, Show.media_type == "anime")
-    ) or 0
-
-    total_files = await db.scalar(select(func.count(MediaFile.id)).where(*media_scope_filters)) or 0
-
-    files_with_issues = await db.scalar(
-        select(func.count(MediaFile.id)).where(*media_scope_filters, MediaFile.has_issues == True)
-    ) or 0
-
-    missing_english_predicate = issue_predicate("missing_english")
-    missing_japanese_predicate = issue_predicate("missing_japanese")
-    missing_dual_audio_predicate = issue_predicate("missing_dual_audio")
-    preferred_predicate = issue_predicate("preferred_not_default")
-
-    async def _count_by_issue_and_media_type(issue_predicate, media_type: str) -> int:
-        return (
-            await db.scalar(
-                select(func.count(MediaFile.id))
-                .join(Show, Show.id == MediaFile.show_id)
-                .where(
-                    MediaFile.user_id == current_user.id,
-                    Show.user_id == current_user.id,
-                    Show.media_type == media_type,
-                    issue_predicate,
-                )
-            )
-            or 0
-        )
-
-    missing_english_count = await db.scalar(
-        select(func.count(MediaFile.id)).where(*media_scope_filters, missing_english_predicate)
-    ) or 0
-    missing_japanese_count = await db.scalar(
-        select(func.count(MediaFile.id)).where(*media_scope_filters, missing_japanese_predicate)
-    ) or 0
-    missing_dual_audio_count = await db.scalar(
-        select(func.count(MediaFile.id)).where(*media_scope_filters, missing_dual_audio_predicate)
-    ) or 0
-
-    missing_english_movies_count = await _count_by_issue_and_media_type(missing_english_predicate, "movie")
-    missing_english_tv_count = await _count_by_issue_and_media_type(missing_english_predicate, "tv")
-    missing_english_anime_count = await _count_by_issue_and_media_type(missing_english_predicate, "anime")
-
-    missing_japanese_movies_count = await _count_by_issue_and_media_type(missing_japanese_predicate, "movie")
-    missing_japanese_tv_count = await _count_by_issue_and_media_type(missing_japanese_predicate, "tv")
-    missing_japanese_anime_count = await _count_by_issue_and_media_type(missing_japanese_predicate, "anime")
-
-    missing_dual_audio_movies_count = await _count_by_issue_and_media_type(missing_dual_audio_predicate, "movie")
-    missing_dual_audio_tv_count = await _count_by_issue_and_media_type(missing_dual_audio_predicate, "tv")
-    missing_dual_audio_anime_count = await _count_by_issue_and_media_type(missing_dual_audio_predicate, "anime")
-
-    last_scan = await db.scalar(
-        select(func.max(ScanLocation.last_scanned)).where(*scan_scope_filters)
-    )
-    if last_scan is None:
-        last_scan = await db.scalar(
-            select(func.max(MediaFile.last_scanned)).where(*media_scope_filters)
-        )
-
-    anime_counts = (await db.execute(
-        select(*(func.count().filter(condition).label(key) for key, condition in ANIME_FILTERS.items()))
-        .select_from(MediaFile).join(Show, Show.id == MediaFile.show_id)
-        .where(MediaFile.user_id == current_user.id, Show.user_id == current_user.id, Show.is_anime.is_(True))
-    )).mappings().one()
+    counts = {}
+    for key in categories:
+        counts[f"{key}_count"] = sum(row[key] for row in rows)
+        for kind, suffix in (("movie", "movies"), ("tv", "tv"), ("anime", "anime")):
+            counts[f"{key}_{suffix}_count"] = sum(row[key] for row in rows if row.media_type == kind)
     return DashboardStats(
-        anime_counts=dict(anime_counts),
-        total_titles=total_titles,
-        total_files=total_files,
-        total_files_with_issues=files_with_issues,
-        movie_count=movie_count,
-        tv_count=tv_count,
-        anime_count=anime_count,
-        missing_english_count=missing_english_count,
-        missing_japanese_count=missing_japanese_count,
-        missing_dual_audio_count=missing_dual_audio_count,
-        missing_english_movies_count=missing_english_movies_count,
-        missing_english_tv_count=missing_english_tv_count,
-        missing_english_anime_count=missing_english_anime_count,
-        missing_japanese_movies_count=missing_japanese_movies_count,
-        missing_japanese_tv_count=missing_japanese_tv_count,
-        missing_japanese_anime_count=missing_japanese_anime_count,
-        missing_dual_audio_movies_count=missing_dual_audio_movies_count,
-        missing_dual_audio_tv_count=missing_dual_audio_tv_count,
-        missing_dual_audio_anime_count=missing_dual_audio_anime_count,
-        preferred_not_default_count=await db.scalar(select(func.count(MediaFile.id)).where(*media_scope_filters, preferred_predicate)) or 0,
-        preferred_not_default_movies_count=await _count_by_issue_and_media_type(preferred_predicate, "movie"),
-        preferred_not_default_tv_count=await _count_by_issue_and_media_type(preferred_predicate, "tv"),
-        preferred_not_default_anime_count=await _count_by_issue_and_media_type(preferred_predicate, "anime"),
-        last_scan=last_scan,
+        **{**titles, "last_scan": titles.last_scan or max((r.scanned for r in rows), default=None)},
+        total_files=sum(r.files for r in rows),
+        total_files_with_issues=sum(r.flagged for r in rows),
+        anime_counts={key: sum(r[key] for r in rows if r.is_anime) for key in ANIME_FILTERS},
+        **counts,
     )
 
 
 # ============== Shows / Library ==============
+
+
+async def _season_totals(db, user_id, show_ids, season_id=None):
+    """Count distinct episode numbers per season, even across overlapping editions.
+
+    The running end of earlier ranges lets each file contribute only the new
+    part of its interval. Keep the window limited to the displayed titles.
+    """
+    if not show_ids:
+        return {}
+    first = MediaFile.episode_number
+    last = case((MediaFile.episode_end > first, MediaFile.episode_end), else_=first)
+    previous = func.max(last).over(partition_by=Season.id, order_by=(first, MediaFile.id), rows=(None, -1))
+    query = (select(Season.show_id, Season.id.label("season_id"), first.label("start_number"),
+                    last.label("end_number"), previous.label("covered"), MediaFile.has_issues)
+             .join(MediaFile, MediaFile.season_id == Season.id)
+             .where(Season.show_id.in_(show_ids), MediaFile.user_id == user_id))
+    if season_id is not None:
+        query = query.where(Season.id == season_id)
+    spans = query.subquery().c
+    added = case(
+        (spans.start_number.is_(None), 0),
+        (spans.covered >= spans.end_number, 0),
+        (spans.covered >= spans.start_number, spans.end_number - spans.covered),
+        else_=spans.end_number - spans.start_number + 1,
+    )
+    rows = await db.execute(select(spans.show_id, spans.season_id, func.sum(added).label("episodes"),
+                                   func.count().label("files"), func.count().filter(spans.has_issues).label("issues"))
+                            .group_by(spans.show_id, spans.season_id))
+    result = {}
+    for row in rows:
+        result.setdefault(row.show_id, {})[row.season_id] = row
+    return result
 
 
 @router.get("/shows", response_model=ShowListResponse)
@@ -476,14 +352,6 @@ async def list_shows(
         select(Season.show_id, func.count(Season.id).label("season_count"))
         .join(Show, Show.id == Season.show_id)
         .where(Show.user_id == current_user.id)
-        .group_by(Season.show_id)
-        .subquery()
-    )
-    episode_count_sq = (
-        select(Season.show_id, func.count(MediaFile.id).label("episode_count"))
-        .join(MediaFile, MediaFile.season_id == Season.id)
-        .join(Show, Show.id == Season.show_id)
-        .where(Show.user_id == current_user.id, MediaFile.user_id == current_user.id)
         .group_by(Season.show_id)
         .subquery()
     )
@@ -530,13 +398,11 @@ async def list_shows(
         select(
             Show,
             func.coalesce(season_count_sq.c.season_count, 0).label("season_count"),
-            func.coalesce(episode_count_sq.c.episode_count, 0).label("episode_count"),
             func.coalesce(season_issues_sq.c.season_issues, 0).label("season_issues"),
             func.coalesce(direct_file_count_sq.c.direct_file_count, 0).label("direct_file_count"),
             func.coalesce(direct_issues_sq.c.direct_issues, 0).label("direct_issues"),
         )
         .outerjoin(season_count_sq, season_count_sq.c.show_id == Show.id)
-        .outerjoin(episode_count_sq, episode_count_sq.c.show_id == Show.id)
         .outerjoin(season_issues_sq, season_issues_sq.c.show_id == Show.id)
         .outerjoin(direct_file_count_sq, direct_file_count_sq.c.show_id == Show.id)
         .outerjoin(direct_issues_sq, direct_issues_sq.c.show_id == Show.id)
@@ -568,19 +434,16 @@ async def list_shows(
     total = await db.scalar(count_query) or 0
 
     # Pagination
-    query = query.order_by(Show.title).offset((page - 1) * page_size).limit(page_size)
+    query = query.order_by(Show.title, Show.id).offset((page - 1) * page_size).limit(page_size)
 
     result = await db.execute(query)
     rows = result.all()
 
     show_responses = []
-    for row in rows:
-        show = row[0]
-        season_count = row[1]
-        episode_count = row[2]
-        s_issues = row[3]
-        direct_files = row[4]
-        d_issues = row[5]
+    totals = await _season_totals(db, current_user.id, [row[0].id for row in rows if row[1]])
+    for show, season_count, s_issues, direct_files, d_issues in rows:
+        seasons = totals.get(show.id, {}).values()
+        episode_count = sum(s.episodes for s in seasons)
 
         show_responses.append(
             ShowResponse(
@@ -593,7 +456,7 @@ async def list_shows(
                 thumb_url=artwork_url(show),
                 season_count=season_count,
                 episode_count=episode_count,
-                file_count=direct_files,
+                file_count=direct_files + sum(s.files for s in seasons),
                 issues_count=s_issues + d_issues,
                 created_at=show.created_at,
                 updated_at=show.updated_at,
@@ -622,8 +485,12 @@ async def get_show_artwork(
     if not current_user.plex_token:
         raise HTTPException(status_code=503, detail="Connect Plex to load artwork.")
     try:
+        from app.core.plex_settings import saved_choice
+        choice = await saved_choice(db, current_user.id)
+        if choice and choice.server_id != show.plex_server_id:
+            raise PlexArtworkError("Refresh metadata before loading artwork for this server.")
         token = decrypt_value(current_user.plex_token)
-        content, content_type = await asyncio.to_thread(artwork_connector(token).fetch_artwork, reference)
+        content, content_type = await asyncio.to_thread(artwork_connector(token, show.plex_server_id).fetch_artwork, reference)
     except (ValueError, PlexArtworkError):
         raise HTTPException(status_code=503, detail="Plex artwork is unavailable.") from None
     return Response(content=content, media_type=content_type,
@@ -658,36 +525,18 @@ async def get_show(
     total_episode_count = 0
     total_season_issues = 0
 
-    season_ids = [s.id for s in show.seasons]
-    season_counts = {}
-    if season_ids:
-        count_result = await db.execute(
-            select(
-                MediaFile.season_id,
-                func.count(MediaFile.id).label("episode_count"),
-                func.count(MediaFile.id).filter(MediaFile.has_issues == True).label("issues_count"),
-            )
-            .where(
-                MediaFile.season_id.in_(season_ids),
-                MediaFile.user_id == current_user.id,
-            )
-            .group_by(MediaFile.season_id)
-        )
-        for row in count_result.all():
-            season_counts[row[0]] = {"episodes": row[1], "issues": row[2]}
-
+    season_counts = (await _season_totals(db, current_user.id, [show.id])).get(show.id, {})
     for season in sorted(show.seasons, key=lambda s: s.season_number):
-        counts = season_counts.get(season.id, {"episodes": 0, "issues": 0})
-        season_responses.append(
-            SeasonResponse(
-                id=season.id,
-                season_number=season.season_number,
-                episode_count=counts["episodes"],
-                issues_count=counts["issues"],
-            )
-        )
-        total_episode_count += counts["episodes"]
-        total_season_issues += counts["issues"]
+        counts = season_counts.get(season.id)
+        season_responses.append(SeasonResponse(
+            id=season.id,
+            season_number=season.season_number,
+            episode_count=counts.episodes if counts else 0,
+            issues_count=counts.issues if counts else 0,
+        ))
+        if counts:
+            total_episode_count += counts.episodes
+            total_season_issues += counts.issues
 
     # Build direct file responses (movies — files linked via show_id, no season)
     direct_files = [mf for mf in show.media_files if mf.season_id is None]
@@ -704,7 +553,7 @@ async def get_show(
         thumb_url=artwork_url(show),
         season_count=len(season_responses),
         episode_count=total_episode_count,
-        file_count=len(media_file_responses),
+        file_count=len(media_file_responses) + sum(s.files for s in season_counts.values()),
         issues_count=total_season_issues + direct_issues,
         created_at=show.created_at,
         updated_at=show.updated_at,
@@ -713,7 +562,7 @@ async def get_show(
     )
 
 
-@router.patch("/shows/{show_id}", response_model=ShowResponse)
+@router.patch("/shows/{show_id}", response_model=ShowResponse, dependencies=[Depends(catalog_idle, scope="function")])
 async def update_show(
     show_id: int,
     updates: ShowUpdate,
@@ -735,10 +584,11 @@ async def update_show(
         is_anime = updates.is_anime if updates.is_anime is not None else updates.media_type == "anime"
         classify_show(show, is_anime, "manual", base_type)
         # Re-evaluate cached tracks immediately; classification does not edit media.
-        engine = PreferenceEngine(await _load_user_audio_preferences(db, current_user.id))
+        policies = await load_policies(db, current_user.id)
         files = (await db.scalars(select(MediaFile).options(selectinload(MediaFile.audio_tracks)).where(
             MediaFile.show_id == show.id, MediaFile.user_id == current_user.id))).all()
         for media_file in files:
+            engine = policies.resolve(media_file.file_path, media_file.show_id)
             apply_evaluation(media_file, engine, [_audio_track_to_dict(track) for track in media_file.audio_tracks], show.is_anime)
     await db.flush()
 
@@ -746,12 +596,8 @@ async def update_show(
     season_count = await db.scalar(
         select(func.count(Season.id)).where(Season.show_id == show.id)
     ) or 0
-    episode_count = await db.scalar(
-        select(func.count(MediaFile.id)).join(Season).where(
-            Season.show_id == show.id,
-            MediaFile.user_id == current_user.id,
-        )
-    ) or 0
+    seasons = (await _season_totals(db, current_user.id, [show.id])).get(show.id, {}).values()
+    episode_count = sum(s.episodes for s in seasons)
     file_count = await db.scalar(
         select(func.count(MediaFile.id)).where(
             MediaFile.show_id == show.id,
@@ -780,7 +626,7 @@ async def update_show(
         thumb_url=artwork_url(show),
         season_count=season_count,
         episode_count=episode_count,
-        file_count=file_count,
+        file_count=file_count + sum(s.files for s in seasons),
         issues_count=issues_count,
         created_at=show.created_at,
         updated_at=show.updated_at,
@@ -818,12 +664,13 @@ async def get_season(
     media_files = [
         _build_media_file_response(mf)
         for mf in sorted(season.media_files, key=lambda m: m.episode_number or 0)
+        if mf.user_id == current_user.id
     ]
-
+    counts = (await _season_totals(db, current_user.id, [show_id], season.id)).get(show_id, {}).get(season.id)
     return SeasonDetailResponse(
         id=season.id,
         season_number=season.season_number,
-        episode_count=len(media_files),
+        episode_count=counts.episodes if counts else 0,
         issues_count=sum(1 for mf in media_files if mf.has_issues),
         media_files=media_files,
     )
@@ -833,37 +680,20 @@ async def get_season(
 
 
 @router.get("/files", response_model=MediaFileListResponse)
-async def list_media_files(
-    current_user: Annotated[User, Depends(get_current_user)],
-    db: Annotated[AsyncSession, Depends(get_db)],
-    page: int = Query(1, ge=1),
-    page_size: int = Query(50, ge=1, le=100),
-    has_issues: Optional[bool] = None,
-    show_id: Optional[int] = None,
-    search: Optional[str] = None,
-    issue_category: Optional[IssueCategory] = None,
-    media_type: Optional[Literal["tv", "movie", "anime"]] = None,
-    file_id: Optional[int] = None,
-    anime_filter: Optional[AnimeFilter] = None,
-):
-    """List media files with pagination and filters."""
-    filters = _build_media_file_filters(
-        current_user=current_user,
-        has_issues=has_issues,
-        show_id=show_id,
-        search=search,
-        issue_category=issue_category,
-        media_type=media_type,
-        file_id=file_id,
-        anime_filter=anime_filter,
-    )
+async def files_page(current_user: Annotated[User, Depends(get_current_user)],
+                     db: Annotated[AsyncSession, Depends(get_db)], params: Annotated[FilePage, Query()]):
+    return await list_media_files(current_user, db, **params.model_dump())
 
+
+async def list_media_files(current_user, db, page=1, page_size=50, **options):
+    criteria = FileCriteria(**options)
+    filters = criteria.predicates(current_user.id)
     query = select(MediaFile).options(selectinload(MediaFile.audio_tracks)).where(*filters)
 
     count_query = select(func.count()).select_from(query.subquery())
     total = await db.scalar(count_query) or 0
 
-    query = query.order_by(MediaFile.file_path).offset((page - 1) * page_size).limit(page_size)
+    query = query.order_by(*criteria.order()).offset((page - 1) * page_size).limit(page_size)
 
     result = await db.execute(query)
     files = result.scalars().all()
@@ -888,7 +718,7 @@ async def update_language_review(file_id: int, request: LanguageReviewRequest,
     if mf is None:
         raise HTTPException(status_code=404, detail="Media file not found")
     mf.language_review_note = request.note.strip() or None
-    await db.flush()
+    await db.commit()
     return _build_media_file_response(mf)
 
 
@@ -943,7 +773,7 @@ async def update_media_file_default_audio(
     if target is not None:
         _require_current_selection(mf, request.expected_last_scanned)
     else:
-        preferences = await _load_user_audio_preferences(db, current_user.id)
+        preferences = (await load_policies(db, current_user.id)).resolve(mf.file_path, mf.show_id).preferences
         target = select_main_track(track_dicts, request.language, preferences.preferred_codecs)
     if target is None or target not in {track["index"] for track in track_dicts}:
         raise HTTPException(status_code=400, detail="No suitable main audio track matches. Review and select an exact track.")
@@ -985,15 +815,14 @@ async def plan_media_file_audio_tracks(
     mf = result.scalar_one_or_none()
     if not mf:
         raise HTTPException(status_code=404, detail="Media file not found")
-    keep_languages = await _load_user_audio_track_keep_languages(db, current_user.id)
-    engine = PreferenceEngine(await _load_user_audio_preferences(db, current_user.id))
+    engine = (await load_policies(db, current_user.id)).resolve(mf.file_path, mf.show_id)
     is_anime = bool(mf.show and mf.show.is_anime)
     tracks = [_audio_track_to_dict(track) for track in mf.audio_tracks]
     required = engine.required_languages(is_anime)
     if preview and keep_track_indices is None:
         keep_track_indices = []
     if keep_track_indices is None:
-        keep_track_indices = build_keep_audio_track_indices(tracks, list(set(keep_languages) | required))
+        keep_track_indices = suggested_indices(engine, tracks, is_anime)
     elif set(keep_track_indices) - {track["index"] for track in tracks}:
         raise HTTPException(status_code=400, detail="The selection contains unknown audio tracks. Refresh the file.")
     return AudioTrackRemovalPlan(
@@ -1002,7 +831,7 @@ async def plan_media_file_audio_tracks(
         keep_track_indices=sorted(set(keep_track_indices)),
         required_languages=sorted(required),
         warnings=removal_warnings(engine, tracks, keep_track_indices, is_anime),
-        policy_revision=policy_revision(engine, keep_languages, is_anime),
+        policy_revision=policy_revision(engine, engine.keep_languages, is_anime, tracks),
     )
 
 
@@ -1035,22 +864,20 @@ async def remove_media_file_audio_tracks(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No audio tracks found")
 
     keep_track_indices = request.keep_track_indices
-    engine = PreferenceEngine(await _load_user_audio_preferences(db, current_user.id))
+    engine = (await load_policies(db, current_user.id)).resolve(mf.file_path, mf.show_id)
     is_anime = bool(mf.show and mf.show.is_anime)
-    saved_keep_languages = await _load_user_audio_track_keep_languages(db, current_user.id)
-    revision = policy_revision(engine, saved_keep_languages, is_anime)
+    saved_keep_languages = engine.keep_languages
+    revision = policy_revision(engine, saved_keep_languages, is_anime, track_dicts)
+    if (keep_track_indices is not None and not request.expected_policy_revision
+            and any(t["verified_language"] for t in track_dicts)):
+        raise HTTPException(409, "Review the current verified languages before selecting tracks.")
     if request.expected_policy_revision is not None and request.expected_policy_revision != revision:
-        raise HTTPException(status_code=409, detail="Audio preferences changed. Refresh the removal plan and review it again.")
+        raise HTTPException(status_code=409, detail="Audio preferences changed or track languages were reviewed. Refresh the removal plan and review it again.")
     if keep_track_indices is not None or request.expected_last_scanned is not None:
         _require_current_selection(mf, request.expected_last_scanned)
     if keep_track_indices is None:
-        keep_languages = request.keep_languages
-        if keep_languages is None:
-            keep_languages = list(set(saved_keep_languages) | engine.required_languages(is_anime))
-        keep_track_indices = build_keep_audio_track_indices(
-            track_dicts,
-            keep_languages=keep_languages,
-        )
+        keep_track_indices = (suggested_indices(engine, track_dicts, is_anime) if request.keep_languages is None
+                              else build_keep_audio_track_indices(track_dicts, request.keep_languages))
 
     if set(keep_track_indices) - {track["index"] for track in track_dicts}:
         raise HTTPException(status_code=400, detail="Requested audio track indexes do not exist. Refresh the file.")
@@ -1147,55 +974,28 @@ async def rescan_show_files(
 
 
 @router.get("/files-export")
-async def export_media_files(
-    current_user: Annotated[User, Depends(get_current_user)],
-    db: Annotated[AsyncSession, Depends(get_db)],
-    format: str = Query("csv", pattern="^(csv|json)$"),
-    has_issues: Optional[bool] = None,
-    show_id: Optional[int] = None,
-    search: Optional[str] = None,
-    issue_category: Optional[IssueCategory] = None,
-    media_type: Optional[Literal["tv", "movie", "anime"]] = None,
-    file_id: Optional[int] = None,
-    anime_filter: Optional[AnimeFilter] = None,
-):
-    """Export filtered media files in CSV or JSON format."""
-    filters = _build_media_file_filters(
-        current_user=current_user,
-        has_issues=has_issues,
-        show_id=show_id,
-        search=search,
-        issue_category=issue_category,
-        media_type=media_type,
-        file_id=file_id,
-        anime_filter=anime_filter,
-    )
+async def export_page(current_user: Annotated[User, Depends(get_current_user)],
+                      db: Annotated[AsyncSession, Depends(get_db)], params: Annotated[FileExport, Query()]):
+    return await export_media_files(current_user, db, **params.model_dump())
 
-    result = await db.execute(
-        select(MediaFile)
-        .options(selectinload(MediaFile.audio_tracks))
-        .where(*filters)
-        .order_by(MediaFile.file_path)
-    )
-    files = result.scalars().all()
 
-    if format == "json":
-        payload = Exporter.export_media_files_json(files)
-        media_type = "application/json"
-        filename = "trackhound-files-export.json"
-    else:
-        payload = Exporter.export_media_files_csv(files)
-        media_type = "text/csv"
-        filename = "trackhound-files-export.csv"
-
-    return Response(
-        content=payload,
-        media_type=media_type,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+async def export_media_files(current_user, db, format="csv", **options):
+    criteria = FileCriteria(**options)
+    filters = criteria.predicates(current_user.id)
+    query = select(MediaFile).options(
+        selectinload(MediaFile.audio_tracks),
+        selectinload(MediaFile.show.and_(Show.user_id == current_user.id)),
+        selectinload(MediaFile.season.and_(Season.show.has(Show.user_id == current_user.id))),
+    ).where(*filters).order_by(*criteria.order())
+    return StreamingResponse(
+        stream_files(db, query, format),
+        media_type="application/json" if format == "json" else "text/csv",
+        headers={"Content-Disposition": f'attachment; filename="trackhound-files-export.{format}"',
+                 "Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
 
 
-@router.delete("/files", status_code=status.HTTP_200_OK, dependencies=[Depends(catalog_idle)])
+@router.delete("/files", status_code=status.HTTP_200_OK, dependencies=[Depends(catalog_idle, scope="function")])
 async def reset_media_library(
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],

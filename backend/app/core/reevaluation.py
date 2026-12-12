@@ -11,7 +11,9 @@ from app.core.analyzer import ANALYSIS_VERSION
 from app.core.issue_catalog import apply_evaluation
 from app.core.job_context import current_job
 from app.core.policy_revision import evaluation_policy, evaluation_revision
-from app.core.preference_engine import AudioPreferences, EVALUATION_VERSION, PreferenceEngine
+from app.core.preference_engine import AudioPreferences, EVALUATION_VERSION
+from app.core.profiles import load_policies
+from app.core.verification import track_evidence
 from app.core.user_settings import load_user_settings
 from app.models.database import async_session_maker
 from app.models.entities import Job, MediaFile, Show
@@ -28,23 +30,39 @@ def reevaluation_payload(settings):
 async def evaluation_status(db, user_id, settings=None):
     settings = settings or await load_user_settings(db, user_id)
     revision = evaluation_revision(settings.audio_preferences)
-    eligible = MediaFile.analysis_version == ANALYSIS_VERSION
-    if settings.audio_preferences.require_english_subtitles_anime:
-        eligible = and_(eligible, ~(MediaFile.english_subtitles.is_(None) & MediaFile.show.has(Show.is_anime.is_(True))))
-    current = and_(eligible, MediaFile.issue_policy_revision == revision,
-                   MediaFile.issue_evaluation_version == EVALUATION_VERSION)
-    total, available, fresh = (await db.execute(select(
-        func.count(MediaFile.id), func.count(MediaFile.id).filter(eligible),
-        func.count(MediaFile.id).filter(current)).where(MediaFile.user_id == user_id))).one()
+    policies = await load_policies(db, user_id, settings)
+    if policies.shows or policies.folders:
+        # A narrow cursor avoids loading ORM graphs or generating an unbounded SQL CASE.
+        total = available = fresh = 0
+        rows = await db.stream(select(MediaFile.file_path, MediaFile.show_id, MediaFile.analysis_version,
+            MediaFile.issue_policy_revision, MediaFile.issue_evaluation_version, MediaFile.english_subtitles,
+            MediaFile.subtitle_tracks.is_(None).label("unchecked"), Show.is_anime)
+            .outerjoin(Show, and_(Show.id == MediaFile.show_id, Show.user_id == user_id))
+            .where(MediaFile.user_id == user_id).execution_options(yield_per=500))
+        async for row in rows:
+            total += 1
+            policy = policies.resolve(row.file_path, row.show_id)
+            subtitles = policy.required_subtitles(row.is_anime)
+            if row.analysis_version != ANALYSIS_VERSION or (subtitles and (
+                    row.unchecked or ("en" in subtitles and row.english_subtitles is None))):
+                continue
+            available += 1
+            if row.issue_policy_revision == policy.revision and row.issue_evaluation_version == EVALUATION_VERSION:
+                fresh += 1
+    else:
+        eligible = MediaFile.analysis_version == ANALYSIS_VERSION
+        if settings.audio_preferences.require_english_subtitles_anime:
+            unchecked = MediaFile.english_subtitles.is_(None) | MediaFile.subtitle_tracks.is_(None)
+            eligible = and_(eligible, ~(unchecked & MediaFile.show.has(Show.is_anime.is_(True))))
+        current = and_(eligible, MediaFile.issue_policy_revision == revision,
+                       MediaFile.issue_evaluation_version == EVALUATION_VERSION)
+        total, available, fresh = (await db.execute(select(
+            func.count(MediaFile.id), func.count(MediaFile.id).filter(eligible),
+            func.count(MediaFile.id).filter(current)).where(MediaFile.user_id == user_id))).one()
     latest = await db.scalar(select(Job).where(Job.user_id == user_id, Job.kind == "reevaluate").order_by(
         Job.status.in_(("queued", "running")).desc(), Job.id.desc()).limit(1))
     return EvaluationStatus(policy_revision=revision, files_total=total, files_current=fresh,
                             files_pending=available - fresh, files_needing_scan=total - available, latest_job=latest)
-
-
-def track_evidence(track):
-    return {"index": track.track_index, **{key: getattr(track, key) for key in (
-        "language", "language_raw", "codec", "channels", "channel_layout", "bitrate", "is_default", "is_forced", "title")}}
 
 
 async def reevaluate_catalog(user_id, payload, save_progress):
@@ -52,7 +70,6 @@ async def reevaluate_catalog(user_id, payload, save_progress):
     revision = evaluation_revision(preferences)
     if revision != payload["policy_revision"]:
         raise ValueError("Invalid policy revision in reevaluation job")
-    engine = PreferenceEngine(preferences)
     async with async_session_maker() as db:
         maximum, total = (await db.execute(select(func.max(MediaFile.id), func.count(MediaFile.id)).where(
             MediaFile.user_id == user_id))).one()
@@ -72,6 +89,7 @@ async def reevaluate_catalog(user_id, payload, save_progress):
                     if evaluation_revision(settings.audio_preferences) != revision:
                         outcome = "superseded"
                         break
+                    policies = await load_policies(db, user_id, settings)
                     files = (await db.scalars(select(MediaFile).where(MediaFile.user_id == user_id,
                         MediaFile.id > cursor, MediaFile.id <= maximum).order_by(MediaFile.id).limit(BATCH_SIZE).options(
                             selectinload(MediaFile.audio_tracks), selectinload(MediaFile.show)))).all()
@@ -85,11 +103,12 @@ async def reevaluate_catalog(user_id, payload, save_progress):
                             batch["needs_scan"] += 1
                             continue
                         anime = bool(media_file.show and media_file.show.is_anime)
-                        current = (media_file.issue_policy_revision == revision
+                        engine = policies.resolve(media_file.file_path, media_file.show_id)
+                        current = (media_file.issue_policy_revision == engine.revision
                                    and media_file.issue_evaluation_version == EVALUATION_VERSION)
                         if not current:
                             apply_evaluation(media_file, engine, [track_evidence(t) for t in media_file.audio_tracks], anime)
-                        if anime and preferences.require_english_subtitles_anime and media_file.english_subtitles is None:
+                        if engine.needs_inventory(media_file, anime):
                             batch["needs_scan"] += 1
                         else:
                             batch["unchanged" if current else "reevaluated"] += 1

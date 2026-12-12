@@ -152,3 +152,17 @@ main :is(button,select) { overflow-wrap: anywhere; }
   .settings-grid nav { display: grid; grid-template-columns: 1fr 1fr; }
   .settings-grid nav button { padding: 8px 12px; }
 }
+
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr)); gap: 12px; }
+.fields :is(input,select,textarea):not([type=checkbox]) { min-width: 0; width: 100%; }
+.fields label { display: grid; align-content: start; gap: 5px; min-width: 0; font-size: 14px; }
+.field, .fields :is(input,select,textarea):not([type=checkbox]) {
+  padding: 8px 10px; border-radius: 9px; background: var(--surface); border: 1px solid var(--line); color: inherit;
+}
+main :is(button,input,select):disabled { opacity: .6; }
+main :is(p,li,summary) { overflow-wrap: anywhere; }
+@media (max-width: 767px) {
+  .file-filters select { width: 100%; }
+  .file-filters > button { grid-column: span 2; }
+  .file-filters select[aria-label="Anime tracks"] { grid-column: span 2; }
+}

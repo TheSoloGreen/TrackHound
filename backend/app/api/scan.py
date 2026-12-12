@@ -151,7 +151,7 @@ async def list_scan_locations(
     "/locations",
     response_model=ScanLocationResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(catalog_idle)],
+    dependencies=[Depends(catalog_idle, scope="function")],
 )
 async def create_scan_location(
     location: ScanLocationCreate,
@@ -219,7 +219,7 @@ async def get_scan_location(
     return location
 
 
-@router.patch("/locations/{location_id}", response_model=ScanLocationResponse, dependencies=[Depends(catalog_idle)])
+@router.patch("/locations/{location_id}", response_model=ScanLocationResponse, dependencies=[Depends(catalog_idle, scope="function")])
 async def update_scan_location(
     location_id: int,
     updates: ScanLocationUpdate,
@@ -254,7 +254,7 @@ async def update_scan_location(
     return location
 
 
-@router.delete("/locations/{location_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(catalog_idle)])
+@router.delete("/locations/{location_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(catalog_idle, scope="function")])
 async def delete_scan_location(
     location_id: int,
     current_user: Annotated[User, Depends(get_current_user)],
@@ -275,12 +275,23 @@ async def delete_scan_location(
             detail="Scan location not found",
         )
 
+    from app.models.entities import ProfileAssignment
+    from app.api.profiles import refresh
+    from app.core.plex_settings import PREFERENCE, saved_choice
+    from app.api.settings import set_user_preference
+    choice = await saved_choice(db, current_user.id)
+    if choice and any(item.location_id == location_id for item in choice.mappings):
+        choice.mappings = [item for item in choice.mappings if item.location_id != location_id]
+        await set_user_preference(db, current_user.id, PREFERENCE, choice.model_dump_json())
+    assigned = await db.scalar(select(ProfileAssignment.id).where(ProfileAssignment.location_id == location_id))
     await db.execute(
         delete(ScanLocation).where(
             ScanLocation.id == location_id,
             ScanLocation.user_id == current_user.id,
         )
     )
+    if assigned:
+        await refresh(db, current_user.id)
 
 
 # ============== Scan Operations ==============

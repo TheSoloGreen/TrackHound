@@ -4,7 +4,7 @@ import asyncio
 import logging
 import stat as stat_module
 import os
-import re
+from app.core.episodes import parse_show_info, prefer_plex
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,16 +15,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import OperationalError
 
 from app.models.database import async_session_maker
-from app.models.entities import MediaFile, Show, Season, ScanLocation, AudioTrack
+from app.models.entities import MediaFile, Show, Season, ScanLocation, AudioTrack, EditRecord
 from app.core.analyzer import ANALYSIS_VERSION, AudioAnalyzer, require_successful_analysis
 from app.core.artwork import artwork_reference
 from app.core.media_access import get_media_edit_capabilities
-from app.core.plex_connector import AmbiguousPlexMatch, PlexConnector
-from app.core.anime import SUB_EXTENSIONS, record_subtitles, sidecar_status
+from app.core.plex_connector import AmbiguousPlexMatch, PlexConnector, PlexShowMatch
+from app.core.plex_settings import configuration as plex_configuration
+from app.core.anime import index_sidecars, external_changed, record_subtitles, sidecar_tracks
 from app.core.preference_engine import PreferenceEngine, AudioPreferences
 from app.core.audio_fixer import set_default_track_by_index
 from app.models.schemas import AnimeDetectionSettings, normalize_file_extensions
 from app.core.user_settings import load_user_settings
+from app.core.profiles import load_policies
+from app.core import scan_history
+from app.core.verification import file_identity, reconcile_tracks
 from app.core.classification import anime_folder_match, classify_show
 from app.core.audio_roles import audio_role, select_main_track
 from app.core.issue_catalog import apply_evaluation
@@ -35,63 +39,6 @@ logger = logging.getLogger(__name__)
 
 # Default supported extensions
 DEFAULT_EXTENSIONS = {".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv"}
-
-# Regex patterns for parsing show/season/episode from file paths
-SHOW_PATTERNS = [
-    # Show Name/Season 01/E01 - Title.mkv
-    re.compile(
-        r"^(?P<show>.+?)[/\\]Season\s*(?P<season>\d+)[/\\].*?[Ee](?P<episode>\d+)",
-        re.IGNORECASE,
-    ),
-    # Show Name/S01E01 - Title.mkv
-    re.compile(
-        r"^(?P<show>.+?)[/\\][Ss](?P<season>\d+)[Ee](?P<episode>\d+)", re.IGNORECASE
-    ),
-    # Show Name - S01E01 - Title.mkv
-    re.compile(
-        r"^(?P<show>.+?)\s*-\s*[Ss](?P<season>\d+)[Ee](?P<episode>\d+)", re.IGNORECASE
-    ),
-]
-
-
-def parse_show_info(file_path: str, base_path: str) -> dict:
-    """
-    Parse show, season, and episode information from a file path.
-
-    Returns a dict with keys: show, season, episode (all optional)
-    """
-    # Get relative path from base
-    relative_path = os.path.relpath(file_path, base_path)
-
-    for pattern in SHOW_PATTERNS:
-        match = pattern.search(relative_path)
-        if match:
-            groups = match.groupdict()
-            try:
-                season_num = int(groups.get("season", 0))
-            except (ValueError, TypeError):
-                season_num = 0
-            try:
-                episode_num = int(groups.get("episode", 0))
-            except (ValueError, TypeError):
-                episode_num = 0
-            return {
-                "show": groups.get("show", "").strip().replace(".", " "),
-                "season": season_num,
-                "episode": episode_num,
-            }
-
-    # Fallback: use parent directory as show name
-    parts = Path(relative_path).parts
-    if len(parts) >= 2:
-        return {
-            "show": parts[0].strip().replace(".", " "),
-            "season": 1,
-            "episode": None,
-        }
-
-    return {"show": None, "season": None, "episode": None}
-
 
 def parse_movie_title(file_path: str, base_path: str) -> str:
     """
@@ -114,14 +61,20 @@ def parse_movie_title(file_path: str, base_path: str) -> str:
 class MediaScanner:
     """Scan one user's library using a snapshot of their saved preferences."""
 
-    def __init__(self, extensions=None, plex_token=None, audio_preferences=None, anime_detection=None):
+    def __init__(self, extensions=None, plex_token=None, audio_preferences=None, anime_detection=None, *, plex_config=None):
         self.extensions = set(normalize_file_extensions(list(extensions))) if extensions is not None else DEFAULT_EXTENSIONS
         self._sidecars = {}
         self.analyzer = AudioAnalyzer()
         self.anime_detection = anime_detection or AnimeDetectionSettings()
-        self.plex_connector = PlexConnector(plex_token, anime_genres=self.anime_detection.anime_genres) if plex_token else None
+        self.plex_revision = None
+        self.plex_connector = PlexConnector(plex_token, anime_genres=self.anime_detection.anime_genres,
+                                            **(plex_config or {})) if plex_token else None
         self.plex_failed = False
         self.preference_engine = PreferenceEngine(audio_preferences)
+        self.policies = None
+
+    def policy(self, path, show_id):
+        return self.policies.resolve(path, show_id) if self.policies else self.preference_engine
 
     def _get_english_default_fix_index(self, audio_tracks: list[dict]) -> Optional[int]:
         """Return the English track index to promote as default, if needed."""
@@ -165,13 +118,16 @@ class MediaScanner:
         def fail(error):
             raise error
 
-        for root, _, names in os.walk(root_path, onerror=fail):
+        for root, folders, names in os.walk(root_path, onerror=fail):
+            folders[:] = [folder for folder in folders if not folder.casefold().startswith(".trackhound-")]
             execution = current_job.get()
             if execution and execution.cancelled.is_set():
                 raise InterruptedError("File discovery cancelled")
-            self._sidecars[Path(root)] = [n for n in names if Path(n).suffix.lower() in SUB_EXTENSIONS]
+            self._sidecars[Path(root)] = index_sidecars(names, DEFAULT_EXTENSIONS | set(self.extensions))
             for name in names:
-                if name.startswith(".trackhound-") or Path(name).suffix.lower() not in self.extensions:
+                lower = name.casefold()
+                if (lower.startswith(".trackhound-") or lower.endswith(".bak")
+                        or ".before-restore-" in lower or Path(lower).suffix not in self.extensions):
                     continue
                 path = Path(root) / name
                 resolved = path.resolve(strict=True)
@@ -188,15 +144,24 @@ class MediaScanner:
             try:
                 existing = await db.scalar(select(MediaFile).where(MediaFile.file_path == file_path, MediaFile.user_id == user_id))
                 before = await asyncio.to_thread(os.stat, file_path)
-                names = self._sidecars.get(Path(file_path).parent)
-                external = await asyncio.to_thread(sidecar_status, file_path, names) if names != [] else "missing"
-                needs_subtitles = existing and (
-                    (existing.external_subtitles or "missing") != external
-                    or (existing.english_subtitles is None and self.preference_engine.preferences.require_english_subtitles_anime
-                        and await db.scalar(select(Show.is_anime).where(Show.id == existing.show_id)))
-                )
-                if incremental and existing and not needs_subtitles and existing.analysis_version == ANALYSIS_VERSION and existing.last_modified == datetime.fromtimestamp(before.st_mtime) and existing.file_size == before.st_size:
+                location = Path(file_path)
+                grouped = self._sidecars.get(location.parent)
+                names = grouped.get(location.stem.casefold(), []) if grouped is not None else None
+                external = await asyncio.to_thread(sidecar_tracks, file_path, names) if names != [] else []
+                needs_subtitles = existing and external_changed(existing, external)
+                if existing and (existing.english_subtitles is None or existing.subtitle_tracks is None):
+                    policy = self.policy(file_path, existing.show_id)
+                    if policy.profile:
+                        needs_subtitles = needs_subtitles or policy.needs_inventory(existing, False)
+                    elif policy.preferences.require_english_subtitles_anime:
+                        needs_subtitles = needs_subtitles or await db.scalar(select(Show.is_anime).where(
+                            Show.id == existing.show_id, Show.user_id == user_id))
+                if (incremental and existing and not needs_subtitles and existing.analysis_version == ANALYSIS_VERSION
+                        and (not self.plex_revision or (existing.plex_match or {}).get("revision") == self.plex_revision)
+                        and existing.last_modified == datetime.fromtimestamp(before.st_mtime) and existing.file_size == before.st_size
+                        and (not existing.source_identity or existing.source_identity == file_identity(before))):
                     if managed:
+                        scan_history.record(db, file_path, 'skipped')
                         await db.commit()
                     return existing
                 if managed:
@@ -232,6 +197,9 @@ class MediaScanner:
                     continue
                 logger.error("Error processing file %s: %s", file_path, error)
                 message = "Database remained busy after retries; retry this file when other writes finish." if transient else str(error)
+                if managed and not await scan_state_manager.is_cancel_requested(user_id):
+                    scan_history.record(db, file_path, "failed")
+                    await db.commit()
                 await scan_state_manager.append_error(user_id, f"{file_path}: {message}")
                 return None
 
@@ -246,11 +214,22 @@ class MediaScanner:
                 if base_type == "movie" else parse_show_info(file_path, base_path))
         metadata = None
         metadata_ambiguous = False
+        evidence = None
         if self.plex_connector:
             try:
                 lookup = self.plex_connector.sync_movie_metadata if base_type == "movie" else self.plex_connector.sync_show_metadata
                 metadata = await asyncio.to_thread(lookup, file_path=file_path, title_from_path=info["show"])
+                ambiguity = getattr(self.plex_connector, "last_ambiguity", None)
+                if metadata:
+                    evidence = dict(metadata.get("match", {}), status="matched")
+                elif isinstance(ambiguity, PlexShowMatch) and ambiguity.ambiguous:
+                    metadata_ambiguous = True
+                    evidence = dict(status="ambiguous", strategy=ambiguity.strategy, candidates=ambiguity.candidate_count)
+                    await scan_state_manager.append_warning(user_id, f"{file_path}: Ambiguous Plex movie. Check mapping and year.")
+                else:
+                    evidence = {"status": "unmatched"}
             except AmbiguousPlexMatch as error:
+                evidence = dict(status="ambiguous", strategy=error.match.strategy, candidates=error.match.candidate_count)
                 metadata_ambiguous = True
                 await scan_state_manager.append_warning(user_id, f"{file_path}: {error}")
             except Exception as error:
@@ -259,7 +238,13 @@ class MediaScanner:
                 self.plex_failed = True
                 await scan_state_manager.append_warning(user_id, "Plex metadata is unavailable. Local scanning continues; check Plex server access or sign in again before the next scan.")
 
-        return {"audio": audio, "info": info, "metadata": metadata, "metadata_ambiguous": metadata_ambiguous,
+        if base_type != "movie":
+            info = prefer_plex(info, metadata)
+        if evidence:
+            evidence["revision"] = self.plex_revision
+        elif self.plex_failed:
+            evidence = {"status": "unavailable"}
+        return {"audio": audio, "info": info, "plex_match": evidence, "metadata": metadata, "metadata_ambiguous": metadata_ambiguous,
                 "stat": after, "fixed": False}
 
     async def _process_file(self, file_path, base_path, media_type, user_id, db, prepared):
@@ -272,12 +257,18 @@ class MediaScanner:
             raise ValueError("File changed before persistence; retry the scan.")
         title = metadata.get("title") if metadata else info["show"]
         rating_key = metadata.get("plex_rating_key") if metadata else None
+        server_id = metadata.get("server_id") if metadata else None
         show = await db.scalar(select(Show).where(Show.id == existing.show_id, Show.user_id == user_id)) if existing and existing.show_id else None
-        if show and rating_key and show.plex_rating_key and show.plex_rating_key != rating_key:
+        if show and show.plex_rating_key and rating_key and (
+                show.plex_rating_key != rating_key or (show.plex_server_id and show.plex_server_id != server_id)):
             # A replaced file or historically merged remake must follow its own identity.
             show = None
+        if (show and show.plex_rating_key and self.plex_revision and not rating_key
+                and (prepared.get("plex_match") or {}).get("status") in ("unmatched", "ambiguous")):
+            # A changed library selection cannot re-authorize the old Plex identity.
+            show = None
         if not show and rating_key:
-            show = await db.scalar(select(Show).where(Show.plex_rating_key == rating_key, Show.user_id == user_id, Show.base_media_type == base_type).order_by(Show.id).limit(1))
+            show = await db.scalar(select(Show).where(Show.plex_server_id == server_id, Show.plex_rating_key == rating_key, Show.user_id == user_id, Show.base_media_type == base_type).order_by(Show.id).limit(1))
         if not show and title:
             candidates = (await db.scalars(select(Show).where(
                 Show.user_id == user_id, Show.title.in_([title, info["show"]]),
@@ -297,7 +288,11 @@ class MediaScanner:
         elif show and (self.plex_failed or prepared.get("metadata_ambiguous")) and self.anime_detection.use_plex_genres and show.anime_source == "plex_genre" and not is_anime:
             is_anime, source = show.is_anime, "plex_genre"
 
-        if (prepared.get("managed") and current_job.get() and not prepared["fixed"]
+        policy = self.policy(file_path, show.id if show else None)
+        scheduled = current_job.get() and current_job.get().scheduled
+        can_auto_edit = not scheduled and not policy.profile and not (existing and any(
+            r["status"] == "active" for r in existing.language_reviews or []))
+        if (can_auto_edit and prepared.get("managed") and current_job.get() and not prepared["fixed"]
                 and not prepared.get("metadata_ambiguous") and not is_anime
                 and self.preference_engine.preferences.auto_fix_english_default_non_anime
                 and self._get_english_default_fix_index(audio.get("audio_tracks", [])) is not None):
@@ -312,13 +307,14 @@ class MediaScanner:
             if metadata:
                 show.title = title
                 show.plex_rating_key = rating_key
+                show.plex_server_id = server_id
                 show.thumb_url = artwork_reference(metadata.get("thumb_url"))
             await db.flush()
 
         if not prepared["fixed"]:
             # Cache the resulting probe before any retriable database persistence.
             # Never repeat a physical edit when a later flush or commit is busy.
-            if not prepared.get("metadata_ambiguous"):
+            if can_auto_edit and not prepared.get("metadata_ambiguous"):
                 audio = require_successful_analysis(await asyncio.to_thread(self._auto_fix_default_track, file_path, audio, is_anime))
             prepared.update(audio=audio, stat=await asyncio.to_thread(os.stat, file_path), fixed=True)
         after = prepared["stat"]
@@ -330,15 +326,21 @@ class MediaScanner:
                 db.add(season)
                 await db.flush()
 
+        prior = scan_history.snapshot(existing)
         media_file = existing or MediaFile(user_id=user_id, file_path=file_path)
         if existing:
             await db.execute(delete(AudioTrack).where(AudioTrack.media_file_id == existing.id))
         else:
             db.add(media_file)
         media_file.filename = Path(file_path).name
+        media_file.plex_match = prepared.get("plex_match")
         media_file.show_id = show.id if show else None
         media_file.season_id = season.id if season else None
         media_file.episode_number = info.get("episode") if base_type != "movie" else None
+        media_file.episode_end = info.get("episode_end")
+        media_file.episode_source = info.get("source")
+        media_file.episode_review = info.get("review")
+        media_file.episode_title = info.get("episode_title")
         media_file.file_size = after.st_size
         media_file.container_format = audio.get("container")
         media_file.duration_ms = audio.get("duration_ms")
@@ -346,15 +348,19 @@ class MediaScanner:
         record_subtitles(media_file, audio, prepared["external"])
         media_file.last_scanned = datetime.now(timezone.utc).replace(tzinfo=None)
         media_file.last_modified = datetime.fromtimestamp(after.st_mtime)
-        apply_evaluation(media_file, self.preference_engine, audio.get("audio_tracks", []), is_anime)
+        overrides, effective = reconcile_tracks(media_file, after, audio.get("audio_tracks", []))
+        apply_evaluation(media_file, policy, effective, is_anime)
         await db.flush()
         for track in audio.get("audio_tracks", []):
             db.add(AudioTrack(
                 media_file_id=media_file.id, track_index=track.get("index", 0),
+                verified_language=overrides.get(track.get("index")),
                 is_default=track.get("is_default", False), is_forced=track.get("is_forced", False),
                 **{key: track.get(key) for key in ("language", "language_raw", "codec", "channels", "channel_layout", "bitrate", "title")},
             ))
         await db.flush()
+        if prepared.get("managed"):
+            scan_history.record(db, file_path, None, prior, scan_history.snapshot(media_file))
         return media_file
 
 
@@ -386,6 +392,31 @@ async def _reconcile_missing_files(db, user_id, discovered, roots):
     scope = or_(*(MediaFile.file_path.startswith(root.rstrip("/\\") + os.sep, autoescape=True) for root in roots))
     rows = (await db.execute(select(MediaFile.id, MediaFile.file_path).where(MediaFile.user_id == user_id, scope))).all()
     missing = await asyncio.to_thread(_missing_paths, [row for row in rows if row.file_path not in discovered], roots)
+    absent = set(missing)
+    for row in rows:
+        if row.id in absent:
+            scan_history.record(db, row.file_path, "missing")
+    # A disconnected network mount can look exactly like an empty directory.
+    # Schedules report missing entries but never prune the catalog unattended.
+    execution = current_job.get()
+    if execution and execution.scheduled:
+        if missing:
+            await scan_state_manager.append_warning(user_id,
+                f"Kept {len(missing)} missing files. Check the mount before a manual scan.")
+        return 0
+    if missing:
+        pending = set((await db.scalars(select(EditRecord.path).where(
+            EditRecord.user_id == user_id, EditRecord.stage.in_(("interrupted", "review", "restoring", "replacing", "writing"))
+        ))).all())
+        # A completed write may also have left a recoverable original.
+        def protected():
+            return {r.id for r in rows if r.id in absent
+                    and (r.file_path in pending or os.path.lexists(r.file_path + ".bak"))}
+        reserved = await asyncio.to_thread(protected)
+        if reserved:
+            missing = [key for key in missing if key not in reserved]
+            await scan_state_manager.append_warning(user_id,
+                f"Kept {len(reserved)} missing files with recovery evidence. Check Edit history.")
     for start in range(0, len(missing), 500):
         await db.execute(delete(MediaFile).where(MediaFile.user_id == user_id, MediaFile.id.in_(missing[start:start + 500])))
     await db.execute(delete(Season).where(Season.show_id.in_(select(Show.id).where(Show.user_id == user_id)),
@@ -408,8 +439,11 @@ async def run_scan(locations, location_media_types, user_id, incremental=True, u
         async with async_session_maker() as db:
             settings = await load_user_settings(db, user_id)
             preferences = AudioPreferences(**settings.audio_preferences.model_dump(exclude={"audio_track_keep_languages"}))
-            scanner = MediaScanner(settings.file_extensions, user_plex_token, preferences, settings.anime_detection)
+            config, revision = await plex_configuration(db, user_id) if user_plex_token else ({}, None)
+            scanner = MediaScanner(settings.file_extensions, user_plex_token, preferences, settings.anime_detection, plex_config=config)
+            scanner.plex_revision = revision
             scanner.plex_failed = bool(plex_warning)
+            scanner.policies = await load_policies(db, user_id, settings)
             configured = (await db.scalars(select(ScanLocation).where(ScanLocation.user_id == user_id, ScanLocation.enabled == True))).all()
             types = {location.path: location.media_type for location in configured}
             types.update(location_media_types)

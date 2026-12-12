@@ -63,10 +63,12 @@ jobs:
           cache-dependency-path: backend/requirements*.txt
 
       - name: Install backend dependencies
-        run: python -m pip install -r requirements-dev.txt
+        run: |
+          python -m pip install --require-hashes -r requirements-dev.txt
+          python -m pip check
 
       - name: Install media tools for real MKV integration tests
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg mediainfo mkvtoolnix
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg mediainfo mkvtoolnix postgresql-client
 
       - name: Run backend tests
         env:
@@ -265,6 +267,78 @@ jobs:
           else:
               raise AssertionError("Cached policy job did not finish")
           PY
+      - name: Verify diagnostic probes and a queued SQLite backup in the running image
+        run: |
+          docker exec -i trackhound-smoke python - <<'PY'
+          import hashlib, json, pathlib, time, urllib.request
+          base = "http://localhost:8000/api"
+          def request(path, data=None):
+              with urllib.request.urlopen(base + path, data=data, timeout=30) as response:
+                  return json.load(response)
+          checks = request("/settings/maintenance/diagnostics")["checks"]
+          assert all(check["ok"] is not False for check in checks), checks
+          job = request("/settings/maintenance/backups", b"")
+          for attempt in range(60):
+              result = request("/jobs/" + str(job["id"]))
+              if result["status"] not in ("queued", "running"):
+                  break
+              time.sleep(0.25)
+          assert result["status"] == "completed", result
+          record = request("/settings/maintenance/backups")["items"][0]
+          path = pathlib.Path("/app/data/backups") / record["filename"]
+          assert hashlib.sha256(path.read_bytes()).hexdigest() == record["sha256"]
+          PY
+      - name: Restore a PostgreSQL snapshot into a second disposable database
+        run: |
+          docker run -d --name trackhound-pg-smoke -e POSTGRES_PASSWORD=ci-only-database -e POSTGRES_DB=catalog postgres:16-alpine
+          for attempt in $(seq 1 30); do
+            if docker exec trackhound-pg-smoke pg_isready -h 127.0.0.1 -U postgres -d catalog; then break; fi
+            sleep 1
+          done
+          docker exec trackhound-pg-smoke createdb -U postgres restored
+          docker run --rm -i --network container:trackhound-pg-smoke -e SECRET_KEY -e ENCRYPTION_KEY \
+            -e DATABASE_URL=postgresql+asyncpg://postgres:ci-only-database@127.0.0.1:5432/catalog \
+            -e PGPASSWORD=ci-only-database trackhound:test python - <<'PY'
+          import asyncio, subprocess
+          from app.core.catalog_backup import directory, snapshot
+          from app.core.jobs import JobManager
+          from app.models.database import async_session_maker, engine, init_db
+          from app.models.entities import User
+          async def restore_fixture():
+              await init_db()
+              worker = JobManager()
+              async with async_session_maker() as db:
+                  owner = User(plex_username="restore-test")
+                  db.add(owner)
+                  await db.commit()
+                  backup = await worker.enqueue(db, owner.id, "backup", {})
+                  assert await worker.claim() == backup.id
+                  await worker.enqueue(db, owner.id, "remove_audio", {"file_id": 42})
+              await engine.dispose()
+          asyncio.run(restore_fixture())
+          record = snapshot()
+          subprocess.run(["pg_restore", "--exit-on-error", "--no-owner", "--single-transaction",
+              "-h", "127.0.0.1", "-U", "postgres", "-d", "restored", str(directory() / record["filename"])], check=True)
+          PY
+          docker run --rm -i --network container:trackhound-pg-smoke -e SECRET_KEY -e ENCRYPTION_KEY \
+            -e DATABASE_URL=postgresql+asyncpg://postgres:ci-only-database@127.0.0.1:5432/restored \
+            trackhound:test python - <<'PY'
+          import asyncio
+          from sqlalchemy import select
+          from app.core.jobs import JobManager
+          from app.models.database import async_session_maker, engine
+          from app.models.entities import Job, User
+          async def check_recovery():
+              worker = JobManager()
+              await worker.recover()
+              assert await worker.claim() is None
+              async with async_session_maker() as db:
+                  assert await db.scalar(select(User.plex_username)) == "restore-test"
+                  assert await db.scalar(select(Job.status).where(Job.kind == "remove_audio")) == "cancelled"
+                  assert await db.scalar(select(Job.status).where(Job.kind == "backup")) == "interrupted"
+              await engine.dispose()
+          asyncio.run(check_recovery())
+          PY
       - name: Clean up smoke container
         if: always()
-        run: docker rm -f trackhound-smoke || true
+        run: docker rm -f trackhound-smoke trackhound-pg-smoke || true

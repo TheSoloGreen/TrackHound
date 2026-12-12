@@ -46,3 +46,16 @@ async def test_cancellation_interrupts_probe_without_blocking_loop(sleeping_prob
         assert sleeping_probe[0].poll() is not None
     finally:
         current_job.reset(token)
+
+
+def test_probe_can_start_outside_backend_directory(tmp_path, monkeypatch):
+    import wave
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    if not analyzer.AudioAnalyzer()._check_mediainfo():
+        pytest.skip("libmediainfo unavailable")
+    with wave.open("test.wav", "wb") as output:
+        output.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        output.writeframes(bytes(16000))
+    result = analyzer.AudioAnalyzer().analyze("test.wav")
+    assert len(result["audio_tracks"]) == 1 and not result.get("error")

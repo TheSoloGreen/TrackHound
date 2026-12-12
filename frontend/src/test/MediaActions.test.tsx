@@ -31,7 +31,7 @@ it.each(['tv', 'movie'] as const)('marks and unmarks %s consistently and refresh
   await user.click(await screen.findByRole('button', { name: 'Mark as Anime' }))
   expect(await screen.findByText('Anime', { selector: 'span' })).toBeVisible()
   expect(screen.getByLabelText('Classification reason')).toHaveTextContent('Marked as anime manually.')
-  expect(screen.getByText('• 1 issue')).toBeVisible()
+  expect(screen.getByText('• 1 file with issues')).toBeVisible()
   keys.forEach((key) => expect(client.getQueryState(key)?.isInvalidated).toBe(true))
   if (base === 'movie') {
     expect(screen.getByText('movie.mkv')).toBeVisible()
@@ -41,7 +41,7 @@ it.each(['tv', 'movie'] as const)('marks and unmarks %s consistently and refresh
   await user.click(screen.getByRole('button', { name: 'Unmark as Anime' }))
   expect(await screen.findByText(base === 'movie' ? 'Movie' : 'TV Show', { selector: 'span' })).toBeVisible()
   expect(screen.getByLabelText('Classification reason')).toHaveTextContent('Marked as non-anime manually.')
-  expect(screen.queryByText('• 1 issue')).not.toBeInTheDocument()
+  expect(screen.queryByText('• 1 file with issues')).not.toBeInTheDocument()
   expect(update).toHaveBeenCalledTimes(2)
 })
 

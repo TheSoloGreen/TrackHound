@@ -228,6 +228,9 @@ class AudioTrackResponse(BaseModel):
     id: int
     track_index: int
     language: Optional[str] = None
+    measured_language: Optional[str] = None
+    verified_language: Optional[str] = None
+    estimated_bytes: Optional[int] = None
     language_raw: Optional[str] = None
     codec: Optional[str] = None
     channels: Optional[int] = None
@@ -258,6 +261,20 @@ class IssueResponse(BaseModel):
     details: dict = Field(default_factory=dict)
 
 
+class SubtitleTrack(BaseModel):
+    source: Literal["embedded", "external"]
+    track_index: int | None = None
+    filename: str | None = None
+    language: str | None = None
+    language_raw: str | None = None
+    title: str | None = None
+    format: str | None = None
+    is_default: bool
+    is_forced: bool
+    is_sdh: bool
+    dialogue: bool
+
+
 class MediaFileResponse(BaseModel):
     """Media file information."""
 
@@ -267,6 +284,9 @@ class MediaFileResponse(BaseModel):
     file_path: str
     filename: str
     episode_number: Optional[int] = None
+    episode_end: Optional[int] = None
+    episode_source: Optional[str] = None
+    episode_review: Optional[str] = None
     episode_title: Optional[str] = None
     file_size: int
     container_format: Optional[str] = None
@@ -277,6 +297,10 @@ class MediaFileResponse(BaseModel):
     issues: list[IssueResponse] = Field(default_factory=list)
     issue_evaluation_version: Optional[int] = None
     dub_status: Optional[str] = None
+    plex_match: Optional[dict] = None
+    language_reviews: list[dict] = Field(default_factory=list)
+    profile_snapshot: dict | None = None
+    subtitle_tracks: list[SubtitleTrack] | None = None
     english_subtitles: Optional[str] = None
     analysis_version: Optional[int] = None
     issue_policy_revision: Optional[str] = None

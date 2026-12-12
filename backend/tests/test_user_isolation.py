@@ -439,3 +439,46 @@ async def test_file_issue_category_filters_are_scoped_and_applied(test_app):
         assert "missing.mkv" in export_resp.text
         assert "default.mkv" not in export_resp.text
         assert "other.mkv" not in export_resp.text
+
+
+@pytest.mark.anyio
+async def test_review_criteria_scope_same_track_sort_export_and_views(test_app, tmp_path):
+    from app.models.entities import AudioTrack
+    app, users = test_app
+    app.dependency_overrides[get_current_user] = lambda: users["a"]
+    root = tmp_path / "Anime_100%"
+    async with users["session_maker"]() as db:
+        folder = ScanLocation(user_id=users["a"].id, path=str(root), label="A")
+        db.add(folder)
+        for size in [2, 4, 6]:
+            filename = f"{size}.mkv"
+            path = root if size != 6 else tmp_path / "Anime_100% extras"
+            row = MediaFile(user_id=users["a"].id, filename=filename, file_path=str(path / filename),
+                            file_size=size, last_modified=datetime.now())
+            row.audio_tracks = [AudioTrack(track_index=0, language="ja", codec="AAC", channels=2, is_default=True),
+                                AudioTrack(track_index=1, language="en", codec="FLAC", channels=6)]
+            db.add(row)
+        await db.commit()
+    params = dict(location_id=folder.id, language="jpn", codec="aac", channels=2,
+                  default_status="default", sort="size", direction="desc")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        for url in ("/api/media/files", "/api/media/files-export"):
+            args = params if url.endswith("files") else dict(params, format="json")
+            response = await client.get(url, params=args)
+            assert response.status_code == 200, response.text
+            data = response.json()
+            rows = data["items"] if isinstance(data, dict) else data
+            assert [r["filename"] for r in rows] == ["4.mkv", "2.mkv"]
+        for change in (dict(language="en"), dict(location_id=users["scan_b_id"]), dict(default_status="none")):
+            assert (await client.get("/api/media/files", params={**params, **change})).json()["total"] == 0
+        assert (await client.get("/api/media/files", params=dict(sort="unlisted"))).status_code == 422
+        saved = await client.post("/api/media/views", json={"name": "Japanese", "filters": params})
+        assert saved.status_code == 201, saved.text
+        assert (await client.get("/api/media/views")).json() == [saved.json()]
+        url = "/api/media/views/" + str(saved.json()["id"])
+        app.dependency_overrides[get_current_user] = lambda: users["b"]
+        assert (await client.get("/api/media/views")).json() == []
+        assert (await client.delete(url)).status_code == 404
+        assert (await client.post("/api/media/views", json={"name": "test", "filters": params})).status_code == 404
+        app.dependency_overrides[get_current_user] = lambda: users["a"]
+        assert (await client.delete(url)).status_code == 200

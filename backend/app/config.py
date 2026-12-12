@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     # Database - supports both SQLite and PostgreSQL
     # SQLite: sqlite+aiosqlite:///./data/trackhound.db
     # PostgreSQL: postgresql+asyncpg://user:pass@host:5432/dbname
+    catalog_backup_dir: str = './data/backups'
     database_url: str = "sqlite+aiosqlite:///./data/trackhound.db"
 
     # Security
@@ -47,6 +48,14 @@ class Settings(BaseSettings):
 
     # Initial local account (only used when no local credentials exist).
     initial_admin_password_file: str = "./data/initial-admin-password"
+
+    # Only the instance administrator can designate outbound service origins.
+    scan_webhook_url: str = ""
+    scan_webhook_token: str = ""
+    ntfy_url: str = ""
+    ntfy_token: str = ""
+    sonarr_url: str = ""
+    radarr_url: str = ""
 
     # Plex OAuth
     plex_client_identifier: str = "trackhound"

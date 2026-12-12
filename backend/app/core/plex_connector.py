@@ -20,9 +20,9 @@ MAX_ARTWORK_BYTES = 5 * 1024 * 1024
 
 
 @lru_cache(maxsize=32)
-def artwork_connector(token: str):
+def artwork_connector(token: str, server_id: str | None = None):
     """Reuse bounded in-memory connections so each poster need not rediscover Plex."""
-    return PlexConnector(token)
+    return PlexConnector(token, server_id=server_id)
 
 
 @dataclass
@@ -67,6 +67,7 @@ class AmbiguousPlexMatch(RuntimeError):
     """A reviewable identity conflict, not a failed Plex connection."""
 
     def __init__(self, match: PlexShowMatch):
+        self.match = match
         super().__init__(f"Ambiguous Plex TV {match.strategy} match ({match.candidate_count} titles). "
                          "Plex metadata was not applied; review the title and library paths. "
                          "Automatic media editing was skipped for this file.")
@@ -75,23 +76,21 @@ class AmbiguousPlexMatch(RuntimeError):
 class PlexConnector:
     """Connector for Plex Media Server API."""
 
-    def __init__(self, token: Optional[str] = None, server_url: Optional[str] = None, *, anime_genres: Optional[list[str]] = None):
-        """
-        Initialize Plex connector.
-        
-        Args:
-            token: Plex authentication token
-            server_url: Plex server URL (if None, will auto-discover)
-            anime_genres: Exact genre labels that indicate anime; an empty list disables genre hints
-        """
+    def __init__(self, token: Optional[str] = None, *, anime_genres: Optional[list[str]] = None,
+                 server_id=None, libraries=None, mappings=None):
         self.token = token
-        self.server_url = server_url
+        self.server_id = server_id
+        self.libraries = set(libraries or [])
+        self.mappings = sorted((mappings or {}).items(), key=lambda pair: -len(pair[0]))
+        self._mapped_paths = set()
+        self.last_ambiguity = None
         self.anime_genres = {genre.strip().casefold() for genre in
                              (anime_genres if anime_genres is not None else ["anime", "アニメ"])
                              if genre.strip()}
         self._server = None
         self._connection_lock = Lock()
         self._library_loaded = False
+        self._episodes_by_path = {}
         # Every index retains collisions instead of silently choosing the last item.
         self._shows_cache: dict[str, dict[str, PlexShow]] = {}
         self._file_path_cache: dict[str, dict[str, PlexShow]] = {}
@@ -130,10 +129,11 @@ class PlexConnector:
 
     def sync_movie_metadata(self, file_path: str, title_from_path: Optional[str] = None) -> Optional[dict]:
         """Match only movies, preferring exact paths and unambiguous title/year pairs."""
+        self.last_ambiguity = None
         if self._movies is None:
             movies = []
             for section in self._get_server().library.sections():
-                if section.type != "movie":
+                if section.type != "movie" or not self._selected(section):
                     continue
                 for movie in section.all():
                     genres = [genre.tag for genre in (getattr(movie, "genres", None) or [])]
@@ -143,25 +143,30 @@ class PlexConnector:
                         year=getattr(movie, "year", None), genres=genres,
                         thumb_url=artwork_reference(getattr(movie, "thumb", None) or getattr(movie, "thumbUrl", None)),
                         is_anime=self._is_anime(genres),
-                        file_paths=[part.file for media in (getattr(movie, "media", None) or [])
+                        file_paths=[self._mapped(part.file) for media in (getattr(movie, "media", None) or [])
                                     for part in media.parts if part.file],
                     ))
             self._movies = movies
         path = self._normalize_path(file_path)
         matches = [movie for movie in self._movies
                    if any(self._normalize_path(candidate) == path for candidate in movie.file_paths)]
+        strategy = "exact path"
         if not matches and title_from_path:
             match = re.fullmatch(r"(.*?)\s*\((\d{4})\)", title_from_path.strip())
             title, year = (match[1].strip(), int(match[2])) if match else (title_from_path.strip(), None)
+            strategy = "title/year" if year else "title"
             def normalize(value):
                 return re.sub(r"[^\w]+", " ", value or "").strip().casefold()
             matches = [movie for movie in self._movies
                        if normalize(title) in {normalize(movie.title), normalize(movie.original_title)}
                        and (year is None or movie.year == year)]
         if len(matches) != 1:
+            if len(matches) > 1:
+                self.last_ambiguity = PlexShowMatch(None, strategy, len(matches))
             return None
         movie = matches[0]
-        return {"plex_rating_key": movie.rating_key, "title": movie.title, "year": movie.year,
+        return {"server_id": self.server_id, "match": self._evidence(strategy, file_path),
+                "plex_rating_key": movie.rating_key, "title": movie.title, "year": movie.year,
                 "original_title": movie.original_title, "genres": movie.genres,
                 "thumb_url": movie.thumb_url, "is_anime": movie.is_anime}
 
@@ -177,31 +182,49 @@ class PlexConnector:
         if not self.token:
             raise ValueError("Plex token is required")
         
-        try:
-            from plexapi.myplex import MyPlexAccount
-            from plexapi.server import PlexServer
-            
-            if self.server_url:
-                # Direct connection to server
-                self._server = PlexServer(self.server_url, self.token, timeout=10)
-            else:
-                # Auto-discover from account
-                account = MyPlexAccount(token=self.token, timeout=10)
-                resources = account.resources()
-                
-                # Find first server
-                for resource in resources:
-                    if resource.provides == "server":
-                        self._server = resource.connect(timeout=10)
-                        break
-                
-                if not self._server:
-                    raise ValueError("No Plex server found")
-            
-            return self._server
-            
-        except ImportError:
-            raise ImportError("plexapi is required for Plex integration")
+        resources = self._resources()
+        candidates = [item for item in resources if not self.server_id or item.clientIdentifier == self.server_id]
+        if len(candidates) != 1:
+            raise ValueError("Select an available Plex server in Account.")
+        resource = candidates[0]
+        server = resource.connect(timeout=10)
+        if getattr(server, "machineIdentifier", None) != resource.clientIdentifier:
+            raise ValueError("Plex server identity changed.")
+        self.server_id = resource.clientIdentifier
+        self._server = server
+        return server
+
+    def _resources(self):
+        from plexapi.myplex import MyPlexAccount
+        from app.core.plex_settings import SERVER_ID
+        account = MyPlexAccount(token=self.token, timeout=10)
+        return [r for r in account.resources() if r.provides == "server"
+                and re.fullmatch(SERVER_ID, r.clientIdentifier or "")]
+
+    def servers(self):
+        return [dict(id=r.clientIdentifier, name=r.name) for r in self._resources()]
+
+    def _selected(self, section):
+        return not self.libraries or str(section.key) in self.libraries
+
+    def _mapped(self, path):
+        normalized = self._normalize_path(path)
+        for root, target in self.mappings:
+            prefix = self._normalize_path(root).rstrip("/") + "/"
+            if normalized.startswith(prefix):
+                suffix = normalized[len(prefix):]
+                if any(part in ("", ".", "..") for part in suffix.split("/")):
+                    continue
+                mapped = self._normalize_path(target).rstrip("/") + "/" + suffix
+                self._mapped_paths.add(mapped)
+                return mapped
+        return path
+
+    def _evidence(self, strategy, file_path):
+        if strategy == "exact path" and self._normalize_path(file_path) in self._mapped_paths:
+            strategy = "mapped path"
+        level = "high" if strategy in ("exact path", "mapped path") else "low" if strategy == "fuzzy title" else "medium"
+        return dict(strategy=strategy, confidence=level)
 
     def _normalize_path(self, path: str) -> str:
         """Normalize file path for comparison."""
@@ -275,16 +298,18 @@ class PlexConnector:
     def get_libraries(self) -> list[dict]:
         """Get list of Plex libraries."""
         server = self._get_server()
+        from app.core.plex_settings import absolute_path
         libraries = []
-        
         for section in server.library.sections():
-            libraries.append({
-                "key": section.key,
-                "title": section.title,
-                "type": section.type,
-                "agent": section.agent,
-            })
-        
+            if section.type not in ("show", "movie"):
+                continue
+            roots = []
+            for root in getattr(section, "locations", None) or []:
+                try:
+                    roots.append(absolute_path(root))
+                except (AttributeError, ValueError):
+                    continue
+            libraries.append(dict(key=str(section.key), title=section.title, type=section.type, roots=roots))
         return libraries
 
     def get_tv_shows(self, library_name: Optional[str] = None) -> list[PlexShow]:
@@ -296,9 +321,10 @@ class PlexConnector:
         """
         server = self._get_server()
         shows = []
+        episodes_by_path = {}
         
         for section in server.library.sections():
-            if section.type != "show":
+            if section.type != "show" or not self._selected(section):
                 continue
             if library_name and section.title != library_name:
                 continue
@@ -322,7 +348,19 @@ class PlexConnector:
                             for media in episode.media:
                                 for part in media.parts:
                                     if part.file:
-                                        file_paths.append(part.file)
+                                        mapped = self._mapped(part.file)
+                                        file_paths.append(mapped)
+                                        number = getattr(episode, "episodeNumber", None)
+                                        season = getattr(episode, "seasonNumber", None)
+                                        key = getattr(episode, "ratingKey", None)
+                                        if (key is not None and isinstance(number, int) and 0 <= number < 100000
+                                                and isinstance(season, int) and 0 <= season < 10000):
+                                            for path_key in (self._normalize_path(mapped), self._relative_file_key(mapped)):
+                                                if path_key:
+                                                    episodes_by_path.setdefault((str(show.ratingKey), path_key), {})[str(key)] = {
+                                                        "number": number, "season": season,
+                                                        "title": getattr(episode, "title", None),
+                                                    }
                 except Exception:
                     # A partial inventory cannot establish uniqueness. The scanner
                     # reports unavailable enrichment and continues with local data.
@@ -358,6 +396,7 @@ class PlexConnector:
                 key = self._title_key(variant)
                 if key:
                     titles.setdefault(key, {})[show.rating_key] = show
+        self._episodes_by_path = episodes_by_path
         self._shows_cache, self._file_path_cache = titles, paths
         self._relative_path_cache = relative_paths
         self._shows_by_key = {show.rating_key: show for show in shows}
@@ -540,7 +579,11 @@ class PlexConnector:
         if not plex_show:
             return None
         
+        path_key = self._normalize_path(file_path) if match.strategy == "exact path" else self._relative_file_key(file_path)
+        episodes = self._episodes_by_path.get((plex_show.rating_key, path_key), {})
         return {
+            "episodes": list(episodes.values()) if match.strategy in ("exact path", "relative path") else [],
+            "server_id": self.server_id, "match": self._evidence(match.strategy, file_path),
             "plex_rating_key": plex_show.rating_key,
             "title": plex_show.title,
             "original_title": plex_show.original_title,

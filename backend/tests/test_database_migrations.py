@@ -87,7 +87,7 @@ async def seed_legacy(engine, version):
 
 async def assert_upgraded(engine):
     async with engine.connect() as connection:
-        assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == "0012_anime"
+        assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == "0023_catalog_backups"
         diffs = await connection.run_sync(lambda sync: compare_metadata(MigrationContext.configure(sync), Base.metadata))
         assert diffs == []
         if connection.dialect.name == "sqlite":
@@ -104,8 +104,13 @@ async def test_artwork_upgrade_removes_credentials_and_is_idempotent(database):
                      plex_thumb_url="https://avatar.invalid/a?size=80&x-plex-token=synthetic")
         db.add(owner)
         await db.flush()
-        db.add(Show(user_id=owner.id, title="Movie", thumb_url="https://plex.invalid/library/metadata/12/thumb/1?X-Plex-Token=synthetic"))
-        db.add(Show(user_id=owner.id, title="Unsafe", thumb_url="https://untrusted.invalid/arbitrary?X-Plex-Token=synthetic"))
+        # Seed the 0006 schema without asking the current ORM for columns added later.
+        await db.execute(text("""INSERT INTO shows (user_id, title, thumb_url, base_media_type,
+            media_type, is_anime, created_at, updated_at)
+            VALUES (:uid, :title, :thumb, 'movie', 'movie', false, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"""), [
+            dict(uid=owner.id, title="Movie", thumb="https://plex.invalid/library/metadata/12/thumb/1?X-Plex-Token=synthetic"),
+            dict(uid=owner.id, title="Unsafe", thumb="https://untrusted.invalid/arbitrary?X-Plex-Token=synthetic"),
+        ])
         await db.commit()
     await upgrade_database(database)
     await upgrade_database(database)

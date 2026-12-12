@@ -2,21 +2,32 @@
 
 import re
 
-from app.core.anime import dub_status
+from app.core.anime import dub_status, subtitle_status
 
 from app.core.preference_engine import EVALUATION_VERSION, Issue
 from app.models.entities import MediaIssue
-from app.core.policy_revision import evaluation_revision
 
 
 def apply_evaluation(media_file, engine, tracks, is_anime=False):
     issues = engine.evaluate_detailed(tracks, is_anime)
     media_file.dub_status = dub_status(tracks)
-    if is_anime and engine.preferences.require_english_subtitles_anime:
-        if media_file.english_subtitles == "missing":
-            issues.append(Issue("error", "MISSING_ENGLISH_SUBTITLES", "Missing English dialogue subtitles"))
-        elif media_file.english_subtitles == "unknown":
-            issues.append(Issue("warning", "UNKNOWN_SUBTITLES", "English subtitle language needs review"))
+    media_file.profile_snapshot = dict(source=engine.source, **engine.profile.model_dump()) if engine.profile else None
+    for language in engine.required_subtitles(is_anime):
+        if language == "en":
+            status = media_file.english_subtitles
+            code, label = "MISSING_ENGLISH_SUBTITLES", "English"
+        elif media_file.subtitle_tracks is not None:
+            status = subtitle_status(media_file.subtitle_tracks, language)
+            if status == "missing" and media_file.external_subtitles == "unknown":
+                status = "unknown"
+            code, label = "MISSING_SUBTITLES_" + language.upper(), language.upper()
+        else:
+            continue
+        if status == "missing":
+            issues.append(Issue("error", code, f"Missing {label} dialogue subtitles"))
+        elif status == "unknown":
+            unknown = "UNKNOWN_SUBTITLES" if language == "en" else "UNKNOWN_SUBTITLES_" + language.upper()
+            issues.append(Issue("warning", unknown, f"{label} subtitle language needs review"))
     previous = {record.code: record for record in media_file.issue_records}
     records = []
     for issue in issues:
@@ -25,7 +36,7 @@ def apply_evaluation(media_file, engine, tracks, is_anime=False):
         records.append(record)
     media_file.issue_records = records
     media_file.issue_evaluation_version = EVALUATION_VERSION
-    media_file.issue_policy_revision = evaluation_revision(engine.preferences)
+    media_file.issue_policy_revision = engine.revision
     media_file.has_issues = bool(issues)
     media_file.issue_details = "; ".join(issue.message for issue in issues) or None
     return issues

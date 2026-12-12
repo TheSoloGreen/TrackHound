@@ -1,3 +1,4 @@
+import ScanChanges from '../components/ScanChanges'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
@@ -8,14 +9,15 @@ import type { Job } from '../types'
 import { formatServerDate } from '../utils/dates'
 
 const labels: Record<Job['kind'], string> = {
-  restore: 'Backup restore', scan: 'Library scan', rescan_file: 'File rescan', rescan_show: 'Title rescan',
-  default_audio: 'Default audio edit', remove_audio: 'Audio track removal',
+  backup: 'Catalog backup', hash: 'Exact duplicate check', batch: 'Reviewed batch', restore: 'Backup restore', scan: 'Library scan', rescan_file: 'File rescan', rescan_show: 'Title rescan',
+  language_tag: 'Language tag correction', default_audio: 'Default audio edit', remove_audio: 'Audio track removal',
   reevaluate: 'Cached audio reevaluation',
 }
 
 export default function JobsPage() {
   const [offset, setOffset] = useState(0)
   const [open, setOpen] = useState(false)
+  const [target, setTarget] = useState<number>()
   const client = useQueryClient()
   const { data, isLoading, error } = useJobs(offset)
   const cancel = useMutation({ mutationFn: jobsApi.cancel,
@@ -24,9 +26,10 @@ export default function JobsPage() {
   return <div className="space-y-6 text-gray-900 dark:text-gray-100">
     <h1 className="text-2xl font-bold">Jobs</h1>
     <p className="text-sm text-gray-600 dark:text-gray-400">Jobs run in the background. Interrupted jobs won’t restart automatically.</p>
-    <details onToggle={event => setOpen(event.currentTarget.open)} className="rounded-xl border border-gray-300 dark:border-gray-700 p-4">
+    <details id="recovery" onToggle={event => setOpen(event.currentTarget.open)} className="rounded-xl border border-gray-300 dark:border-gray-700 p-4">
       <summary className="cursor-pointer font-semibold">Edit history and backup recovery</summary>
-      {open && <EditHistory />}
+      {open && target && <p className="mt-2 text-sm">Job #{target} · <button className="underline" onClick={() => setTarget(undefined)}>Show all edits</button></p>}
+      {open && <EditHistory key={target} jobId={target} />}
     </details>
     {(error || cancel.isError) && <p role="alert" className="text-red-600">{apiError(error || cancel.error, 'Could not load or update jobs. Please retry.')}</p>}
     {isLoading && <p>Loading jobs…</p>}
@@ -36,6 +39,18 @@ export default function JobsPage() {
       <p className="text-sm text-gray-500">Queued {formatServerDate(job.created_at)}{job.finished_at && ` · Finished ${formatServerDate(job.finished_at)}`}</p>
       {job.progress.files_total !== undefined && <p>{job.progress.files_scanned || 0} / {job.progress.files_total} files processed</p>}
       {job.progress.current_file && job.status === 'running' && <p>{job.progress.current_file}</p>}
+      {job.kind === 'backup' && <Link className="underline" to="/settings?section=maintenance">Review catalog backups</Link>}
+      {job.kind === 'hash' && <Link className="underline" to="/files?storage=1">Review storage</Link>}
+      {job.kind === 'batch'  && <details className="text-sm">
+        <summary>File results and recovery</summary>
+        <a href="#recovery" className="underline" onClick={() => { setTarget(job.id); document.getElementById('recovery')?.setAttribute('open', '') }}>
+          Review original flags and backups for job #{job.id}</a>
+        <ul>{job.progress.items?.map(row => <li key={row.id} className="py-1 break-all">
+          {row.state} · <Link className="underline" to={'/files?file_id=' + row.id + '&expanded=' + row.id}>{row.path}</Link>
+          {row.message && <p>{row.message}</p>}
+        </li>)}</ul>
+      </details>}
+      {job.kind === 'scan' && job.finished_at && <ScanChanges job={job} />}
       {job.result.message && <p>{job.result.message}</p>}
       {job.kind === 'reevaluate' && job.result.policy_revision && <p className="text-sm">{job.result.reevaluated || 0} reevaluated · {job.result.unchanged || 0} already current · {job.result.needs_scan || 0} need a physical scan</p>}
       {job.target_file_id && <Link className="underline text-orange-600" to={`/files?file_id=${job.target_file_id}&expanded=${job.target_file_id}`}>Review file #{job.target_file_id}</Link>}
@@ -47,10 +62,10 @@ export default function JobsPage() {
         <ul className="space-y-1 text-sm">{job.progress[kind]?.map((message, index) => <li key={index}>{message}</li>)}</ul>
       </details>)}
       {job.cancel_requested && job.status === 'running' && <p role="status">Cancellation requested; waiting for the current operation to stop safely.</p>}
-      {(job.status === 'queued' || job.status === 'running' && !['default_audio', 'remove_audio', 'restore'].includes(job.kind)) && <button
+      {(job.status === 'queued' || job.status === 'running' && !['backup', 'default_audio', 'remove_audio', 'language_tag', 'restore'].includes(job.kind)) && <button
         className="px-3 py-1 rounded border border-red-400 text-red-600 disabled:opacity-50" disabled={cancel.isPending || job.cancel_requested}
         onClick={() => cancel.mutate(job.id)}>Cancel job #{job.id}</button>}
-      {job.status === 'running' && ['default_audio', 'remove_audio', 'restore'].includes(job.kind) && <p className="text-sm">Media edit in progress. Cancellation is disabled until the write and verification finish.</p>}
+      {job.status === 'running' && ['default_audio', 'remove_audio', 'language_tag', 'restore'].includes(job.kind) && <p className="text-sm">Media edit in progress. Cancellation is disabled until the write and verification finish.</p>}
     </section>)}
     {(offset > 0 || (data?.total ?? 0) > 50) && <div className="flex gap-3">
       <button disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 50))} className="disabled:opacity-40">Previous</button>
@@ -65,11 +80,11 @@ type Edit = {
   flags: boolean[]; backup?: string; saved?: string; temporary?: string; verified_output: boolean
 }
 
-function EditHistory() {
+function EditHistory({ jobId }: { jobId?: number }) {
   const [offset, setOffset] = useState(0)
   const history = useQuery<{items: Edit[]; more: boolean}>({
-    queryKey: ['editHistory', offset],
-    queryFn: async () => (await jobsApi.history(offset)).data,
+    queryKey: ['editHistory', offset, jobId],
+    queryFn: async () => (await jobsApi.history(offset, jobId)).data,
     refetchInterval: 10000,
   })
   return <div className="mt-3 text-sm space-y-3">
@@ -97,7 +112,7 @@ function EditRow({ edit }: {edit: Edit}) {
   })
   const incomplete = ['interrupted', 'review'].includes(edit.stage)
   return <article className="space-y-2 break-all border-t border-gray-300 dark:border-gray-700 pt-3">
-    <h3 className="font-semibold">Job #{edit.job} · {edit.kind === 'remove_audio' ? 'Track removal' : 'Default audio'} · {edit.stage}</h3>
+    <h3 className="font-semibold">Job #{edit.job} · {edit.kind === 'remove_audio' ? 'Track removal' : edit.kind === 'language_tag' ? 'Language tag' : 'Default audio'} · {edit.stage}</h3>
     <p>{formatServerDate(edit.created_at)} · {edit.path}</p>
     <p>Original default audio indices (zero-based): {edit.flags.flatMap((flag, i) => flag ? [i] : []).join(', ') || 'none'}</p>
     {edit.backup && <p>Backup path: {edit.backup}</p>}

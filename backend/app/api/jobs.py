@@ -22,6 +22,8 @@ router = APIRouter()
 
 async def catalog_idle(current_user: Annotated[User, Depends(get_current_user)],
                        db: Annotated[AsyncSession, Depends(get_db)]):
+    # Use function scope so the coordinated commit finishes before a client
+    # receives success and requests fresh catalog data.
     async with job_manager.catalog_mutation(db, current_user.id):
         yield
 
@@ -65,8 +67,11 @@ async def cancel_job(job_id: int, current_user: Annotated[User, Depends(get_curr
 @router.get("/edits/history")
 async def edit_history(current_user: Annotated[User, Depends(get_current_user)],
                        db: Annotated[AsyncSession, Depends(get_db)],
-                       offset: int = Query(0, ge=0)):
-    entries = (await db.scalars(select(EditRecord).where(EditRecord.user_id == current_user.id)
+                       offset: int = Query(0, ge=0), job_id: int | None = None):
+    filters = [EditRecord.user_id == current_user.id]
+    if job_id is not None:
+        filters.append(EditRecord.job_id == job_id)
+    entries = (await db.scalars(select(EditRecord).where(*filters)
         .order_by(EditRecord.id.desc()).offset(offset).limit(26))).all()
     return {"more": len(entries) > 25, "items": [
         {"id": row.id, "job": row.job_id, "path": row.path, "stage": row.stage, "kind": row.kind,
@@ -103,3 +108,37 @@ async def queue_restore(edit_id: int, request: RestoreRequest,
         raise HTTPException(409, "Restore target changed. Review the backup again.")
     return await job_manager.enqueue(db, current_user.id, "restore",
         {"edit_id": entry.id, "file_id": media.id, "reviewed": actual})
+
+
+@router.get("/{job_id}/changes")
+async def scan_changes(job_id: int, current_user: Annotated[User, Depends(get_current_user)],
+                       db: Annotated[AsyncSession, Depends(get_db)],
+                       state: Literal["all", "changes", "failed", "missing", "added", "changed", "skipped",
+                                      "unchanged", "new", "resolved", "english"] = "changes",
+                       offset: int = Query(0, ge=0)):
+    from app.core.scan_history import counts, DETAIL_RUNS
+    from app.models.entities import MediaFile, ScanOutcome as Outcome
+    job = await owned_job(db, current_user.id, job_id)
+    if job.kind != "scan":
+        raise HTTPException(404, "Scan not found.")
+    filters = [Outcome.job_id == job.id]
+    if state == "changes":
+        filters.append(Outcome.state.in_(("failed", "missing", "added", "changed")))
+    elif state == "new":
+        filters.append(Outcome.new_count > 0)
+    elif state == "resolved":
+        filters.append(Outcome.resolved_count > 0)
+    elif state == "english":
+        filters.append(Outcome.dub_arrived.is_(True))
+    elif state != "all":
+        filters.append(Outcome.state == state)
+    page = select(Outcome).where(*filters).order_by(Outcome.id).offset(offset).limit(51)
+    rows = (await db.scalars(page)).all()
+    # Resolve links by current account and path. IDs can be reused after a reset.
+    files = {path: file_id for path, file_id in (await db.execute(select(
+        MediaFile.file_path, MediaFile.id).where(MediaFile.user_id == current_user.id,
+        MediaFile.file_path.in_([row.path for row in rows])))).all()}
+    totals = job.result.get("changes") or await counts(db, job.id)
+    return {"totals": totals, "retention": DETAIL_RUNS, "more": len(rows) > 50, "items": [
+        dict(path=row.path, state=row.state, file_id=files.get(row.path), new_issues=row.new_issues,
+             resolved=row.resolved, english_added=row.dub_arrived) for row in rows[:50]]}

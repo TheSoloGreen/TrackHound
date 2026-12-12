@@ -49,7 +49,7 @@ async def queue(database, tmp_path, monkeypatch):
     source = root / "movie.mkv"
     source.write_bytes(b"Disposable media; native parsing is mocked.")
     async with sessions() as db:
-        user, other = User(plex_username="owner"), User(plex_username="other")
+        user, other = User(plex_username="owner", password_hash="synthetic"), User(plex_username="other", password_hash="synthetic")
         db.add_all([user, other])
         await db.flush()
         location = ScanLocation(user_id=user.id, path=str(root), label="Movies", media_type="movie")
@@ -493,3 +493,43 @@ async def test_interrupted_replacement_requires_review_and_rechecks_target(queue
     assert (await execute_next(queue)).status == "completed"
     assert queue.source.read_bytes() == backup.read_bytes()
     assert (await queue.client.get(url + "/review")).status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_saved_views_are_visible_to_other_connections_before_response(queue):
+    from app.models.entities import UserPreference
+    counts = []
+
+    async def observe_commit(scope, receive, send):
+        async def before_send(message):
+            if message["type"] == "http.response.start":
+                async with queue.sessions() as db:
+                    counts.append(await db.scalar(select(func.count(UserPreference.id)).where(
+                        UserPreference.key.startswith("review-view/"))))
+            await send(message)
+        await queue.app(scope, receive, before_send)
+
+    async with AsyncClient(transport=ASGITransport(app=observe_commit), base_url="http://test") as client:
+        saved = await client.post("/api/media/views", json={"name": "Japanese audio", "filters": {"language": "ja"}})
+        assert saved.status_code == 201
+        assert (await client.delete("/api/media/views/" + str(saved.json()["id"]))).status_code == 200
+    assert counts == [1, 0]
+
+
+@pytest.mark.asyncio
+async def test_multi_episode_counts_on_supported_databases(queue):
+    async with queue.sessions() as db:
+        (await db.get(ScanLocation, queue.location.id)).media_type = "tv"
+        await db.commit()
+    season = queue.source.parent / "Orange Sky" / "Season 1"
+    season.mkdir(parents=True)
+    queue.source.rename(season / "S01E01-E03.mkv")
+    (season / "S01E03E04.mkv").write_bytes(b"mock")
+    await enqueue_scan(queue)
+    assert (await execute_next(queue)).status == "completed"
+    listing = (await queue.client.get("/api/media/shows")).json()
+    show, = listing["items"]
+    assert show["episode_count"] == 4 and show["file_count"] == 2
+    url = "/api/media/shows/" + str(show["id"])
+    assert (await queue.client.get(url)).json()["episode_count"] == 4
+    assert (await queue.client.get(url + "/seasons/1")).json()["episode_count"] == 4

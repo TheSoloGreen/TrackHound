@@ -1,5 +1,5 @@
 import axios from 'axios'
-import type { FileFilters } from '../types'
+import type { PlexChoice, BatchPlan, BatchSelection, FileFilters, SavedView, ProfileRules, ReviewProfile } from '../types'
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || ''
 
@@ -52,7 +52,8 @@ export const authApi = {
 
 // Scan API
 export const jobsApi = {
-  history: (offset: number) => api.get('/api/jobs/edits/history', { params: { offset } }),
+  changes: (id: number, state: string, offset: number) => api.get('/api/jobs/' + id + '/changes', { params: { state, offset } }),
+  history: (offset: number, job_id?: number) => api.get('/api/jobs/edits/history', { params: { offset, job_id } }),
   review: (id: number) => api.get('/api/jobs/edits/' + id + '/review'),
   restore: (id: number, key: string) => api.post('/api/jobs/edits/' + id + '/restore', { key, confirm: true }),
   list: (offset = 0) => api.get('/api/jobs', { params: { offset, limit: 50 } }),
@@ -75,6 +76,11 @@ export const scanApi = {
 
 // Media API
 export const mediaApi = {
+  storage: (offset: number) => api.get('/api/media/storage', { params: { offset } }),
+  hash: (rate: number) => api.post<{id: number}>('/api/media/storage/hash', {confirm: true, rate}),
+  batchPlan: (selection: BatchSelection) => api.post<BatchPlan>('/api/media/batch/plan', selection),
+  queueBatch: (selection: BatchSelection, key: string) =>
+    api.post<{ id: number }>('/api/media/batch/queue', { selection, key, confirm: true }),
   getCapabilities: () => api.get('/api/media/capabilities'),
   getStats: () => api.get('/api/media/stats'),
   getShows: (params?: { page?: number; page_size?: number; media_type?: string; is_anime?: boolean; has_issues?: boolean; search?: string }) =>
@@ -86,8 +92,18 @@ export const mediaApi = {
     api.patch(`/api/media/shows/${id}`, data),
   getSeason: (showId: number, seasonNumber: number) =>
     api.get(`/api/media/shows/${showId}/seasons/${seasonNumber}`),
+  views: () => api.get<SavedView[]>('/api/media/views'),
+  saveView: (name: string, filters: FileFilters) => api.post('/api/media/views', { name, filters }),
+  removeView: (id: number) => api.delete('/api/media/views/' + id),
   getFiles: (params?: FileFilters) => api.get('/api/media/files', { params }),
   exportFiles: (params?: FileFilters & { format?: 'csv' | 'json' }) => api.get('/api/media/files-export', { params, responseType: 'blob' }),
+  verifyLanguage: (id: number, index: number, selection: { language: string | null; previous: string | null; expected_last_scanned: string }) =>
+    api.put('/api/media/files/' + id + '/tracks/' + index + '/verification', { ...selection, confirm: true }),
+  previewTag: (id: number, index: number) =>
+    api.get<{ key: string; previous: string | null; language: string; backup: string; required_bytes: number }>(
+      '/api/media/files/' + id + '/tracks/' + index + '/tag-preview'),
+  writeTag: (id: number, index: number, key: string) =>
+    api.post<{ id: number }>('/api/media/files/' + id + '/tracks/' + index + '/tag', { key, confirm: true }),
   updateLanguageReview: (id: number, note: string) => api.patch(`/api/media/files/${id}/language-review`, { note }),
   resetFiles: () => api.delete('/api/media/files'),
   getFile: (id: number) => api.get(`/api/media/files/${id}`),
@@ -106,9 +122,37 @@ export const mediaApi = {
 
 // Settings API
 export const settingsApi = {
+  diagnostics: () => api.get('/api/settings/maintenance/diagnostics'),
+  backups: () => api.get('/api/settings/maintenance/backups'),
+  saveBackups: (interval_days: number | null, retention: number) =>
+    api.put('/api/settings/maintenance/backups', {interval_days, retention}),
+  backupNow: () => api.post<{id: number}>('/api/settings/maintenance/backups'),
+  schedules: () => api.get('/api/settings/schedules'),
+  schedule: (id: number, interval_hours: number | null, incremental: boolean) =>
+    api.put('/api/settings/schedules/' + id, {interval_hours, incremental}),
+  notifications: (channel: string) => api.put('/api/settings/schedules/notifications', {channel}),
+  managers: () => api.get('/api/settings/managers'),
+  connectManager: (service: string, body: { root: string; location_id: number; api_key: string }) =>
+    api.put('/api/settings/managers/' + service, body),
+  disconnectManager: (service: string) => api.delete('/api/settings/managers/' + service),
+  managedTitle: (id: number) => api.get('/api/settings/managers/title/' + id),
+  refreshManaged: (id: number) => api.post('/api/settings/managers/title/' + id + '/refresh'),
+  plex: () => api.get<{ servers: {id: string; name: string}[]; selection: PlexChoice | null }>('/api/settings/plex'),
+  libraries: (server_id: string) => api.get<{key: string; title: string; type: string; roots: string[]}[]>(
+    '/api/settings/plex/libraries', { params: { server_id } }),
+  savePlex: (choice: PlexChoice) => api.put('/api/settings/plex', choice),
   getEvaluation: () => api.get('/api/settings/evaluation'),
   reevaluate: () => api.post('/api/settings/reevaluate'),
   get: () => api.get('/api/settings'),
   update: (data: object) => api.put('/api/settings', data),
   reset: () => api.delete('/api/settings'),
+}
+
+const profileRoot = '/api/settings/profiles'
+export const profilesApi = {
+  list: () => api.get<ReviewProfile[]>(profileRoot),
+  save: (rules: ProfileRules, id?: number) => id ? api.put(profileRoot + '/' + id, rules) : api.post(profileRoot, rules),
+  remove: (id: number) => api.delete(profileRoot + '/' + id),
+  assign: (target: 'folder' | 'title', id: number, profile_id: number | null) =>
+    api.put(profileRoot + '/assign/' + target + '/' + id, { profile_id }),
 }
