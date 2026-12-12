@@ -85,3 +85,19 @@ it('requires a separate review and confirmation before queuing a restore', async
   expect(await screen.findByText(/Restore queued as job #15/)).toBeVisible()
   expect(restore).toHaveBeenCalledWith(3, 'reviewed')
 })
+
+it('loads owned scan details on demand and links newly available dubs to Files', async () => {
+  vi.spyOn(jobsApi, 'list').mockResolvedValue({ data: { items: [
+    { ...job, kind: 'scan', status: 'completed', finished_at: '2026-10-15T18:02:00', target_file_id: null },
+  ], total: 1 } } as never)
+  const changes = vi.spyOn(jobsApi, 'changes').mockResolvedValue({ data: { retention: 20, items: [
+    {path: 'movie.mkv', file_id: 42, state: 'changed', english_added: true, resolved: ['MISSING_ENGLISH'], new_issues: []},
+  ] } } as never)
+  renderWithClient(<MemoryRouter><JobsPage /></MemoryRouter>)
+  const summary = await screen.findByText('Scan history')
+  expect(changes).not.toHaveBeenCalled()
+  await userEvent.click(summary)
+  expect(await screen.findByRole('link', {name: 'movie.mkv'})).toHaveAttribute('href', '/files?file_id=42&expanded=42')
+  await userEvent.selectOptions(screen.getByRole('combobox', {name: 'Scan results for job 11'}), 'english')
+  await waitFor(() => expect(changes).toHaveBeenCalledWith(11, 'english', 0))
+})

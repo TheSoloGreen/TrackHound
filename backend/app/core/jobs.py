@@ -207,6 +207,9 @@ class JobManager:
                             EditRecord.stage.in_(("writing", "replacing"))).values(stage="review"))
                     await db.execute(update(Job).where(Job.id == job_id).values(
                         status=outcome, result=result, error=error, active_key=None, finished_at=utcnow()))
+                    if kind == "scan":
+                        from app.core.scan_history import trim
+                        await trim(db, user_id)
                     await self.prune_history(db, user_id)
                     await db.commit()
                 break
@@ -242,7 +245,11 @@ class JobManager:
                 warning = "Stored Plex credentials are unavailable. Local scanning continues; sign in again to reconnect Plex."
         await run_scan(paths, types, user_id, incremental=payload["incremental"], user_plex_token=plex_token, plex_warning=warning)
         status = await scan_state_manager.get_status(user_id)
-        return {"message": f"Scan {status.outcome}.", "files_scanned": status.files_scanned}, status.outcome
+        from app.core.scan_history import counts
+        async with async_session_maker() as db:
+            totals = await counts(db, current_job.get().job_id)
+        return {"message": f"Scan {status.outcome}.", "files_scanned": status.files_scanned,
+                "changes": totals, "incremental": payload["incremental"], "locations": paths}, status.outcome
 
     async def execute_media(self, user_id, kind, payload):
         from app.api import media

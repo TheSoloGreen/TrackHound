@@ -52,6 +52,7 @@ export const authApi = {
 
 // Scan API
 export const jobsApi = {
+  changes: (id: number, state: string, offset: number) => api.get('/api/jobs/' + id + '/changes', { params: { state, offset } }),
   history: (offset: number) => api.get('/api/jobs/edits/history', { params: { offset } }),
   review: (id: number) => api.get('/api/jobs/edits/' + id + '/review'),
   restore: (id: number, key: string) => api.post('/api/jobs/edits/' + id + '/restore', { key, confirm: true }),

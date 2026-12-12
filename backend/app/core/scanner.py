@@ -26,6 +26,7 @@ from app.core.audio_fixer import set_default_track_by_index
 from app.models.schemas import AnimeDetectionSettings, normalize_file_extensions
 from app.core.user_settings import load_user_settings
 from app.core.profiles import load_policies
+from app.core import scan_history
 from app.core.verification import file_identity, reconcile_tracks
 from app.core.classification import anime_folder_match, classify_show
 from app.core.audio_roles import audio_role, select_main_track
@@ -151,6 +152,7 @@ class MediaScanner:
                         and existing.last_modified == datetime.fromtimestamp(before.st_mtime) and existing.file_size == before.st_size
                         and (not existing.source_identity or existing.source_identity == file_identity(before))):
                     if managed:
+                        scan_history.record(db, file_path, 'skipped')
                         await db.commit()
                     return existing
                 if managed:
@@ -186,6 +188,9 @@ class MediaScanner:
                     continue
                 logger.error("Error processing file %s: %s", file_path, error)
                 message = "Database remained busy after retries; retry this file when other writes finish." if transient else str(error)
+                if managed and not await scan_state_manager.is_cancel_requested(user_id):
+                    scan_history.record(db, file_path, "failed")
+                    await db.commit()
                 await scan_state_manager.append_error(user_id, f"{file_path}: {message}")
                 return None
 
@@ -289,6 +294,7 @@ class MediaScanner:
                 db.add(season)
                 await db.flush()
 
+        prior = scan_history.snapshot(existing)
         media_file = existing or MediaFile(user_id=user_id, file_path=file_path)
         if existing:
             await db.execute(delete(AudioTrack).where(AudioTrack.media_file_id == existing.id))
@@ -320,6 +326,8 @@ class MediaScanner:
                 **{key: track.get(key) for key in ("language", "language_raw", "codec", "channels", "channel_layout", "bitrate", "title")},
             ))
         await db.flush()
+        if prepared.get("managed"):
+            scan_history.record(db, file_path, None, prior, scan_history.snapshot(media_file))
         return media_file
 
 
@@ -351,6 +359,10 @@ async def _reconcile_missing_files(db, user_id, discovered, roots):
     scope = or_(*(MediaFile.file_path.startswith(root.rstrip("/\\") + os.sep, autoescape=True) for root in roots))
     rows = (await db.execute(select(MediaFile.id, MediaFile.file_path).where(MediaFile.user_id == user_id, scope))).all()
     missing = await asyncio.to_thread(_missing_paths, [row for row in rows if row.file_path not in discovered], roots)
+    removed = set(missing)
+    for row in rows:
+        if row.id in removed:
+            scan_history.record(db, row.file_path, "missing")
     for start in range(0, len(missing), 500):
         await db.execute(delete(MediaFile).where(MediaFile.user_id == user_id, MediaFile.id.in_(missing[start:start + 500])))
     await db.execute(delete(Season).where(Season.show_id.in_(select(Show.id).where(Show.user_id == user_id)),

@@ -350,3 +350,19 @@ class ProfileAssignment(Base):
     profile_id: Mapped[int] = mapped_column(ForeignKey("review_profiles.id", ondelete="CASCADE"), index=True)
     show_id: Mapped[Optional[int]] = mapped_column(ForeignKey("shows.id", ondelete="CASCADE"), unique=True)
     location_id: Mapped[Optional[int]] = mapped_column(ForeignKey("scan_locations.id", ondelete="CASCADE"), unique=True)
+
+
+class ScanOutcome(Base):
+    """Per-path evidence survives catalog reconciliation, scoped through the owning job."""
+    __tablename__ = "scan_outcomes"
+    __table_args__ = (Index("ix_scan_outcomes_job_state_id", "job_id", "state", "id"),
+                      Index("ix_scan_outcomes_job_id", "job_id", "id"))
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"))
+    path: Mapped[str] = mapped_column(Text)
+    state: Mapped[str] = mapped_column(String(16))
+    new_issues: Mapped[list] = mapped_column(JSON, default=list)
+    resolved: Mapped[list] = mapped_column(JSON, default=list)
+    new_count: Mapped[int] = mapped_column(Integer, default=0)
+    resolved_count: Mapped[int] = mapped_column(Integer, default=0)
+    dub_arrived: Mapped[bool] = mapped_column(Boolean, default=False)

@@ -1,3 +1,4 @@
+import ScanChanges from '../components/ScanChanges'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
@@ -36,6 +37,7 @@ export default function JobsPage() {
       <p className="text-sm text-gray-500">Queued {formatServerDate(job.created_at)}{job.finished_at && ` · Finished ${formatServerDate(job.finished_at)}`}</p>
       {job.progress.files_total !== undefined && <p>{job.progress.files_scanned || 0} / {job.progress.files_total} files processed</p>}
       {job.progress.current_file && job.status === 'running' && <p>{job.progress.current_file}</p>}
+      {job.kind === 'scan' && job.finished_at && <ScanChanges job={job} />}
       {job.result.message && <p>{job.result.message}</p>}
       {job.kind === 'reevaluate' && job.result.policy_revision && <p className="text-sm">{job.result.reevaluated || 0} reevaluated · {job.result.unchanged || 0} already current · {job.result.needs_scan || 0} need a physical scan</p>}
       {job.target_file_id && <Link className="underline text-orange-600" to={`/files?file_id=${job.target_file_id}&expanded=${job.target_file_id}`}>Review file #{job.target_file_id}</Link>}
