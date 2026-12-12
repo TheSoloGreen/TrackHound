@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.1.0
+
+### Review your library
+
+- Files lists every review reason beside the filename, with track numbers where available. Untagged music-only tracks, isolated scores and commentary no longer trigger language review by themselves. Ambiguous dialogue still requires review.
+- Overview and Files now agree on missing subtitle inventory after upgrades. English dub tracking remains independent.
+- Account and diagnostics distinguish a linked Plex account from a missing server choice.
+
+### Optional automatic replacements
+
+TrackHound can request approved Sonarr or Radarr releases for missing audio, then check the imported file. English dubs for Sub first anime require a separate opt-in. The feature defaults to off. A manager can replace media independently of TrackHound’s local write setting. See [setup, limits and verification](https://github.com/TheSoloGreen/TrackHound/blob/v1.1.0/docs/OPERATIONS.md#automatic-audio-replacements).
+
+### Upgrade
+
+Save the previous image digest, database and both keys first. Deploy `ghcr.io/thesologreen/trackhound:1.1.0` with the existing data and mounts. Migration 0024 adds replacement plans and attempts. Follow the [post-upgrade checklist](https://github.com/TheSoloGreen/TrackHound/blob/v1.1.0/docs/OPERATIONS.md#post-upgrade-checklist). Recheck saved audio to refresh existing review flags, or run a full scan to collect missing evidence. To roll back, restore the matching pre-upgrade database, image and keys together.
+
 ## 1.0.0
 
 TrackHound can now tell you which files gained English audio since your last library scan. Open **Jobs → Scan history → English audio added**. To watch subbed anime first, choose **Settings → Preferences → Use Sub first**. Missing English dubs remain easy to find even when the file passes all your rules.

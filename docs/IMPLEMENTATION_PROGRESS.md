@@ -1,7 +1,7 @@
-# TrackHound 1.0.0 implementation and architecture
+# TrackHound 1.1.0 implementation and architecture
 
 The [review roadmap #88](https://github.com/TheSoloGreen/TrackHound/issues/88) lists the acceptance criteria.
-Use the [release notes](../CHANGELOG.md#100) for upgrades and the [workflow runs](https://github.com/TheSoloGreen/TrackHound/actions) for build results.
+Use the [release notes](../CHANGELOG.md#110) for upgrades and the [workflow runs](https://github.com/TheSoloGreen/TrackHound/actions) for build results.
 Check `/api/info` or the footer to identify a running installation.
 
 ## Delivery record
@@ -26,7 +26,7 @@ Check `/api/info` or the footer to identify a running installation.
 - **Storage.** SQLAlchemy 2 uses async sessions with SQLite via aiosqlite or PostgreSQL via asyncpg. Alembic upgrades the database at startup. Pydantic validates settings, requests and reusable filters. Start from [the models](../backend/app/models) and [API routes](../backend/app/api). A 0.6.0 catalog advances from revision 0012 through 0023 on first start.
 - **Media.** [The scanner](../backend/app/core/scanner.py) discovers files, reconciles optional Plex metadata and runs PyMediaInfo in a disposable process. The shared [preference engine](../backend/app/core/preference_engine.py) evaluates saved evidence. A title profile overrides the nearest assigned folder, which overrides account preferences. The dashboard aggregates the resulting records. Files, exports and batch previews share [filter predicates](../backend/app/core/review.py).
 - **Background work.** A [single worker](../backend/app/core/jobs.py) owns a database-backed queue, schedules, retries, scans, cached checks, editing, hashing and backups. A SQLite file lock or PostgreSQL advisory lock protects the catalog. History, per-file outcomes and edit recovery records have different lifetimes. See [scan behavior](SCANNING.md).
-- **External services.** Plex provides optional authentication, metadata and artwork. Sonarr and Radarr supply read-only context on explicit refresh. Notifications send scan counts to a server-selected webhook or ntfy topic. Default installations require none of these services.
+- **External services.** Plex provides optional authentication, metadata and artwork. Sonarr and Radarr supply read-only context on explicit refresh. Version 1.1.0 adds separately approved [replacement requests](OPERATIONS.md#automatic-audio-replacements), consistent subtitle inventory, explicit Plex selection and per-file review reasons. Notifications send scan counts to a server-selected webhook or ntfy topic. Default installations require none of these services.
 
 ## Trust and limits
 
