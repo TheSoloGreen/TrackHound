@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import ReviewFilters, { extraFilters } from '../components/ReviewFilters'
+import { ProfileSummary } from '../components/Profiles'
 import LanguageReview from '../components/LanguageReview'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Search, AlertTriangle, FileVideo, ChevronDown, ChevronUp, Download, RefreshCw, Trash2 } from 'lucide-react'
@@ -376,6 +377,10 @@ export default function FilesPage() {
                     <tr id={`file-details-${file.id}`} className="bg-gray-50 dark:bg-gray-700/30">
                       <td colSpan={5} className="px-4 py-4">
                         <div className="space-y-3">
+                          <p className="text-sm">Last checked with {file.profile_snapshot ? <>
+                            <strong>{file.profile_snapshot.name}</strong> ({file.profile_snapshot.source})<br />
+                            <ProfileSummary rules={file.profile_snapshot} />
+                          </> : <Link className="underline" to="/settings?section=preferences">account preferences</Link>}</p>
                           {file.issue_details && (
                             <div>
                               <span className="text-sm font-medium text-red-700 dark:text-red-400">Issues:</span>

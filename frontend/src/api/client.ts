@@ -1,5 +1,5 @@
 import axios from 'axios'
-import type { FileFilters, SavedView } from '../types'
+import type { FileFilters, SavedView, ProfileRules, ReviewProfile } from '../types'
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || ''
 
@@ -114,4 +114,13 @@ export const settingsApi = {
   get: () => api.get('/api/settings'),
   update: (data: object) => api.put('/api/settings', data),
   reset: () => api.delete('/api/settings'),
+}
+
+const profileRoot = '/api/settings/profiles'
+export const profilesApi = {
+  list: () => api.get<ReviewProfile[]>(profileRoot),
+  save: (rules: ProfileRules, id?: number) => id ? api.put(profileRoot + '/' + id, rules) : api.post(profileRoot, rules),
+  remove: (id: number) => api.delete(profileRoot + '/' + id),
+  assign: (target: 'folder' | 'title', id: number, profile_id: number | null) =>
+    api.put(profileRoot + '/assign/' + target + '/' + id, { profile_id }),
 }

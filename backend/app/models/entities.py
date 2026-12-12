@@ -190,6 +190,7 @@ class MediaFile(Base):
     issue_details: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     issue_evaluation_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     dub_status: Mapped[Optional[str]] = mapped_column(String(16))
+    profile_snapshot: Mapped[Optional[dict]] = mapped_column(JSON(none_as_null=True))
     subtitle_tracks: Mapped[Optional[list[dict]]] = mapped_column(JSON(none_as_null=True))
     english_subtitles: Mapped[Optional[str]] = mapped_column(String(16))
     external_subtitles: Mapped[Optional[str]] = mapped_column(String(16))
@@ -328,3 +329,21 @@ class EditRecord(Base):
     stage: Mapped[str] = mapped_column(String(32))
     evidence: Mapped[dict] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+
+class ReviewProfile(Base):
+    __tablename__ = "review_profiles"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    rules: Mapped[dict] = mapped_column(JSON)
+
+
+class ProfileAssignment(Base):
+    __tablename__ = "profile_assignments"
+    __table_args__ = (CheckConstraint(
+        "(show_id IS NULL AND location_id IS NOT NULL) OR (show_id IS NOT NULL AND location_id IS NULL)",
+        name="ck_profile_one_target"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    profile_id: Mapped[int] = mapped_column(ForeignKey("review_profiles.id", ondelete="CASCADE"), index=True)
+    show_id: Mapped[Optional[int]] = mapped_column(ForeignKey("shows.id", ondelete="CASCADE"), unique=True)
+    location_id: Mapped[Optional[int]] = mapped_column(ForeignKey("scan_locations.id", ondelete="CASCADE"), unique=True)

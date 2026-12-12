@@ -8,6 +8,7 @@ from sqlalchemy import select, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.auth import get_current_user
+from app.api.profiles import router as profiles_router
 from app.core.user_settings import load_user_settings
 from app.core import jobs
 from app.core.policy_revision import evaluation_revision
@@ -22,6 +23,7 @@ from app.models.schemas import (
 )
 
 router = APIRouter()
+router.include_router(profiles_router)
 
 async def set_user_preference(
     db: AsyncSession, user_id: int, key: str, value: str

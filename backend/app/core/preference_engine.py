@@ -1,5 +1,6 @@
 """One structured audio evaluator used by scans, edits, summaries, and reports."""
 
+from functools import cached_property
 from dataclasses import asdict, dataclass, field
 from typing import Optional
 
@@ -32,10 +33,29 @@ class Issue:
 
 
 class PreferenceEngine:
-    def __init__(self, preferences: Optional[AudioPreferences] = None):
+    def __init__(self, preferences: Optional[AudioPreferences] = None, *, profile=None, source="preferences", keep=None):
         self.preferences = preferences or AudioPreferences()
+        self.profile = profile
+        self.source = source
+        self.keep_languages = list(keep if keep is not None else ["en", "und"])
+
+    @cached_property
+    def revision(self):
+        from app.core.policy_revision import evaluation_revision
+        return evaluation_revision(self.preferences, self.profile, self.source)
+
+    def required_subtitles(self, is_anime):
+        if self.profile:
+            return self.profile.required_subtitles
+        return ["en"] if is_anime and self.preferences.require_english_subtitles_anime else []
+
+    def needs_inventory(self, media, is_anime):
+        return bool(self.required_subtitles(is_anime) and (
+            media.subtitle_tracks is None or ("en" in self.required_subtitles(is_anime) and media.english_subtitles is None)))
 
     def required_languages(self, is_anime: bool = False) -> set[str]:
+        if self.profile:
+            return set(self.profile.required_audio)
         if not is_anime:
             return {"en"} if self.preferences.require_english_non_anime else set()
         required = {"ja"} if self.preferences.require_japanese_anime else set()
@@ -58,7 +78,7 @@ class PreferenceEngine:
         def missing(language: str, code: str, message: str, *, dual=False):
             if language in languages:
                 return
-            name = "English" if language == "en" else "Japanese"
+            name = {"en": "English", "ja": "Japanese"}.get(language, language.upper())
             if unknown:
                 message = f"No track tagged {name}; audio language needs review" + (" for dual audio (anime)" if dual else "")
             elif language in all_languages:
@@ -66,6 +86,14 @@ class PreferenceEngine:
             issues.append(Issue("error", code, message,
                                 {"language": language, "needs_language_review": unknown, "main_audio_required": True}))
 
+        if self.profile:
+            for language in self.profile.required_audio:
+                code = {"en": "MISSING_ENGLISH", "ja": "MISSING_JAPANESE"}.get(language, "MISSING_AUDIO_" + language.upper())
+                missing(language, code, f"Missing {language.upper()} main audio")
+            if self.profile.min_channels and not any(int(t.get("channels") or 0) >= self.profile.min_channels for t in main):
+                issues.append(Issue("warning", "LOW_CHANNEL_COUNT", f"No main track with at least {self.profile.min_channels} channels"))
+            if self.profile.commentary == "review" and any(audio_role(t) == "commentary" for t in audio_tracks):
+                issues.append(Issue("warning", "COMMENTARY_REVIEW", "Review commentary tracks"))
         if not is_anime and self.preferences.require_english_non_anime:
             missing("en", "MISSING_ENGLISH", "Missing English audio track")
         if is_anime and self.preferences.require_japanese_anime:
@@ -90,7 +118,11 @@ class PreferenceEngine:
                 if role != "main":
                     issues.append(Issue("warning", "SPECIAL_DEFAULT", "Default audio is a commentary or audio description track",
                                         {"track_index": track.get("index"), "role": role}))
-                if is_anime and language not in ("en", "ja"):
+                if self.profile:
+                    wanted = self.profile.default_language
+                    if wanted and language != wanted:
+                        issues.append(Issue("warning", "WRONG_DEFAULT", f"Expected {wanted.upper()} as default audio"))
+                elif is_anime and language not in ("en", "ja"):
                     issues.append(Issue("warning", "WRONG_DEFAULT_ANIME",
                                         f"Default audio track is '{language or 'unknown'}', expected English or Japanese (anime)"))
                 elif not is_anime and language != "en" and "en" in languages:

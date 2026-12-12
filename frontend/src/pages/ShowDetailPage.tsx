@@ -1,3 +1,4 @@
+import { ProfileChoice } from '../components/Profiles'
 import { useParams, Link, useLocation, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, AlertTriangle, RefreshCw } from 'lucide-react'
@@ -231,6 +232,7 @@ export default function ShowDetailPage() {
           <p className="text-sm text-gray-500 dark:text-gray-400 mt-1" aria-label="Classification reason">
             {classificationReason(show)}
           </p>
+          <ProfileChoice target="title" id={show.id} label="Title profile" />
         </div>
         <div className="flex items-center gap-2">
           <button

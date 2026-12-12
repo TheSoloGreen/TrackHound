@@ -154,6 +154,7 @@ export interface MediaFile {
   file_path: string
   filename: string
   episode_number: number | null
+  profile_snapshot?: ProfileRules & { source: string } | null
   subtitle_tracks?: SubtitleTrack[] | null
   episode_end?: number | null
   episode_source?: string | null
@@ -276,4 +277,21 @@ export interface PaginatedResponse<T> {
   page: number
   page_size: number
   pages: number
+}
+
+export interface ProfileRules {
+  name: string
+  required_audio: string[]
+  required_subtitles: string[]
+  keep_languages: string[]
+  default_language: string | null
+  check_default: boolean
+  preferred_codecs: string[]
+  min_channels: number | null
+  commentary: string
+}
+export interface ReviewProfile extends ProfileRules {
+  id: number
+  location_ids: number[]
+  show_ids: number[]
 }

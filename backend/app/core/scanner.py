@@ -25,6 +25,7 @@ from app.core.preference_engine import PreferenceEngine, AudioPreferences
 from app.core.audio_fixer import set_default_track_by_index
 from app.models.schemas import AnimeDetectionSettings, normalize_file_extensions
 from app.core.user_settings import load_user_settings
+from app.core.profiles import load_policies
 from app.core.classification import anime_folder_match, classify_show
 from app.core.audio_roles import audio_role, select_main_track
 from app.core.issue_catalog import apply_evaluation
@@ -65,6 +66,10 @@ class MediaScanner:
         self.plex_connector = PlexConnector(plex_token, anime_genres=self.anime_detection.anime_genres) if plex_token else None
         self.plex_failed = False
         self.preference_engine = PreferenceEngine(audio_preferences)
+        self.policies = None
+
+    def policy(self, path, show_id):
+        return self.policies.resolve(path, show_id) if self.policies else self.preference_engine
 
     def _get_english_default_fix_index(self, audio_tracks: list[dict]) -> Optional[int]:
         """Return the English track index to promote as default, if needed."""
@@ -133,11 +138,14 @@ class MediaScanner:
                 before = await asyncio.to_thread(os.stat, file_path)
                 names = self._sidecars.get(Path(file_path).parent)
                 external = await asyncio.to_thread(sidecar_tracks, file_path, names) if names != [] else []
-                needs_subtitles = existing and (
-                    external_changed(existing, external)
-                    or ((existing.english_subtitles is None or existing.subtitle_tracks is None) and self.preference_engine.preferences.require_english_subtitles_anime
-                        and await db.scalar(select(Show.is_anime).where(Show.id == existing.show_id)))
-                )
+                needs_subtitles = existing and external_changed(existing, external)
+                if existing and (existing.english_subtitles is None or existing.subtitle_tracks is None):
+                    policy = self.policy(file_path, existing.show_id)
+                    if policy.profile:
+                        needs_subtitles = needs_subtitles or policy.needs_inventory(existing, False)
+                    elif policy.preferences.require_english_subtitles_anime:
+                        needs_subtitles = needs_subtitles or await db.scalar(select(Show.is_anime).where(
+                            Show.id == existing.show_id, Show.user_id == user_id))
                 if incremental and existing and not needs_subtitles and existing.analysis_version == ANALYSIS_VERSION and existing.last_modified == datetime.fromtimestamp(before.st_mtime) and existing.file_size == before.st_size:
                     if managed:
                         await db.commit()
@@ -242,7 +250,8 @@ class MediaScanner:
         elif show and (self.plex_failed or prepared.get("metadata_ambiguous")) and self.anime_detection.use_plex_genres and show.anime_source == "plex_genre" and not is_anime:
             is_anime, source = show.is_anime, "plex_genre"
 
-        if (prepared.get("managed") and current_job.get() and not prepared["fixed"]
+        policy = self.policy(file_path, show.id if show else None)
+        if (not policy.profile and prepared.get("managed") and current_job.get() and not prepared["fixed"]
                 and not prepared.get("metadata_ambiguous") and not is_anime
                 and self.preference_engine.preferences.auto_fix_english_default_non_anime
                 and self._get_english_default_fix_index(audio.get("audio_tracks", [])) is not None):
@@ -263,7 +272,7 @@ class MediaScanner:
         if not prepared["fixed"]:
             # Cache the resulting probe before any retriable database persistence.
             # Never repeat a physical edit when a later flush or commit is busy.
-            if not prepared.get("metadata_ambiguous"):
+            if not policy.profile and not prepared.get("metadata_ambiguous"):
                 audio = require_successful_analysis(await asyncio.to_thread(self._auto_fix_default_track, file_path, audio, is_anime))
             prepared.update(audio=audio, stat=await asyncio.to_thread(os.stat, file_path), fixed=True)
         after = prepared["stat"]
@@ -295,7 +304,7 @@ class MediaScanner:
         record_subtitles(media_file, audio, prepared["external"])
         media_file.last_scanned = datetime.now(timezone.utc).replace(tzinfo=None)
         media_file.last_modified = datetime.fromtimestamp(after.st_mtime)
-        apply_evaluation(media_file, self.preference_engine, audio.get("audio_tracks", []), is_anime)
+        apply_evaluation(media_file, policy, audio.get("audio_tracks", []), is_anime)
         await db.flush()
         for track in audio.get("audio_tracks", []):
             db.add(AudioTrack(
@@ -359,6 +368,7 @@ async def run_scan(locations, location_media_types, user_id, incremental=True, u
             preferences = AudioPreferences(**settings.audio_preferences.model_dump(exclude={"audio_track_keep_languages"}))
             scanner = MediaScanner(settings.file_extensions, user_plex_token, preferences, settings.anime_detection)
             scanner.plex_failed = bool(plex_warning)
+            scanner.policies = await load_policies(db, user_id, settings)
             configured = (await db.scalars(select(ScanLocation).where(ScanLocation.user_id == user_id, ScanLocation.enabled == True))).all()
             types = {location.path: location.media_type for location in configured}
             types.update(location_media_types)

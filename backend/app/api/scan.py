@@ -275,12 +275,17 @@ async def delete_scan_location(
             detail="Scan location not found",
         )
 
+    from app.models.entities import ProfileAssignment
+    from app.api.profiles import refresh
+    assigned = await db.scalar(select(ProfileAssignment.id).where(ProfileAssignment.location_id == location_id))
     await db.execute(
         delete(ScanLocation).where(
             ScanLocation.id == location_id,
             ScanLocation.user_id == current_user.id,
         )
     )
+    if assigned:
+        await refresh(db, current_user.id)
 
 
 # ============== Scan Operations ==============

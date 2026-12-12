@@ -3,6 +3,7 @@ import { refreshLibrary } from '../api/cache'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useState } from 'react'
 import { apiError } from '../api/errors'
+import Profiles from '../components/Profiles'
 import PreferencesForm from '../components/PreferencesForm'
 import PolicyEvaluation from '../components/PolicyEvaluation'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -139,7 +140,7 @@ export default function SettingsPage() {
     queryFn: async () => (await mediaApi.getCapabilities()).data,
   })
   const [params, setParams] = useSearchParams()
-  const sections = ['Folders', 'Preferences', 'Sign-in', 'Maintenance']
+  const sections = ['Folders', 'Preferences', 'Profiles', 'Sign-in', 'Maintenance']
   const selected = sections.find(name => name.toLowerCase() === params.get('section')) ?? sections[0]
   const [showPicker, setShowPicker] = useState(false)
   const [newLocation, setNewLocation] = useState({
@@ -344,6 +345,7 @@ export default function SettingsPage() {
         <AuthenticationSettings />
         <Link to="/account" className="secondary">Manage account and Plex <ChevronRight size={16} /></Link>
       </div>
+      {selected === 'Profiles' && <Profiles locations={locations ?? []} />}
       {selected === 'Maintenance' && <div className="space-y-5">
         <PolicyEvaluation />
         <ResetCatalog />

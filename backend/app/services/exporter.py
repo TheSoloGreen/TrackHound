@@ -14,7 +14,7 @@ FILE_COLUMNS = (
     "audio_codecs", "has_issues", "issue_details", "issue_codes",
     "show_id", "title", "media_type", "season", "plex_rating_key",
     "last_scanned", "language_review_note", "dub_status", "english_subtitles",
-    "audio_tracks", "subtitle_tracks", "issues",
+    "audio_tracks", "subtitle_tracks", "profile_snapshot", "issues",
 )
 
 
@@ -145,6 +145,7 @@ class Exporter:
                     last_scanned=getattr(mf, "last_scanned", None),
                     language_review_note=getattr(mf, "language_review_note", None),
                     dub_status=getattr(mf, "dub_status", None),
+                    profile_snapshot=getattr(mf, "profile_snapshot", None),
                     subtitle_tracks=getattr(mf, "subtitle_tracks", None),
                     english_subtitles=getattr(mf, "english_subtitles", None),
                 )

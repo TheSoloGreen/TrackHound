@@ -44,7 +44,7 @@ from app.core.review import ANIME_FILTERS, FilePage, FileExport, FileCriteria, S
 from app.core.artwork import artwork_reference, artwork_url
 from app.core.encryption import decrypt_value
 from app.core.plex_connector import artwork_connector, PlexArtworkError
-from app.models.schemas import IssueCategory, LanguageReviewRequest
+from app.models.schemas import LanguageReviewRequest
 
 router = APIRouter()
 
@@ -54,15 +54,14 @@ from app.core.classification import classify_show
 from app.core.anime import record_subtitles, sidecar_tracks
 from app.core.audio_roles import audio_role, select_main_track
 from app.core.issue_catalog import apply_evaluation, legacy_issues
-from app.core.audio_policy import policy_revision, removal_warnings
-from app.core.preference_engine import PreferenceEngine, AudioPreferences
+from app.core.audio_policy import policy_revision, removal_warnings, suggested_indices
+from app.core.profiles import load_policies
 from app.core.audio_fixer import (
     AudioTrackRemovalError,
     build_keep_audio_track_indices,
     remove_unwanted_audio_tracks,
     set_default_track_by_index,
 )
-from app.models.schemas import AudioPreferences as AudioPreferencesSchema
 
 
 def _owned_view(user_id):
@@ -146,6 +145,7 @@ def _build_media_file_response(mf: MediaFile) -> MediaFileResponse:
         dub_status=mf.dub_status,
         english_subtitles=mf.english_subtitles,
         subtitle_tracks=mf.subtitle_tracks,
+        profile_snapshot=mf.profile_snapshot,
         issue_policy_revision=mf.issue_policy_revision,
         audio_tracks=_build_audio_track_responses(mf.audio_tracks),
         edit_capabilities=get_media_edit_capabilities(mf.file_path),
@@ -166,55 +166,6 @@ def _audio_track_to_dict(track: AudioTrack) -> dict:
         "is_forced": track.is_forced,
         "title": track.title,
     }
-
-
-async def _load_user_audio_preferences(db: AsyncSession, user_id: int) -> AudioPreferences:
-    """Load per-user audio preferences with safe defaults."""
-    result = await db.execute(
-        select(UserPreference).where(
-            UserPreference.user_id == user_id,
-            UserPreference.key == "audio_preferences",
-        )
-    )
-    pref = result.scalar_one_or_none()
-    if not pref or not pref.value:
-        return AudioPreferences()
-
-    try:
-        parsed = AudioPreferencesSchema.model_validate_json(pref.value)
-    except Exception:
-        return AudioPreferences()
-
-    return AudioPreferences(
-        require_english_non_anime=parsed.require_english_non_anime,
-        require_japanese_anime=parsed.require_japanese_anime,
-        require_dual_audio_anime=parsed.require_dual_audio_anime,
-        require_english_subtitles_anime=parsed.require_english_subtitles_anime,
-        check_default_track=parsed.check_default_track,
-        preferred_codecs=parsed.preferred_codecs,
-        auto_fix_english_default_non_anime=parsed.auto_fix_english_default_non_anime,
-    )
-
-
-
-
-async def _load_user_audio_track_keep_languages(db: AsyncSession, user_id: int) -> list[str]:
-    """Load the user's default audio languages to keep during track removal."""
-    result = await db.execute(
-        select(UserPreference).where(
-            UserPreference.user_id == user_id,
-            UserPreference.key == "audio_preferences",
-        )
-    )
-    pref = result.scalar_one_or_none()
-    if not pref or not pref.value:
-        return AudioPreferencesSchema().audio_track_keep_languages
-
-    try:
-        parsed = AudioPreferencesSchema.model_validate_json(pref.value)
-    except Exception:
-        return AudioPreferencesSchema().audio_track_keep_languages
-    return parsed.audio_track_keep_languages
 
 
 async def _refresh_media_file_analysis(db: AsyncSession, mf: MediaFile, current_user: User) -> None:
@@ -266,8 +217,7 @@ async def _refresh_media_file_analysis(db: AsyncSession, mf: MediaFile, current_
     mf.file_size = after.st_size
     mf.last_modified = datetime.fromtimestamp(after.st_mtime)
 
-    audio_preferences = await _load_user_audio_preferences(db, current_user.id)
-    preference_engine = PreferenceEngine(audio_preferences)
+    preference_engine = (await load_policies(db, current_user.id)).resolve(mf.file_path, mf.show_id)
     is_anime = bool(mf.show and mf.show.is_anime)
     apply_evaluation(mf, preference_engine, refreshed_tracks, is_anime)
 
@@ -626,10 +576,11 @@ async def update_show(
         is_anime = updates.is_anime if updates.is_anime is not None else updates.media_type == "anime"
         classify_show(show, is_anime, "manual", base_type)
         # Re-evaluate cached tracks immediately; classification does not edit media.
-        engine = PreferenceEngine(await _load_user_audio_preferences(db, current_user.id))
+        policies = await load_policies(db, current_user.id)
         files = (await db.scalars(select(MediaFile).options(selectinload(MediaFile.audio_tracks)).where(
             MediaFile.show_id == show.id, MediaFile.user_id == current_user.id))).all()
         for media_file in files:
+            engine = policies.resolve(media_file.file_path, media_file.show_id)
             apply_evaluation(media_file, engine, [_audio_track_to_dict(track) for track in media_file.audio_tracks], show.is_anime)
     await db.flush()
 
@@ -817,7 +768,7 @@ async def update_media_file_default_audio(
     if target is not None:
         _require_current_selection(mf, request.expected_last_scanned)
     else:
-        preferences = await _load_user_audio_preferences(db, current_user.id)
+        preferences = (await load_policies(db, current_user.id)).resolve(mf.file_path, mf.show_id).preferences
         target = select_main_track(track_dicts, request.language, preferences.preferred_codecs)
     if target is None or target not in {track["index"] for track in track_dicts}:
         raise HTTPException(status_code=400, detail="No suitable main audio track matches. Review and select an exact track.")
@@ -859,15 +810,14 @@ async def plan_media_file_audio_tracks(
     mf = result.scalar_one_or_none()
     if not mf:
         raise HTTPException(status_code=404, detail="Media file not found")
-    keep_languages = await _load_user_audio_track_keep_languages(db, current_user.id)
-    engine = PreferenceEngine(await _load_user_audio_preferences(db, current_user.id))
+    engine = (await load_policies(db, current_user.id)).resolve(mf.file_path, mf.show_id)
     is_anime = bool(mf.show and mf.show.is_anime)
     tracks = [_audio_track_to_dict(track) for track in mf.audio_tracks]
     required = engine.required_languages(is_anime)
     if preview and keep_track_indices is None:
         keep_track_indices = []
     if keep_track_indices is None:
-        keep_track_indices = build_keep_audio_track_indices(tracks, list(set(keep_languages) | required))
+        keep_track_indices = suggested_indices(engine, tracks, is_anime)
     elif set(keep_track_indices) - {track["index"] for track in tracks}:
         raise HTTPException(status_code=400, detail="The selection contains unknown audio tracks. Refresh the file.")
     return AudioTrackRemovalPlan(
@@ -876,7 +826,7 @@ async def plan_media_file_audio_tracks(
         keep_track_indices=sorted(set(keep_track_indices)),
         required_languages=sorted(required),
         warnings=removal_warnings(engine, tracks, keep_track_indices, is_anime),
-        policy_revision=policy_revision(engine, keep_languages, is_anime),
+        policy_revision=policy_revision(engine, engine.keep_languages, is_anime),
     )
 
 
@@ -909,22 +859,17 @@ async def remove_media_file_audio_tracks(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No audio tracks found")
 
     keep_track_indices = request.keep_track_indices
-    engine = PreferenceEngine(await _load_user_audio_preferences(db, current_user.id))
+    engine = (await load_policies(db, current_user.id)).resolve(mf.file_path, mf.show_id)
     is_anime = bool(mf.show and mf.show.is_anime)
-    saved_keep_languages = await _load_user_audio_track_keep_languages(db, current_user.id)
+    saved_keep_languages = engine.keep_languages
     revision = policy_revision(engine, saved_keep_languages, is_anime)
     if request.expected_policy_revision is not None and request.expected_policy_revision != revision:
         raise HTTPException(status_code=409, detail="Audio preferences changed. Refresh the removal plan and review it again.")
     if keep_track_indices is not None or request.expected_last_scanned is not None:
         _require_current_selection(mf, request.expected_last_scanned)
     if keep_track_indices is None:
-        keep_languages = request.keep_languages
-        if keep_languages is None:
-            keep_languages = list(set(saved_keep_languages) | engine.required_languages(is_anime))
-        keep_track_indices = build_keep_audio_track_indices(
-            track_dicts,
-            keep_languages=keep_languages,
-        )
+        keep_track_indices = (suggested_indices(engine, track_dicts, is_anime) if request.keep_languages is None
+                              else build_keep_audio_track_indices(track_dicts, request.keep_languages))
 
     if set(keep_track_indices) - {track["index"] for track in track_dicts}:
         raise HTTPException(status_code=400, detail="Requested audio track indexes do not exist. Refresh the file.")
