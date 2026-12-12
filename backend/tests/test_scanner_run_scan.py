@@ -400,3 +400,67 @@ def test_empty_plex_library_is_loaded_only_once():
         assert connector.sync_show_metadata("/media/Show/E01.mkv", "Show") is None
         assert connector.sync_show_metadata("/media/Show/E02.mkv", "Show") is None
         server.return_value.library.sections.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_sub_first_tracks_dubs_independently_and_rechecks_sidecars(library, monkeypatch):
+    await settings(library, anime_detection={"anime_folder_keywords": ["anime"]},
+                   audio_preferences={"require_dual_audio_anime": False, "require_english_subtitles_anime": True})
+    episode = write_media(library.root, "Anime/Season 01/E01.mkv")
+    write_media(library.root, "Other/Season 01/E02.mkv")
+    probe = dict(JAPANESE, embedded_subtitles="missing")
+    monkeypatch.setattr(scanning.AudioAnalyzer, "analyze", lambda *_: probe)
+    episode.with_suffix(".en.forced.srt").write_text("Signs")
+    await run(library)
+    first = (await files(library))[0]
+    assert first.issue_details == "Missing English dialogue subtitles"
+    sidecar = episode.with_suffix(".eng.sdh.ass")
+    sidecar.write_text("Dialogue")
+    await run(library, incremental=True)
+    async with library.sessions() as db:
+        stats = await media.get_dashboard_stats(library.user, db)
+        assert stats.anime_counts["dub_missing"] == 1
+        assert stats.anime_counts["sub_missing"] == 0
+        result = await media.list_media_files(library.user, db, 1, 10, anime_filter="dub_missing")
+        assert result.total == 1 and not result.items[0].has_issues
+        assert result.items[0].english_subtitles == "external"
+    sidecar.unlink()
+    await run(library, incremental=True)
+    assert (await files(library))[0].english_subtitles == "missing"
+    probe.update(embedded_subtitles="embedded", audio_tracks=JAPANESE["audio_tracks"] + [
+        {"index": 1, "language": "eng", "is_default": False}])
+    await run(library)
+    async with library.sessions() as db:
+        stats = await media.get_dashboard_stats(library.user, db)
+        assert stats.anime_counts["dub_missing"] == 0
+        assert stats.anime_counts["dub_available"] == 1
+
+
+def test_anime_track_evidence():
+    from app.core.anime import dub_status, embedded_status
+    assert dub_status([{"language": "ja"}, {"language": "en", "title": "Commentary"}]) == "missing"
+    assert dub_status([{"language": "ja"}, {"language": "und"}]) == "unknown"
+    assert dub_status([{"language": "en-US"}]) == "available"
+    assert embedded_status([SimpleNamespace(track_type="Text", language="eng", title="Signs & Songs")]) == "missing"
+    assert embedded_status([SimpleNamespace(track_type="Text", language="eng", forced="Yes")]) == "missing"
+    assert embedded_status([SimpleNamespace(track_type="Text", language="und")]) == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_subtitle_upgrade_probes_only_unchecked_anime(library, monkeypatch):
+    from app.core.reevaluation import evaluation_status
+    await settings(library, anime_detection={"anime_folder_keywords": ["anime"]},
+                   audio_preferences={"require_dual_audio_anime": False, "require_english_subtitles_anime": True})
+    episode = write_media(library.root, "Anime/Season 01/E01.mkv")
+    write_media(library.root, "Other/Season 01/E02.mkv")
+    await run(library)
+    async with library.sessions() as db:
+        for row in await db.scalars(select(MediaFile)):
+            row.english_subtitles = row.external_subtitles = None
+        await db.commit()
+        assert (await evaluation_status(db, library.user.id)).files_needing_scan == 1
+    probe = Mock(return_value=dict(JAPANESE, embedded_subtitles="embedded"))
+    monkeypatch.setattr(scanning.AudioAnalyzer, "analyze", probe)
+    await run(library, incremental=True)
+    probe.assert_called_once_with(str(episode))
+    assert not (await files(library))[0].has_issues

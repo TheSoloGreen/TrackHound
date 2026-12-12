@@ -48,6 +48,7 @@ router = APIRouter()
 from app.core.analyzer import ANALYSIS_VERSION, AudioAnalyzer, AudioAnalysisError, require_successful_analysis
 from app.core.media_access import get_media_edit_capabilities
 from app.core.classification import classify_show
+from app.core.anime import record_subtitles, sidecar_status
 from app.core.audio_roles import audio_role, select_main_track
 from app.core.issue_catalog import apply_evaluation, legacy_issues
 from app.core.audio_policy import policy_revision, removal_warnings
@@ -66,6 +67,17 @@ def _build_issue_predicate(*patterns: str):
     return or_(*[MediaFile.issue_details.ilike(pattern) for pattern in patterns])
 
 
+AnimeFilter = Literal["dub_missing", "dub_available", "dub_unknown", "sub_missing", "sub_unknown", "sub_unchecked"]
+ANIME_FILTERS = {
+    "dub_missing": MediaFile.dub_status == "missing",
+    "dub_available": MediaFile.dub_status == "available",
+    "dub_unknown": or_(MediaFile.dub_status.is_(None), MediaFile.dub_status == "unknown"),
+    "sub_missing": MediaFile.english_subtitles == "missing",
+    "sub_unknown": MediaFile.english_subtitles == "unknown",
+    "sub_unchecked": MediaFile.english_subtitles.is_(None),
+}
+
+
 def _build_media_file_filters(
     current_user: User,
     has_issues: Optional[bool] = None,
@@ -74,6 +86,7 @@ def _build_media_file_filters(
     issue_category: Optional[IssueCategory] = None,
     media_type: Optional[Literal["tv", "movie", "anime"]] = None,
     file_id: Optional[int] = None,
+    anime_filter: Optional[AnimeFilter] = None,
 ) -> list:
     """Build shared media-file filters for list/export endpoints."""
     filters = [MediaFile.user_id == current_user.id]
@@ -98,6 +111,8 @@ def _build_media_file_filters(
         filters.append(issue_predicate(issue_category))
     if media_type:
         filters.append(MediaFile.show.has(and_(Show.user_id == current_user.id, Show.media_type == media_type)))
+    if anime_filter:
+        filters.extend([MediaFile.show.has(and_(Show.user_id == current_user.id, Show.is_anime.is_(True))), ANIME_FILTERS[anime_filter]])
     if file_id is not None:
         filters.append(MediaFile.id == file_id)
 
@@ -169,6 +184,8 @@ def _build_media_file_response(mf: MediaFile) -> MediaFileResponse:
                [issue.to_dict() for issue in legacy_issues(mf.issue_details, mf.has_issues)],
         issue_evaluation_version=mf.issue_evaluation_version,
         analysis_version=mf.analysis_version,
+        dub_status=mf.dub_status,
+        english_subtitles=mf.english_subtitles,
         issue_policy_revision=mf.issue_policy_revision,
         audio_tracks=_build_audio_track_responses(mf.audio_tracks),
         edit_capabilities=get_media_edit_capabilities(mf.file_path),
@@ -212,6 +229,7 @@ async def _load_user_audio_preferences(db: AsyncSession, user_id: int) -> AudioP
         require_english_non_anime=parsed.require_english_non_anime,
         require_japanese_anime=parsed.require_japanese_anime,
         require_dual_audio_anime=parsed.require_dual_audio_anime,
+        require_english_subtitles_anime=parsed.require_english_subtitles_anime,
         check_default_track=parsed.check_default_track,
         preferred_codecs=parsed.preferred_codecs,
         auto_fix_english_default_non_anime=parsed.auto_fix_english_default_non_anime,
@@ -283,6 +301,7 @@ async def _refresh_media_file_analysis(db: AsyncSession, mf: MediaFile, current_
     mf.container_format = refreshed_audio.get("container")
     mf.duration_ms = refreshed_audio.get("duration_ms")
     mf.analysis_version = ANALYSIS_VERSION
+    record_subtitles(mf, refreshed_audio, await asyncio.to_thread(sidecar_status, mf.file_path))
     mf.last_scanned = datetime.now(timezone.utc).replace(tzinfo=None)
     mf.file_size = after.st_size
     mf.last_modified = datetime.fromtimestamp(after.st_mtime)
@@ -404,7 +423,13 @@ async def get_dashboard_stats(
             select(func.max(MediaFile.last_scanned)).where(*media_scope_filters)
         )
 
+    anime_counts = (await db.execute(
+        select(*(func.count().filter(condition).label(key) for key, condition in ANIME_FILTERS.items()))
+        .select_from(MediaFile).join(Show, Show.id == MediaFile.show_id)
+        .where(MediaFile.user_id == current_user.id, Show.user_id == current_user.id, Show.is_anime.is_(True))
+    )).mappings().one()
     return DashboardStats(
+        anime_counts=dict(anime_counts),
         total_titles=total_titles,
         total_files=total_files,
         total_files_with_issues=files_with_issues,
@@ -819,6 +844,7 @@ async def list_media_files(
     issue_category: Optional[IssueCategory] = None,
     media_type: Optional[Literal["tv", "movie", "anime"]] = None,
     file_id: Optional[int] = None,
+    anime_filter: Optional[AnimeFilter] = None,
 ):
     """List media files with pagination and filters."""
     filters = _build_media_file_filters(
@@ -829,6 +855,7 @@ async def list_media_files(
         issue_category=issue_category,
         media_type=media_type,
         file_id=file_id,
+        anime_filter=anime_filter,
     )
 
     query = select(MediaFile).options(selectinload(MediaFile.audio_tracks)).where(*filters)
@@ -1130,6 +1157,7 @@ async def export_media_files(
     issue_category: Optional[IssueCategory] = None,
     media_type: Optional[Literal["tv", "movie", "anime"]] = None,
     file_id: Optional[int] = None,
+    anime_filter: Optional[AnimeFilter] = None,
 ):
     """Export filtered media files in CSV or JSON format."""
     filters = _build_media_file_filters(
@@ -1140,6 +1168,7 @@ async def export_media_files(
         issue_category=issue_category,
         media_type=media_type,
         file_id=file_id,
+        anime_filter=anime_filter,
     )
 
     result = await db.execute(

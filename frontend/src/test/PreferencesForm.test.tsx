@@ -78,3 +78,18 @@ describe('preference saves', () => {
     expect(update).toHaveBeenCalledTimes(2)
   })
 })
+
+it('saves Sub first without requiring or discarding English dubs', async () => {
+  const update = vi.spyOn(settingsApi, 'update')
+    .mockImplementation(async data => ({ data }) as Awaited<ReturnType<typeof settingsApi.update>>)
+  const user = userEvent.setup()
+  renderWithClient(<PreferencesForm initialSettings={settings} />)
+  await user.click(screen.getByRole('button', { name: 'Use Sub first' }))
+  await user.click(screen.getByRole('button', { name: 'Save preferences' }))
+  await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({
+    audio_preferences: expect.objectContaining({
+      require_dual_audio_anime: false, require_japanese_anime: true, require_english_subtitles_anime: true,
+      audio_track_keep_languages: expect.arrayContaining(['en']),
+    }),
+  })))
+})

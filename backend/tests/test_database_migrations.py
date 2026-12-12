@@ -87,7 +87,7 @@ async def seed_legacy(engine, version):
 
 async def assert_upgraded(engine):
     async with engine.connect() as connection:
-        assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == "0011_edit_sessions"
+        assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == "0012_anime"
         diffs = await connection.run_sync(lambda sync: compare_metadata(MigrationContext.configure(sync), Base.metadata))
         assert diffs == []
         if connection.dialect.name == "sqlite":
@@ -125,6 +125,8 @@ async def test_historical_upgrade_preserves_rows_and_matches_models(database, ve
     await upgrade_database(database)
     await assert_upgraded(database)
     async with database.connect() as connection:
+        assert await connection.scalar(text("SELECT dub_status FROM media_files")) == "missing"
+        assert await connection.scalar(text("SELECT english_subtitles FROM media_files")) is None
         assert await connection.scalar(text("SELECT analysis_version FROM media_files")) == 1
         assert await connection.scalar(text("SELECT issue_policy_revision FROM media_files")) is None
     async with database.connect() as connection:

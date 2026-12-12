@@ -24,13 +24,14 @@ def test_real_mkv_edit_retains_video_subtitles_and_original_backup(tmp_path):
         "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono", "-i", str(subtitles),
         "-f", "ffmetadata", "-i", str(chapters), "-map_chapters", "4",
         "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s", "-t", "0.2",
-        "-c:v", "ffv1", "-c:a", "pcm_s16le", "-c:s", "srt",
+        "-c:v", "ffv1", "-c:a", "pcm_s16le", "-c:s", "srt", "-metadata:s:s:0", "language=eng",
         "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=jpn",
         "-disposition:a:0", "default", "-disposition:a:1", "0", str(source),
     ], check=True, capture_output=True, timeout=30)
     before = subprocess.run(["mkvmerge", "-J", str(source)], check=True, capture_output=True, timeout=30)
     assert json.loads(before.stdout)["chapters"][0]["num_entries"] == 1
     analyzer = AudioAnalyzer()
+    assert analyzer.analyze(str(source))["embedded_subtitles"] == "embedded"
     tracks = require_successful_analysis(analyzer.analyze(str(source)))["audio_tracks"]
     assert [track["language"] for track in tracks] == ["en", "ja"]
     assert set_default_track_by_language(str(source), tracks, "ja")

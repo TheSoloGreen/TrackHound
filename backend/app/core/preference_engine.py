@@ -14,6 +14,7 @@ class AudioPreferences:
     require_english_non_anime: bool = True
     require_japanese_anime: bool = True
     require_dual_audio_anime: bool = True
+    require_english_subtitles_anime: bool = False
     check_default_track: bool = True
     preferred_codecs: list[str] = field(default_factory=list)
     auto_fix_english_default_non_anime: bool = False

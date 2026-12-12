@@ -90,6 +90,26 @@ export default function PreferencesForm({ initialSettings, editCapabilities }: {
             </div>
           </label>
 
+          <div className="flex items-center gap-4 justify-between border-t border-gray-200 dark:border-gray-700 pt-4">
+            <div>
+              <h3 className="font-semibold">Anime</h3>
+              <p className="text-sm text-gray-500 dark:text-gray-400">Watch in Japanese with English subtitles. Keep English dubs optional and track them on the dashboard.</p>
+            </div>
+            <button type="button" className="shrink-0 text-sm font-semibold text-orange-600 dark:text-orange-400"
+              disabled={!settings} onClick={() => settings && editSettings({ audio_preferences: {
+                ...settings.audio_preferences, require_japanese_anime: true, require_dual_audio_anime: false,
+                require_english_subtitles_anime: true,
+                audio_track_keep_languages: [...new Set([...(settings.audio_preferences.audio_track_keep_languages ?? ['und']), 'en'])],
+              } })}>Use Sub first</button>
+          </div>
+          <label className="flex items-center gap-3">
+            <input type="checkbox" className="w-4 h-4 accent-orange-500"
+              checked={settings?.audio_preferences.require_english_subtitles_anime ?? false}
+              onChange={e => settings && editSettings({ audio_preferences: {
+                ...settings.audio_preferences, require_english_subtitles_anime: e.target.checked,
+              } })} />
+            <span className="font-medium">Require English subtitles for anime</span>
+          </label>
           <label className="flex items-center gap-3">
             <input
               type="checkbox"

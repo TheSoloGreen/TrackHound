@@ -14,7 +14,7 @@ from app.core.policy_revision import evaluation_policy, evaluation_revision
 from app.core.preference_engine import AudioPreferences, EVALUATION_VERSION, PreferenceEngine
 from app.core.user_settings import load_user_settings
 from app.models.database import async_session_maker
-from app.models.entities import Job, MediaFile
+from app.models.entities import Job, MediaFile, Show
 from app.models.schemas import EvaluationStatus
 
 BATCH_SIZE = 200
@@ -29,6 +29,8 @@ async def evaluation_status(db, user_id, settings=None):
     settings = settings or await load_user_settings(db, user_id)
     revision = evaluation_revision(settings.audio_preferences)
     eligible = MediaFile.analysis_version == ANALYSIS_VERSION
+    if settings.audio_preferences.require_english_subtitles_anime:
+        eligible = and_(eligible, ~(MediaFile.english_subtitles.is_(None) & MediaFile.show.has(Show.is_anime.is_(True))))
     current = and_(eligible, MediaFile.issue_policy_revision == revision,
                    MediaFile.issue_evaluation_version == EVALUATION_VERSION)
     total, available, fresh = (await db.execute(select(
@@ -81,12 +83,16 @@ async def reevaluate_catalog(user_id, payload, save_progress):
                         if media_file.analysis_version != ANALYSIS_VERSION:
                             # Preserve old findings when the cache is absent/untrusted.
                             batch["needs_scan"] += 1
-                        elif media_file.issue_policy_revision == revision and media_file.issue_evaluation_version == EVALUATION_VERSION:
-                            batch["unchanged"] += 1
+                            continue
+                        anime = bool(media_file.show and media_file.show.is_anime)
+                        current = (media_file.issue_policy_revision == revision
+                                   and media_file.issue_evaluation_version == EVALUATION_VERSION)
+                        if not current:
+                            apply_evaluation(media_file, engine, [track_evidence(t) for t in media_file.audio_tracks], anime)
+                        if anime and preferences.require_english_subtitles_anime and media_file.english_subtitles is None:
+                            batch["needs_scan"] += 1
                         else:
-                            apply_evaluation(media_file, engine, [track_evidence(t) for t in media_file.audio_tracks],
-                                             bool(media_file.show and media_file.show.is_anime))
-                            batch["reevaluated"] += 1
+                            batch["unchanged" if current else "reevaluated"] += 1
                     if current_job.get().cancelled.is_set():
                         outcome = "cancelled"
                         break  # The context rolls back this batch; prior commits remain.

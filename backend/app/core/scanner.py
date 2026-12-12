@@ -20,6 +20,7 @@ from app.core.analyzer import ANALYSIS_VERSION, AudioAnalyzer, require_successfu
 from app.core.artwork import artwork_reference
 from app.core.media_access import get_media_edit_capabilities
 from app.core.plex_connector import AmbiguousPlexMatch, PlexConnector
+from app.core.anime import SUB_EXTENSIONS, record_subtitles, sidecar_status
 from app.core.preference_engine import PreferenceEngine, AudioPreferences
 from app.core.audio_fixer import set_default_track_by_index
 from app.models.schemas import AnimeDetectionSettings, normalize_file_extensions
@@ -115,6 +116,7 @@ class MediaScanner:
 
     def __init__(self, extensions=None, plex_token=None, audio_preferences=None, anime_detection=None):
         self.extensions = set(normalize_file_extensions(list(extensions))) if extensions is not None else DEFAULT_EXTENSIONS
+        self._sidecars = {}
         self.analyzer = AudioAnalyzer()
         self.anime_detection = anime_detection or AnimeDetectionSettings()
         self.plex_connector = PlexConnector(plex_token, anime_genres=self.anime_detection.anime_genres) if plex_token else None
@@ -167,6 +169,7 @@ class MediaScanner:
             execution = current_job.get()
             if execution and execution.cancelled.is_set():
                 raise InterruptedError("File discovery cancelled")
+            self._sidecars[Path(root)] = [n for n in names if Path(n).suffix.lower() in SUB_EXTENSIONS]
             for name in names:
                 if name.startswith(".trackhound-") or Path(name).suffix.lower() not in self.extensions:
                     continue
@@ -185,7 +188,14 @@ class MediaScanner:
             try:
                 existing = await db.scalar(select(MediaFile).where(MediaFile.file_path == file_path, MediaFile.user_id == user_id))
                 before = await asyncio.to_thread(os.stat, file_path)
-                if incremental and existing and existing.analysis_version == ANALYSIS_VERSION and existing.last_modified == datetime.fromtimestamp(before.st_mtime) and existing.file_size == before.st_size:
+                names = self._sidecars.get(Path(file_path).parent)
+                external = await asyncio.to_thread(sidecar_status, file_path, names) if names != [] else "missing"
+                needs_subtitles = existing and (
+                    (existing.external_subtitles or "missing") != external
+                    or (existing.english_subtitles is None and self.preference_engine.preferences.require_english_subtitles_anime
+                        and await db.scalar(select(Show.is_anime).where(Show.id == existing.show_id)))
+                )
+                if incremental and existing and not needs_subtitles and existing.analysis_version == ANALYSIS_VERSION and existing.last_modified == datetime.fromtimestamp(before.st_mtime) and existing.file_size == before.st_size:
                     if managed:
                         await db.commit()
                     return existing
@@ -196,6 +206,7 @@ class MediaScanner:
                     prepared.update(await self._prepare_file(file_path, base_path, media_type, user_id))
                 if managed and await scan_state_manager.is_cancel_requested(user_id):
                     return None
+                prepared["external"] = external
                 prepared["managed"] = managed
                 async with db.begin_nested():
                     result = await self._process_file(file_path, base_path, media_type, user_id, db, prepared)
@@ -332,6 +343,7 @@ class MediaScanner:
         media_file.container_format = audio.get("container")
         media_file.duration_ms = audio.get("duration_ms")
         media_file.analysis_version = ANALYSIS_VERSION
+        record_subtitles(media_file, audio, prepared["external"])
         media_file.last_scanned = datetime.now(timezone.utc).replace(tzinfo=None)
         media_file.last_modified = datetime.fromtimestamp(after.st_mtime)
         apply_evaluation(media_file, self.preference_engine, audio.get("audio_tracks", []), is_anime)

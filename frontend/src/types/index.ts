@@ -13,7 +13,16 @@ export interface User {
 }
 
 export type IssueCategory = 'missing_required_audio' | 'preferred_not_default' | 'missing_english' | 'missing_japanese' | 'missing_dual_audio' | 'unknown_language' | 'preferred_codec'
-export interface FileFilters { page?: number; page_size?: number; has_issues?: boolean; show_id?: number; search?: string; issue_category?: IssueCategory; media_type?: MediaType; file_id?: number }
+export const animeFilters = {
+  dub_missing: 'Missing English dub',
+  dub_available: 'Has English dub',
+  dub_unknown: 'Dub unknown',
+  sub_missing: 'Missing English subtitles',
+  sub_unknown: 'Subtitle language unknown',
+  sub_unchecked: 'Subtitles not checked',
+} as const
+export type AnimeFilter = keyof typeof animeFilters
+export interface FileFilters { anime_filter?: AnimeFilter; page?: number; page_size?: number; has_issues?: boolean; show_id?: number; search?: string; issue_category?: IssueCategory; media_type?: MediaType; file_id?: number }
 
 // Media type union
 export type MediaType = 'tv' | 'movie' | 'anime'
@@ -121,6 +130,8 @@ export interface MediaFile {
   issue_details: string | null
   issues?: { code: string; severity: 'error' | 'warning'; message: string; details: Record<string, unknown> }[]
   issue_evaluation_version?: number | null
+  dub_status?: 'available' | 'missing' | 'unknown' | null
+  english_subtitles?: 'embedded' | 'external' | 'missing' | 'unknown' | null
   analysis_version?: number | null
   issue_policy_revision?: string | null
   language_review_note?: string | null
@@ -164,6 +175,7 @@ export interface ShowDetail extends Show {
 export interface AudioPreferences {
   require_english_non_anime: boolean
   require_japanese_anime: boolean
+  require_english_subtitles_anime?: boolean
   require_dual_audio_anime: boolean
   check_default_track: boolean
   preferred_codecs: string[]
@@ -194,6 +206,7 @@ export interface EvaluationStatus {
 
 // Dashboard stats
 export interface DashboardStats {
+  anime_counts?: Record<AnimeFilter, number>
   total_titles: number
   total_files: number
   total_files_with_issues: number

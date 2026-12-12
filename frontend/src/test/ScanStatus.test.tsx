@@ -58,11 +58,12 @@ it('lets the user request a full scan of unchanged files', async () => {
 
 it('opens the filtered review queue directly from Overview', async () => {
   vi.spyOn(mediaApi, 'getStats').mockResolvedValue({ data: {
-    total_files: 4, total_titles: 2, total_files_with_issues: 1,
+    total_files: 4, total_titles: 2, total_files_with_issues: 1, anime_count: 1, anime_counts: { dub_missing: 2 },
   } } as never)
   vi.spyOn(scanApi, 'getStatus').mockResolvedValue({ data: { is_running: false, outcome: 'idle' } } as never)
   renderWithClient(<MemoryRouter><DashboardPage /></MemoryRouter>)
   expect(await screen.findByText('1 file needs review')).toBeVisible()
+  expect(screen.getByRole('link', { name: 'Missing English dub 2' })).toHaveAttribute('href', '/files?media_type=anime&anime_filter=dub_missing')
   expect(screen.getByRole('link', { name: 'Review issues' })).toHaveAttribute('href', '/files?has_issues=true')
 })
 

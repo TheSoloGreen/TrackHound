@@ -6,6 +6,7 @@ import { Search, AlertTriangle, FileVideo, ChevronDown, ChevronUp, Download, Ref
 import { mediaApi } from '../api/client'
 import { refreshLibrary } from '../api/cache'
 import { useDebounce } from '../hooks/useDebounce'
+import { animeFilters, type AnimeFilter } from '../types'
 import type { MediaFile, PaginatedResponse, AudioTrackRemovalPlan, IssueCategory, MediaType } from '../types'
 import { apiError } from '../api/errors'
 
@@ -37,7 +38,9 @@ export default function FilesPage() {
   const hasIssues = params.get('has_issues') === 'true' ? true : params.get('has_issues') === 'false' ? false : undefined
   const categories: IssueCategory[] = ['missing_required_audio', 'preferred_not_default', 'missing_english', 'missing_japanese', 'missing_dual_audio', 'unknown_language', 'preferred_codec']
   const issueCategory = categories.includes(params.get('issue_category') as IssueCategory) ? params.get('issue_category') as IssueCategory : undefined
+  const animeKey = params.get('anime_filter') as AnimeFilter | null
   const mediaType = ['tv', 'movie', 'anime'].includes(params.get('media_type') || '') ? params.get('media_type') as MediaType : undefined
+  const animeFilter = mediaType === 'anime' && animeKey && Object.hasOwn(animeFilters, animeKey) ? animeKey : undefined
   const fileId = positiveInt(params.get('file_id'))
   const expandedFile = positiveInt(params.get('expanded'))
   const returnTo = params.get('return_to')
@@ -109,7 +112,7 @@ export default function FilesPage() {
   })
 
   const { data, isLoading, error } = useQuery<PaginatedResponse<MediaFile>>({
-    queryKey: ['files', page, debouncedSearch, hasIssues, issueCategory, mediaType, fileId],
+    queryKey: ['files', page, debouncedSearch, hasIssues, issueCategory, mediaType, animeFilter, fileId],
     queryFn: async () => {
       const response = await mediaApi.getFiles({
         page,
@@ -118,6 +121,7 @@ export default function FilesPage() {
         has_issues: hasIssues,
         issue_category: issueCategory,
         media_type: mediaType,
+        anime_filter: animeFilter,
         file_id: fileId,
       })
       return response.data
@@ -141,6 +145,7 @@ export default function FilesPage() {
         has_issues: hasIssues,
         issue_category: issueCategory,
         media_type: mediaType,
+        anime_filter: animeFilter,
         file_id: fileId,
         search: debouncedSearch || undefined,
       })
@@ -292,12 +297,18 @@ export default function FilesPage() {
           <option value="unknown_language">Unknown language</option>
           <option value="preferred_codec">No preferred audio codec</option>
         </select>
-        <select aria-label="Media type" value={mediaType || ''} onChange={(event) => update({ media_type: event.target.value || undefined, page: undefined })}
+        <select aria-label="Media type" value={mediaType || ''} onChange={(event) => update({ anime_filter: undefined, media_type: event.target.value || undefined, page: undefined })}
           className="rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-2">
           <option value="">All media types</option><option value="movie">Movies</option><option value="tv">TV shows</option><option value="anime">Anime</option>
         </select>
+        {mediaType === 'anime' && <select aria-label="Anime tracks" value={animeFilter || ''}
+          className="px-3 py-2 text-sm rounded-lg border border-gray-300 dark:border-gray-600 dark:bg-gray-700"
+          onChange={event => update({ anime_filter: event.target.value || undefined, page: undefined })}>
+          <option value="">All anime tracks</option>
+          {Object.entries(animeFilters).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        </select>}
         {(search || issueCategory || mediaType || hasIssues !== undefined) &&
-          <button onClick={() => update({ search: undefined, issue_category: undefined, media_type: undefined, has_issues: undefined, page: undefined })} className="text-sm text-orange-600 px-2">Clear filters</button>}
+          <button onClick={() => update({ search: undefined, issue_category: undefined, anime_filter: undefined, media_type: undefined, has_issues: undefined, page: undefined })} className="text-sm text-orange-600 px-2">Clear filters</button>}
       </div>
 
       {/* Error message */}
@@ -345,6 +356,10 @@ export default function FilesPage() {
                           aria-controls={`file-details-${file.id}`}
                           className="text-left text-sm text-gray-900 dark:text-white max-w-sm min-w-0 [overflow-wrap:anywhere] font-medium">
                           {file.filename}
+                          {mediaType === 'anime' && <span className="block mt-1 text-xs text-gray-500 dark:text-gray-400">
+                            {animeFilters[`dub_${file.dub_status ?? 'unknown'}`]} · {file.english_subtitles === 'embedded' || file.english_subtitles === 'external'
+                              ? 'English subtitles (' + file.english_subtitles + ')' : animeFilters[`sub_${file.english_subtitles ?? 'unchecked'}`]}
+                          </span>}
                         </button>
                       </div>
                     </td>

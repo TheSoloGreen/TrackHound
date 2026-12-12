@@ -150,3 +150,15 @@ it('opens file details from the row and keeps reset out of file actions', async 
   expect(screen.queryByText('Reset Scanned Files')).not.toBeInTheDocument()
   expect(screen.getByText('Remove Unchecked Tracks')).not.toBeVisible()
 })
+
+it('includes passing files in dub searches and clears anime filters on switching to movies', async () => {
+  const user = userEvent.setup()
+  renderWithClient(<MemoryRouter initialEntries={['/files?media_type=anime&anime_filter=dub_missing']}>
+    <Location /><FilesPage />
+  </MemoryRouter>)
+  expect(await screen.findByRole('combobox', { name: 'Anime tracks' })).toHaveValue('dub_missing')
+  expect(mediaApi.getFiles).toHaveBeenLastCalledWith(expect.objectContaining({ anime_filter: 'dub_missing', has_issues: undefined }))
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Media type' }), 'movie')
+  expect(screen.queryByRole('combobox', { name: 'Anime tracks' })).toBeNull()
+  expect(screen.getByLabelText('Current URL')).not.toHaveTextContent('anime_filter')
+})

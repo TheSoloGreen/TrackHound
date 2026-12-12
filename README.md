@@ -16,6 +16,7 @@ until that code is merged, published, and deployed; check the running `/api/info
 - **Anime Detection**: Automatically identify anime from Plex genres, folder names, or manual tagging
 - **Preference Rules**:
   - Require English audio for non-anime content
+  - Require English dialogue subtitles for anime
   - Require Japanese audio for anime
   - Require dual audio (English + Japanese) for anime
   - Check default audio track settings
@@ -65,6 +66,24 @@ Select a file to check its tracks or add a note. **Settings → Preferences**
 controls audio rules, anime detection and file types. **Settings → Maintenance**
 provides manual audio checks and catalog reset. TrackHound starts in dark mode.
 Use the sun or moon in the header to save a theme on this device.
+
+### Watch subbed anime first
+
+In **Settings → Preferences**, select **Use Sub first** and **Save preferences**.
+This requires Japanese audio and English subtitles, makes English audio optional,
+and adds English to the languages kept in suggested edits. Saving queues a
+recheck of saved results. Once it finishes, run a normal scan to check older
+anime files for subtitles.
+
+On Overview, **Missing English dub** lists anime files without a tagged English
+main track, even if they pass all your rules. **Has English dub** lists files
+ready for a dubbed rewatch. **Dub unknown** separates ambiguous audio tags.
+These lists reflect your last scan and do not check online release schedules.
+
+TrackHound checks embedded subtitle metadata and matching SRT, ASS, SSA and VTT
+files such as Episode.en.srt and Episode.eng.sdh.ass. It skips forced tracks
+and signs-only labels. It cannot verify translation quality or detect subtitles
+burned into the picture.
 
 ### Authentication and shared access
 

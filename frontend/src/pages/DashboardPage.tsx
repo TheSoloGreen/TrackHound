@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Film, Tv, Square, Sparkles, ArrowRight, ChevronRight, ScanLine, FolderPlus, CheckCircle2 } from 'lucide-react'
 import { mediaApi, scanApi } from '../api/client'
+import { animeFilters, type AnimeFilter } from '../types'
 import type { DashboardStats, ScanStatus, ScanLocation } from '../types'
 import { useScanStatus } from '../hooks/useScanStatus'
 import ScanSummary from '../components/ScanSummary'
@@ -162,6 +163,20 @@ export default function DashboardPage() {
         </div>
       </section>}
 
+      {stats?.anime_counts && stats.anime_count > 0 && <section className="panel p-5">
+        <h2 className="font-semibold">Anime files</h2>
+        <div className="mt-2 flex flex-wrap gap-x-6 gap-y-2 text-sm">
+          {(Object.keys(animeFilters) as AnimeFilter[]).map(key => {
+            const count = stats.anime_counts?.[key] ?? 0
+            if (!count && key !== 'dub_missing') return null
+            return <Link key={key} to={'/files?media_type=anime&anime_filter=' + key}
+              className="hover:underline">{animeFilters[key]} <strong className="ml-1 text-orange-600 dark:text-orange-400">{count.toLocaleString()}</strong></Link>
+          })}
+        </div>
+        {!!stats.anime_counts.sub_unchecked && <p className="mt-2 text-sm text-gray-500 dark:text-gray-400">
+          To check older files, enable English subtitles in <Link to="/settings?section=preferences" className="underline">Preferences</Link> and run a scan.
+        </p>}
+      </section>}
       {stats && !empty && <div className="grid gap-5 lg:grid-cols-[1.55fr_1fr]">
         <section className="panel p-6">
           <h2 className="text-lg font-semibold">Audio issues</h2>

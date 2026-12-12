@@ -2,6 +2,8 @@
 
 import re
 
+from app.core.anime import dub_status
+
 from app.core.preference_engine import EVALUATION_VERSION, Issue
 from app.models.entities import MediaIssue
 from app.core.policy_revision import evaluation_revision
@@ -9,6 +11,12 @@ from app.core.policy_revision import evaluation_revision
 
 def apply_evaluation(media_file, engine, tracks, is_anime=False):
     issues = engine.evaluate_detailed(tracks, is_anime)
+    media_file.dub_status = dub_status(tracks)
+    if is_anime and engine.preferences.require_english_subtitles_anime:
+        if media_file.english_subtitles == "missing":
+            issues.append(Issue("error", "MISSING_ENGLISH_SUBTITLES", "Missing English dialogue subtitles"))
+        elif media_file.english_subtitles == "unknown":
+            issues.append(Issue("warning", "UNKNOWN_SUBTITLES", "English subtitle language needs review"))
     previous = {record.code: record for record in media_file.issue_records}
     records = []
     for issue in issues:
