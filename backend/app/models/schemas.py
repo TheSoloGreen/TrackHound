@@ -267,6 +267,9 @@ class MediaFileResponse(BaseModel):
     file_path: str
     filename: str
     episode_number: Optional[int] = None
+    episode_end: Optional[int] = None
+    episode_source: Optional[str] = None
+    episode_review: Optional[str] = None
     episode_title: Optional[str] = None
     file_size: int
     container_format: Optional[str] = None

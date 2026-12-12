@@ -9,7 +9,7 @@ from app.core.audio_roles import audio_role
 
 EXPORT_BATCH = 128
 FILE_COLUMNS = (
-    "id", "filename", "file_path", "episode_number", "episode_title",
+    "id", "filename", "file_path", "episode_number", "episode_end", "episode_source", "episode_review", "episode_title",
     "file_size_mb", "container", "audio_track_count", "audio_languages",
     "audio_codecs", "has_issues", "issue_details", "issue_codes",
     "show_id", "title", "media_type", "season", "plex_rating_key",
@@ -118,6 +118,9 @@ class Exporter:
                     "file_path": getattr(mf, 'file_path', None),
                     "filename": getattr(mf, 'filename', None),
                     "episode_number": getattr(mf, 'episode_number', None),
+                    "episode_end": getattr(mf, "episode_end", None),
+                    "episode_source": getattr(mf, "episode_source", None),
+                    "episode_review": getattr(mf, "episode_review", None),
                     "episode_title": getattr(mf, 'episode_title', None),
                     "file_size_mb": round((getattr(mf, 'file_size', None) or 0) / (1024 * 1024), 2),
                     "container": getattr(mf, 'container_format', None),

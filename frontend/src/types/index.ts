@@ -141,6 +141,9 @@ export interface MediaFile {
   file_path: string
   filename: string
   episode_number: number | null
+  episode_end?: number | null
+  episode_source?: string | null
+  episode_review?: string | null
   episode_title: string | null
   file_size: number
   container_format: string | null

@@ -92,6 +92,7 @@ class PlexConnector:
         self._server = None
         self._connection_lock = Lock()
         self._library_loaded = False
+        self._episodes_by_path = {}
         # Every index retains collisions instead of silently choosing the last item.
         self._shows_cache: dict[str, dict[str, PlexShow]] = {}
         self._file_path_cache: dict[str, dict[str, PlexShow]] = {}
@@ -296,6 +297,7 @@ class PlexConnector:
         """
         server = self._get_server()
         shows = []
+        episodes_by_path = {}
         
         for section in server.library.sections():
             if section.type != "show":
@@ -323,6 +325,17 @@ class PlexConnector:
                                 for part in media.parts:
                                     if part.file:
                                         file_paths.append(part.file)
+                                        number = getattr(episode, "episodeNumber", None)
+                                        season = getattr(episode, "seasonNumber", None)
+                                        key = getattr(episode, "ratingKey", None)
+                                        if (key is not None and isinstance(number, int) and 0 <= number < 100000
+                                                and isinstance(season, int) and 0 <= season < 10000):
+                                            for path_key in (self._normalize_path(part.file), self._relative_file_key(part.file)):
+                                                if path_key:
+                                                    episodes_by_path.setdefault((str(show.ratingKey), path_key), {})[str(key)] = {
+                                                        "number": number, "season": season,
+                                                        "title": getattr(episode, "title", None),
+                                                    }
                 except Exception:
                     # A partial inventory cannot establish uniqueness. The scanner
                     # reports unavailable enrichment and continues with local data.
@@ -358,6 +371,7 @@ class PlexConnector:
                 key = self._title_key(variant)
                 if key:
                     titles.setdefault(key, {})[show.rating_key] = show
+        self._episodes_by_path = episodes_by_path
         self._shows_cache, self._file_path_cache = titles, paths
         self._relative_path_cache = relative_paths
         self._shows_by_key = {show.rating_key: show for show in shows}
@@ -540,7 +554,10 @@ class PlexConnector:
         if not plex_show:
             return None
         
+        path_key = self._normalize_path(file_path) if match.strategy == "exact path" else self._relative_file_key(file_path)
+        episodes = self._episodes_by_path.get((plex_show.rating_key, path_key), {})
         return {
+            "episodes": list(episodes.values()) if match.strategy in ("exact path", "relative path") else [],
             "plex_rating_key": plex_show.rating_key,
             "title": plex_show.title,
             "original_title": plex_show.original_title,

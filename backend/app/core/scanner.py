@@ -4,7 +4,7 @@ import asyncio
 import logging
 import stat as stat_module
 import os
-import re
+from app.core.episodes import parse_show_info, prefer_plex
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,63 +35,6 @@ logger = logging.getLogger(__name__)
 
 # Default supported extensions
 DEFAULT_EXTENSIONS = {".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv"}
-
-# Regex patterns for parsing show/season/episode from file paths
-SHOW_PATTERNS = [
-    # Show Name/Season 01/E01 - Title.mkv
-    re.compile(
-        r"^(?P<show>.+?)[/\\]Season\s*(?P<season>\d+)[/\\].*?[Ee](?P<episode>\d+)",
-        re.IGNORECASE,
-    ),
-    # Show Name/S01E01 - Title.mkv
-    re.compile(
-        r"^(?P<show>.+?)[/\\][Ss](?P<season>\d+)[Ee](?P<episode>\d+)", re.IGNORECASE
-    ),
-    # Show Name - S01E01 - Title.mkv
-    re.compile(
-        r"^(?P<show>.+?)\s*-\s*[Ss](?P<season>\d+)[Ee](?P<episode>\d+)", re.IGNORECASE
-    ),
-]
-
-
-def parse_show_info(file_path: str, base_path: str) -> dict:
-    """
-    Parse show, season, and episode information from a file path.
-
-    Returns a dict with keys: show, season, episode (all optional)
-    """
-    # Get relative path from base
-    relative_path = os.path.relpath(file_path, base_path)
-
-    for pattern in SHOW_PATTERNS:
-        match = pattern.search(relative_path)
-        if match:
-            groups = match.groupdict()
-            try:
-                season_num = int(groups.get("season", 0))
-            except (ValueError, TypeError):
-                season_num = 0
-            try:
-                episode_num = int(groups.get("episode", 0))
-            except (ValueError, TypeError):
-                episode_num = 0
-            return {
-                "show": groups.get("show", "").strip().replace(".", " "),
-                "season": season_num,
-                "episode": episode_num,
-            }
-
-    # Fallback: use parent directory as show name
-    parts = Path(relative_path).parts
-    if len(parts) >= 2:
-        return {
-            "show": parts[0].strip().replace(".", " "),
-            "season": 1,
-            "episode": None,
-        }
-
-    return {"show": None, "season": None, "episode": None}
-
 
 def parse_movie_title(file_path: str, base_path: str) -> str:
     """
@@ -259,6 +202,8 @@ class MediaScanner:
                 self.plex_failed = True
                 await scan_state_manager.append_warning(user_id, "Plex metadata is unavailable. Local scanning continues; check Plex server access or sign in again before the next scan.")
 
+        if base_type != "movie":
+            info = prefer_plex(info, metadata)
         return {"audio": audio, "info": info, "metadata": metadata, "metadata_ambiguous": metadata_ambiguous,
                 "stat": after, "fixed": False}
 
@@ -339,6 +284,10 @@ class MediaScanner:
         media_file.show_id = show.id if show else None
         media_file.season_id = season.id if season else None
         media_file.episode_number = info.get("episode") if base_type != "movie" else None
+        media_file.episode_end = info.get("episode_end")
+        media_file.episode_source = info.get("source")
+        media_file.episode_review = info.get("review")
+        media_file.episode_title = info.get("episode_title")
         media_file.file_size = after.st_size
         media_file.container_format = audio.get("container")
         media_file.duration_ms = audio.get("duration_ms")
