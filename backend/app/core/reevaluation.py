@@ -13,6 +13,7 @@ from app.core.job_context import current_job
 from app.core.policy_revision import evaluation_policy, evaluation_revision
 from app.core.preference_engine import AudioPreferences, EVALUATION_VERSION
 from app.core.profiles import load_policies
+from app.core.verification import track_evidence
 from app.core.user_settings import load_user_settings
 from app.models.database import async_session_maker
 from app.models.entities import Job, MediaFile, Show
@@ -62,11 +63,6 @@ async def evaluation_status(db, user_id, settings=None):
         Job.status.in_(("queued", "running")).desc(), Job.id.desc()).limit(1))
     return EvaluationStatus(policy_revision=revision, files_total=total, files_current=fresh,
                             files_pending=available - fresh, files_needing_scan=total - available, latest_job=latest)
-
-
-def track_evidence(track):
-    return {"index": track.track_index, **{key: getattr(track, key) for key in (
-        "language", "language_raw", "codec", "channels", "channel_layout", "bitrate", "is_default", "is_forced", "title")}}
 
 
 async def reevaluate_catalog(user_id, payload, save_progress):

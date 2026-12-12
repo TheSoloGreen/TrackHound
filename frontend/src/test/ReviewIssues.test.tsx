@@ -175,3 +175,16 @@ it('loads named views and keeps advanced filters in the file URL', async () => {
   await user.click(screen.getByRole('button', { name: 'Clear filters' }))
   expect(screen.getByLabelText('Current URL')).toHaveTextContent(/^\/files$/)
 })
+
+it('verifies a language without writing media or opening a tag preview', async () => {
+  const verify = vi.spyOn(mediaApi, 'verifyLanguage').mockResolvedValue({ data: {} } as never)
+  const preview = vi.spyOn(mediaApi, 'previewTag')
+  const write = vi.spyOn(mediaApi, 'writeTag')
+  renderWithClient(<MemoryRouter initialEntries={['/files?expanded=1']}><FilesPage /></MemoryRouter>)
+  await userEvent.click(await screen.findByText('Verify spoken language'))
+  await userEvent.type(screen.getByLabelText('Verified language for track 3'), 'ja')
+  await userEvent.click(screen.getAllByRole('button', {name: 'Verify in catalog'})[2])
+  await waitFor(() => expect(verify).toHaveBeenCalledWith(1, 3, {language: 'ja', previous: null, expected_last_scanned: mediaFile.last_scanned}))
+  expect(preview).not.toHaveBeenCalled()
+  expect(write).not.toHaveBeenCalled()
+})

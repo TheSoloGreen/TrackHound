@@ -22,7 +22,7 @@ from app.models.schemas import ScanStatus
 
 logger = logging.getLogger(__name__)
 ACTIVE = ("queued", "running")
-EDITS = ("default_audio", "remove_audio", "restore")
+EDITS = ("default_audio", "remove_audio", "restore", "language_tag")
 HISTORY_LIMIT = 200
 
 
@@ -201,7 +201,7 @@ class JobManager:
                         await db.execute(update(EditRecord).where(
                             EditRecord.user_id == user_id, EditRecord.id == payload["edit_id"],
                             EditRecord.stage == "restoring").values(stage="review"))
-                    elif kind in ("scan", "default_audio", "remove_audio"):
+                    elif kind in ("scan", "default_audio", "remove_audio", "language_tag"):
                         await db.execute(update(EditRecord).where(
                             EditRecord.user_id == user_id, EditRecord.job_id == job_id,
                             EditRecord.stage.in_(("writing", "replacing"))).values(stage="review"))
@@ -293,6 +293,23 @@ class JobManager:
                     raise HTTPException(409, "Restored original. Metadata refresh failed. Rescan before further edits.") from exc
                 return {"message": "Original restored. The backup is unchanged." +
                         (f" Edited copy retained at {saved}." if saved else "")}, "completed"
+            if kind == "language_tag":
+                from app.api.languages import owned_track
+                from app.core.language_edit import write_verified_tag
+                target, track = await owned_track(db, user_id, payload["file_id"], payload["track_index"])
+                desired = track.verified_language
+                await db.commit()
+                await asyncio.to_thread(write_verified_tag, target, track, payload["key"])
+                try:
+                    await media._refresh_media_file_analysis(db, target, user)
+                    verified = any(t.track_index == payload["track_index"] and t.language == desired
+                                   for t in target.audio_tracks)
+                    await db.commit()
+                    if not verified:
+                        raise ValueError
+                except Exception as exc:
+                    raise HTTPException(409, "Tag written but refresh failed. Keep the backup and rescan before editing.") from exc
+                return {"message": "Language tag verified. Original preserved as .bak.", "file_id": target.id}, "completed"
             if kind == "default_audio":
                 response = await media.update_media_file_default_audio(payload["file_id"], UpdateDefaultAudioRequest(**payload["request"]), user, db)
             elif kind == "remove_audio":

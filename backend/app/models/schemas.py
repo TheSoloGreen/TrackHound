@@ -228,6 +228,8 @@ class AudioTrackResponse(BaseModel):
     id: int
     track_index: int
     language: Optional[str] = None
+    measured_language: Optional[str] = None
+    verified_language: Optional[str] = None
     language_raw: Optional[str] = None
     codec: Optional[str] = None
     channels: Optional[int] = None
@@ -294,6 +296,7 @@ class MediaFileResponse(BaseModel):
     issues: list[IssueResponse] = Field(default_factory=list)
     issue_evaluation_version: Optional[int] = None
     dub_status: Optional[str] = None
+    language_reviews: list[dict] = Field(default_factory=list)
     profile_snapshot: dict | None = None
     subtitle_tracks: list[SubtitleTrack] | None = None
     english_subtitles: Optional[str] = None

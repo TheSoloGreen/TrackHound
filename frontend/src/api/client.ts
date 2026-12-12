@@ -91,6 +91,13 @@ export const mediaApi = {
   removeView: (id: number) => api.delete('/api/media/views/' + id),
   getFiles: (params?: FileFilters) => api.get('/api/media/files', { params }),
   exportFiles: (params?: FileFilters & { format?: 'csv' | 'json' }) => api.get('/api/media/files-export', { params, responseType: 'blob' }),
+  verifyLanguage: (id: number, index: number, selection: { language: string | null; previous: string | null; expected_last_scanned: string }) =>
+    api.put('/api/media/files/' + id + '/tracks/' + index + '/verification', { ...selection, confirm: true }),
+  previewTag: (id: number, index: number) =>
+    api.get<{ key: string; previous: string | null; language: string; backup: string; required_bytes: number }>(
+      '/api/media/files/' + id + '/tracks/' + index + '/tag-preview'),
+  writeTag: (id: number, index: number, key: string) =>
+    api.post<{ id: number }>('/api/media/files/' + id + '/tracks/' + index + '/tag', { key, confirm: true }),
   updateLanguageReview: (id: number, note: string) => api.patch(`/api/media/files/${id}/language-review`, { note }),
   resetFiles: () => api.delete('/api/media/files'),
   getFile: (id: number) => api.get(`/api/media/files/${id}`),

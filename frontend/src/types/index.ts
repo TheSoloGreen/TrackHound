@@ -71,7 +71,7 @@ export interface DirectoryBrowseResponse {
 
 export interface Job {
   id: number
-  kind: 'scan' | 'rescan_file' | 'rescan_show' | 'default_audio' | 'remove_audio' | 'restore' | 'reevaluate'
+  kind: 'scan' | 'rescan_file' | 'rescan_show' | 'default_audio' | 'remove_audio' | 'language_tag' | 'restore' | 'reevaluate'
   target_file_id?: number | null
   target_show_id?: number | null
   status: 'queued' | 'running' | 'completed' | 'completed_with_errors' | 'cancelled' | 'failed' | 'interrupted' | 'superseded'
@@ -108,6 +108,8 @@ export interface AudioTrack {
   id: number
   track_index: number
   language: string | null
+  measured_language?: string | null
+  verified_language?: string | null
   language_raw: string | null
   codec: string | null
   channels: number | null
@@ -172,6 +174,7 @@ export interface MediaFile {
   english_subtitles?: 'embedded' | 'external' | 'missing' | 'unknown' | null
   analysis_version?: number | null
   issue_policy_revision?: string | null
+  language_reviews?: { index: number; language: string; status: string; verified_at: string; reviewer: number; language_raw: string | null }[]
   language_review_note?: string | null
   audio_tracks: AudioTrack[]
   edit_capabilities?: MediaEditCapabilities

@@ -6,6 +6,7 @@ import io
 from typing import Any
 from app.core.issue_catalog import legacy_issues
 from app.core.audio_roles import audio_role
+from app.core.verification import public_reviews
 
 EXPORT_BATCH = 128
 FILE_COLUMNS = (
@@ -14,7 +15,7 @@ FILE_COLUMNS = (
     "audio_codecs", "has_issues", "issue_details", "issue_codes",
     "show_id", "title", "media_type", "season", "plex_rating_key",
     "last_scanned", "language_review_note", "dub_status", "english_subtitles",
-    "audio_tracks", "subtitle_tracks", "profile_snapshot", "issues",
+    "audio_tracks", "subtitle_tracks", "profile_snapshot", "language_reviews", "issues",
 )
 
 
@@ -145,6 +146,7 @@ class Exporter:
                     last_scanned=getattr(mf, "last_scanned", None),
                     language_review_note=getattr(mf, "language_review_note", None),
                     dub_status=getattr(mf, "dub_status", None),
+                    language_reviews=public_reviews(mf),
                     profile_snapshot=getattr(mf, "profile_snapshot", None),
                     subtitle_tracks=getattr(mf, "subtitle_tracks", None),
                     english_subtitles=getattr(mf, "english_subtitles", None),
@@ -154,9 +156,10 @@ class Exporter:
                     {**{field: getattr(t, field, None) for field in (
                         "track_index", "language", "language_raw", "codec", "channels",
                         "channel_layout", "bitrate", "is_default", "is_forced", "title")},
+                     "verified_language": t.verified_language, "effective_language": t.verified_language or t.language,
                      "role": audio_role({"title": t.title})} for t in tracks
                 ]
-                data["audio_languages"] = ", ".join(t.language or t.language_raw or "und" for t in tracks)
+                data["audio_languages"] = ", ".join(t.verified_language or t.language or t.language_raw or "und" for t in tracks)
                 data["audio_codecs"] = ", ".join(t.codec for t in tracks if t.codec)
                 data["audio_track_count"] = len(tracks)
                 result.append(data)

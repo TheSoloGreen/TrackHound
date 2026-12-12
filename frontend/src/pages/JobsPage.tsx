@@ -9,7 +9,7 @@ import { formatServerDate } from '../utils/dates'
 
 const labels: Record<Job['kind'], string> = {
   restore: 'Backup restore', scan: 'Library scan', rescan_file: 'File rescan', rescan_show: 'Title rescan',
-  default_audio: 'Default audio edit', remove_audio: 'Audio track removal',
+  language_tag: 'Language tag correction', default_audio: 'Default audio edit', remove_audio: 'Audio track removal',
   reevaluate: 'Cached audio reevaluation',
 }
 
@@ -47,10 +47,10 @@ export default function JobsPage() {
         <ul className="space-y-1 text-sm">{job.progress[kind]?.map((message, index) => <li key={index}>{message}</li>)}</ul>
       </details>)}
       {job.cancel_requested && job.status === 'running' && <p role="status">Cancellation requested; waiting for the current operation to stop safely.</p>}
-      {(job.status === 'queued' || job.status === 'running' && !['default_audio', 'remove_audio', 'restore'].includes(job.kind)) && <button
+      {(job.status === 'queued' || job.status === 'running' && !['default_audio', 'remove_audio', 'language_tag', 'restore'].includes(job.kind)) && <button
         className="px-3 py-1 rounded border border-red-400 text-red-600 disabled:opacity-50" disabled={cancel.isPending || job.cancel_requested}
         onClick={() => cancel.mutate(job.id)}>Cancel job #{job.id}</button>}
-      {job.status === 'running' && ['default_audio', 'remove_audio', 'restore'].includes(job.kind) && <p className="text-sm">Media edit in progress. Cancellation is disabled until the write and verification finish.</p>}
+      {job.status === 'running' && ['default_audio', 'remove_audio', 'language_tag', 'restore'].includes(job.kind) && <p className="text-sm">Media edit in progress. Cancellation is disabled until the write and verification finish.</p>}
     </section>)}
     {(offset > 0 || (data?.total ?? 0) > 50) && <div className="flex gap-3">
       <button disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 50))} className="disabled:opacity-40">Previous</button>
@@ -97,7 +97,7 @@ function EditRow({ edit }: {edit: Edit}) {
   })
   const incomplete = ['interrupted', 'review'].includes(edit.stage)
   return <article className="space-y-2 break-all border-t border-gray-300 dark:border-gray-700 pt-3">
-    <h3 className="font-semibold">Job #{edit.job} · {edit.kind === 'remove_audio' ? 'Track removal' : 'Default audio'} · {edit.stage}</h3>
+    <h3 className="font-semibold">Job #{edit.job} · {edit.kind === 'remove_audio' ? 'Track removal' : edit.kind === 'language_tag' ? 'Language tag' : 'Default audio'} · {edit.stage}</h3>
     <p>{formatServerDate(edit.created_at)} · {edit.path}</p>
     <p>Original default audio indices (zero-based): {edit.flags.flatMap((flag, i) => flag ? [i] : []).join(', ') || 'none'}</p>
     {edit.backup && <p>Backup path: {edit.backup}</p>}

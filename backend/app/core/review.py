@@ -73,8 +73,9 @@ class FileCriteria(BaseModel):
         tracks = []
         if self.language:
             language = normalize_language(self.language) or self.language.lower()
-            tracks.append(or_(AudioTrack.language.is_(None), func.lower(AudioTrack.language) == "und")
-                          if language == "und" else func.lower(AudioTrack.language) == language)
+            effective = func.coalesce(AudioTrack.verified_language, AudioTrack.language)
+            tracks.append(or_(effective.is_(None), func.lower(effective) == "und")
+                          if language == "und" else func.lower(effective) == language)
         if self.codec:
             tracks.append(func.lower(AudioTrack.codec) == self.codec.lower())
         if self.channels:

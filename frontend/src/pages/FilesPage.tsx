@@ -2,6 +2,7 @@ import { Fragment, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import ReviewFilters, { extraFilters } from '../components/ReviewFilters'
 import { ProfileSummary } from '../components/Profiles'
+import VerifyLanguage from '../components/VerifyLanguage'
 import LanguageReview from '../components/LanguageReview'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Search, AlertTriangle, FileVideo, ChevronDown, ChevronUp, Download, RefreshCw, Trash2 } from 'lucide-react'
@@ -396,6 +397,7 @@ export default function FilesPage() {
                                 <div key={track.id} className="flex flex-wrap items-center gap-2 text-sm">
                                   <span>#{track.track_index} · Tag: {track.language_raw || 'not tagged'}</span>
                                   <AudioTrackBadge track={track} />
+                                  {track.verified_language && <span>Verified</span>}
                                   <span className="text-gray-600 dark:text-gray-400">
                                     {track.codec} • {track.channel_layout || `${track.channels}ch`}
                                     {track.bitrate && ` • ${Math.round(track.bitrate / 1000)}kbps`}
@@ -427,8 +429,6 @@ export default function FilesPage() {
                             <p className="text-sm">{formatFileSize(file.file_size)} · {file.container_format}</p>
                           </details>
                           <details className="file-action">
-                            <summary>{file.language_review_note ? 'View review note' : 'Add review note'}</summary>
-                          <details className="file-action">
                             <summary>Subtitles · {file.subtitle_tracks?.length ?? 'Not checked'}</summary>
                             {!file.subtitle_tracks ? <p>Rescan this file to see subtitle details.</p> :
                               !file.subtitle_tracks.length ? <p>No subtitle tracks found.</p> :
@@ -439,6 +439,9 @@ export default function FilesPage() {
                                   <span className="block text-gray-500">{track.filename || track.title}</span>
                                 </li>)}</ul>}
                           </details>
+                          <VerifyLanguage file={file} />
+                          <details className="file-action">
+                            <summary>{file.language_review_note ? 'View review note' : 'Add review note'}</summary>
                           <LanguageReview key={file.id} file={file} />
                           </details>
                           {file.edit_capabilities?.set_default_audio && <details className="file-action">

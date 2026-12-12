@@ -190,6 +190,8 @@ class MediaFile(Base):
     issue_details: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     issue_evaluation_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     dub_status: Mapped[Optional[str]] = mapped_column(String(16))
+    source_identity: Mapped[Optional[list]] = mapped_column(JSON(none_as_null=True))
+    language_reviews: Mapped[Optional[list[dict]]] = mapped_column(JSON(none_as_null=True))
     profile_snapshot: Mapped[Optional[dict]] = mapped_column(JSON(none_as_null=True))
     subtitle_tracks: Mapped[Optional[list[dict]]] = mapped_column(JSON(none_as_null=True))
     english_subtitles: Mapped[Optional[str]] = mapped_column(String(16))
@@ -240,6 +242,7 @@ class AudioTrack(Base):
     language: Mapped[Optional[str]] = mapped_column(
         String(50), nullable=True
     )  # Normalized to ISO 639-1
+    verified_language: Mapped[Optional[str]] = mapped_column(String(16))
     language_raw: Mapped[Optional[str]] = mapped_column(
         String(100), nullable=True
     )  # Original from file

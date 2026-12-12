@@ -14,6 +14,7 @@ from sqlalchemy.orm import selectinload
 
 from app.api.auth import get_current_user
 from app.api.jobs import catalog_idle
+from app.api.languages import router as language_router
 from app.core.jobs import job_manager
 from app.models.database import get_db
 from app.models.entities import User, Show, Season, MediaFile, AudioTrack, ScanLocation, UserPreference
@@ -47,6 +48,7 @@ from app.core.plex_connector import artwork_connector, PlexArtworkError
 from app.models.schemas import LanguageReviewRequest
 
 router = APIRouter()
+router.include_router(language_router)
 
 from app.core.analyzer import ANALYSIS_VERSION, AudioAnalyzer, AudioAnalysisError, require_successful_analysis
 from app.core.media_access import get_media_edit_capabilities
@@ -56,6 +58,7 @@ from app.core.audio_roles import audio_role, select_main_track
 from app.core.issue_catalog import apply_evaluation, legacy_issues
 from app.core.audio_policy import policy_revision, removal_warnings, suggested_indices
 from app.core.profiles import load_policies
+from app.core.verification import public_reviews, reconcile_tracks, track_evidence as _audio_track_to_dict
 from app.core.audio_fixer import (
     AudioTrackRemovalError,
     build_keep_audio_track_indices,
@@ -104,7 +107,9 @@ def _build_audio_track_responses(audio_tracks: list) -> list[AudioTrackResponse]
         AudioTrackResponse(
             id=at.id,
             track_index=at.track_index,
-            language=at.language,
+            language=at.verified_language or at.language,
+            measured_language=at.language,
+            verified_language=at.verified_language,
             language_raw=at.language_raw,
             codec=at.codec,
             channels=at.channels,
@@ -146,26 +151,11 @@ def _build_media_file_response(mf: MediaFile) -> MediaFileResponse:
         english_subtitles=mf.english_subtitles,
         subtitle_tracks=mf.subtitle_tracks,
         profile_snapshot=mf.profile_snapshot,
+        language_reviews=public_reviews(mf),
         issue_policy_revision=mf.issue_policy_revision,
         audio_tracks=_build_audio_track_responses(mf.audio_tracks),
         edit_capabilities=get_media_edit_capabilities(mf.file_path),
     )
-
-
-def _audio_track_to_dict(track: AudioTrack) -> dict:
-    """Convert ORM audio track to scanner-like dict."""
-    return {
-        "index": track.track_index,
-        "language": track.language,
-        "language_raw": track.language_raw,
-        "codec": track.codec,
-        "channels": track.channels,
-        "channel_layout": track.channel_layout,
-        "bitrate": track.bitrate,
-        "is_default": track.is_default,
-        "is_forced": track.is_forced,
-        "title": track.title,
-    }
 
 
 async def _refresh_media_file_analysis(db: AsyncSession, mf: MediaFile, current_user: User) -> None:
@@ -192,12 +182,14 @@ async def _refresh_media_file_analysis(db: AsyncSession, mf: MediaFile, current_
     await db.refresh(mf, attribute_names=["show", "issue_records"])
 
     await db.execute(delete(AudioTrack).where(AudioTrack.media_file_id == mf.id))
+    overrides, effective = reconcile_tracks(mf, after, refreshed_tracks)
     for track_info in refreshed_tracks:
         db.add(
             AudioTrack(
                 media_file_id=mf.id,
                 track_index=track_info.get("index", 0),
                 language=track_info.get("language"),
+                verified_language=overrides.get(track_info.get("index")),
                 language_raw=track_info.get("language_raw"),
                 codec=track_info.get("codec"),
                 channels=track_info.get("channels"),
@@ -219,7 +211,7 @@ async def _refresh_media_file_analysis(db: AsyncSession, mf: MediaFile, current_
 
     preference_engine = (await load_policies(db, current_user.id)).resolve(mf.file_path, mf.show_id)
     is_anime = bool(mf.show and mf.show.is_anime)
-    apply_evaluation(mf, preference_engine, refreshed_tracks, is_anime)
+    apply_evaluation(mf, preference_engine, effective, is_anime)
 
     await db.flush()
     await db.refresh(mf, attribute_names=["audio_tracks", "show"])
