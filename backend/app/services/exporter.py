@@ -5,13 +5,56 @@ import json
 import io
 from typing import Any
 from app.core.issue_catalog import legacy_issues
+from app.core.audio_roles import audio_role
+
+EXPORT_BATCH = 128
+FILE_COLUMNS = (
+    "id", "filename", "file_path", "episode_number", "episode_title",
+    "file_size_mb", "container", "audio_track_count", "audio_languages",
+    "audio_codecs", "has_issues", "issue_details", "issue_codes",
+    "show_id", "title", "media_type", "season", "plex_rating_key",
+    "last_scanned", "language_review_note", "dub_status", "english_subtitles",
+    "audio_tracks", "issues",
+)
+
+
+def spreadsheet_cell(value):
+    if isinstance(value, (list, dict)):
+        return json.dumps(value, default=str, ensure_ascii=False)
+    if isinstance(value, str) and (value.startswith(("\t", "\r", "\n"))
+                                  or value.lstrip(" \t\r\n\ufeff").startswith(("=", "+", "-", "@", "＝", "＋", "－", "＠"))):
+        return "'" + value
+    return value
+
+
+async def stream_files(db, query, format):
+    """Use a server-side cursor and batched eager loading. No unbounded ORM list."""
+    result = await db.stream_scalars(query.execution_options(yield_per=EXPORT_BATCH))
+    first = True
+    try:
+        if format == "json":
+            yield "["
+        else:
+            yield Exporter.to_csv([], FILE_COLUMNS)
+        async for batch in result.partitions(EXPORT_BATCH):
+            records = Exporter.media_files_to_export_format(batch)
+            if format == "json":
+                yield ("" if first else ",") + ",".join(json.dumps(r, default=str) for r in records)
+            else:
+                yield Exporter.to_csv(records, FILE_COLUMNS, header=False)
+            first = False
+        if format == "json":
+            yield "]"
+    finally:
+        await result.close()
+
 
 
 class Exporter:
     """Service for exporting media data to various formats."""
 
     @staticmethod
-    def to_csv(data: list[dict], columns: list[str] = None) -> str:
+    def to_csv(data: list[dict], columns=None, *, header=True) -> str:
         """
         Export data to CSV format.
         
@@ -22,7 +65,7 @@ class Exporter:
         Returns:
             CSV string
         """
-        if not data:
+        if not data and columns is None:
             return ""
         
         # Determine columns
@@ -31,8 +74,10 @@ class Exporter:
         
         output = io.StringIO()
         writer = csv.DictWriter(output, fieldnames=columns, extrasaction='ignore')
-        writer.writeheader()
-        writer.writerows(data)
+        if header:
+            writer.writeheader()
+        for record in data:
+            writer.writerow({key: spreadsheet_cell(record.get(key)) for key in columns})
         
         return output.getvalue()
 
@@ -86,27 +131,29 @@ class Exporter:
                 data["issues"] = issues
                 data["issue_codes"] = ", ".join(issue["code"] for issue in issues)
                 
-                # Add audio track info
-                audio_tracks = getattr(mf, 'audio_tracks', [])
-                if audio_tracks:
-                    languages = []
-                    codecs = []
-                    for track in audio_tracks:
-                        lang = getattr(track, 'language', None) or getattr(track, 'language_raw', 'Unknown')
-                        if lang:
-                            languages.append(lang)
-                        codec = getattr(track, 'codec', None)
-                        if codec:
-                            codecs.append(codec)
-                    
-                    data["audio_languages"] = ", ".join(languages)
-                    data["audio_codecs"] = ", ".join(codecs)
-                    data["audio_track_count"] = len(audio_tracks)
-                else:
-                    data["audio_languages"] = ""
-                    data["audio_codecs"] = ""
-                    data["audio_track_count"] = 0
-                
+                show = vars(mf).get("show")
+                season = vars(mf).get("season")
+                data.update(
+                    show_id=getattr(show, "id", None),
+                    title=getattr(show, "title", None),
+                    media_type=getattr(show, "media_type", None),
+                    plex_rating_key=getattr(show, "plex_rating_key", None),
+                    season=getattr(season, "season_number", None),
+                    last_scanned=getattr(mf, "last_scanned", None),
+                    language_review_note=getattr(mf, "language_review_note", None),
+                    dub_status=getattr(mf, "dub_status", None),
+                    english_subtitles=getattr(mf, "english_subtitles", None),
+                )
+                tracks = sorted(getattr(mf, "audio_tracks", []), key=lambda t: t.track_index)
+                data["audio_tracks"] = [
+                    {**{field: getattr(t, field, None) for field in (
+                        "track_index", "language", "language_raw", "codec", "channels",
+                        "channel_layout", "bitrate", "is_default", "is_forced", "title")},
+                     "role": audio_role({"title": t.title})} for t in tracks
+                ]
+                data["audio_languages"] = ", ".join(t.language or t.language_raw or "und" for t in tracks)
+                data["audio_codecs"] = ", ".join(t.codec for t in tracks if t.codec)
+                data["audio_track_count"] = len(tracks)
                 result.append(data)
             elif isinstance(mf, dict):
                 result.append(mf)
@@ -147,12 +194,7 @@ class Exporter:
     def export_media_files_csv(cls, media_files: list[Any]) -> str:
         """Export media files to CSV."""
         data = cls.media_files_to_export_format(media_files)
-        columns = [
-            "id", "filename", "file_path", "episode_number", "episode_title",
-            "file_size_mb", "container", "audio_track_count", "audio_languages",
-            "audio_codecs", "has_issues", "issue_details", "issue_codes"
-        ]
-        return cls.to_csv(data, columns)
+        return cls.to_csv(data, FILE_COLUMNS)
 
     @classmethod
     def export_media_files_json(cls, media_files: list[Any]) -> str:

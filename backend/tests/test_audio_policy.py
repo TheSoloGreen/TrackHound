@@ -149,7 +149,8 @@ async def test_structured_codes_drive_dashboard_list_and_export_after_wording_ch
         stats = await media.get_dashboard_stats(library.user, db)
         listed = await media.list_media_files(library.user, db, page=1, page_size=25, issue_category="preferred_not_default")
         exported = await media.export_media_files(library.user, db, format="json", issue_category="preferred_not_default")
-        assert stats.preferred_not_default_count == listed.total == len(json.loads(exported.body)) == 1
-        assert json.loads(exported.body)[0]["issue_codes"] == "NO_DEFAULT"
+        records = json.loads("".join([part async for part in exported.body_iterator]))
+        assert stats.preferred_not_default_count == listed.total == len(records) == 1
+        assert records[0]["issue_codes"] == "NO_DEFAULT"
         other = await media.list_media_files(NS(id=999), db, page=1, page_size=25, issue_category="preferred_not_default")
         assert other.total == 0

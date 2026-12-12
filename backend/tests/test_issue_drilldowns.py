@@ -44,7 +44,7 @@ async def test_each_dashboard_cell_matches_list_and_export_with_ownership(librar
                 result = await media.list_media_files(library.user, db, page=1, page_size=100, issue_category=category, media_type=kind)
                 assert result.total == count
                 exported = await media.export_media_files(library.user, db, format='json', issue_category=category, media_type=kind)
-                assert len(json.loads(exported.body)) == count
+                assert len(json.loads(''.join([part async for part in exported.body_iterator]))) == count
                 other = await media.list_media_files(SimpleNamespace(id=999), db, page=1, page_size=100, issue_category=category, media_type=kind)
                 assert other.total == 0
 
@@ -108,3 +108,31 @@ async def test_dashboard_query_budget_and_unassigned_files(library):
         assert len(selects) <= 2
         assert stats.total_files == stats.total_files_with_issues == stats.missing_english_count == 1
         assert stats.total_titles == stats.missing_english_anime_count == 0
+
+
+@pytest.mark.asyncio
+async def test_streaming_export_batches_evidence_and_spreadsheet_protection(library, monkeypatch):
+    import csv
+    import io
+    from app.services import exporter
+    monkeypatch.setattr(exporter, "EXPORT_BATCH", 2)
+    async with library.sessions() as db:
+        for index, prefix in enumerate(["=", "+", "  -", "@", "\t", "\n"]):
+            row = MediaFile(user_id=library.user.id, filename=prefix + "SUM(1,2)", file_path=f"/{index}.mkv",
+                file_size=1, last_modified=datetime.now(), language_review_note=" +FOO")
+            row.audio_tracks = [AudioTrack(track_index=0, language_raw="eng", language="en", title="English")]
+            db.add(row)
+        await db.commit()
+        response = await media.export_media_files(library.user, db, format="json")
+        parts = [piece async for piece in response.body_iterator]
+        assert len(parts) == 5  # 3 data batches plus brackets
+        records = json.loads("".join(parts))
+        assert len(records) == 6 and records[0]["audio_tracks"][0]["language_raw"] == "eng"
+        assert records[0]["audio_tracks"][0]["language"] == "en"
+        assert records[0]["language_review_note"] == " +FOO"
+        response = await media.export_media_files(library.user, db, format="csv")
+        rows = list(csv.DictReader(io.StringIO("".join([part async for part in response.body_iterator]))))
+        assert len(rows) == 6
+        assert all(r["filename"].startswith("'") and r["language_review_note"].startswith("'") for r in rows)
+        empty = await media.export_media_files(library.user, db, format="json", search="not here")
+        assert "".join([part async for part in empty.body_iterator]) == "[]"

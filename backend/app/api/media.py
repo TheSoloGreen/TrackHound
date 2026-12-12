@@ -36,7 +36,8 @@ from app.models.schemas import (
     MediaEditCapabilities,
     JobResponse,
 )
-from app.services.exporter import Exporter
+from app.services.exporter import stream_files
+from fastapi.responses import StreamingResponse
 from app.core.issue_filters import issue_predicate
 from app.core.artwork import artwork_reference, artwork_url
 from app.core.encryption import decrypt_value
@@ -1073,27 +1074,16 @@ async def export_media_files(
         anime_filter=anime_filter,
     )
 
-    result = await db.execute(
-        select(MediaFile)
-        .options(selectinload(MediaFile.audio_tracks))
-        .where(*filters)
-        .order_by(MediaFile.file_path)
-    )
-    files = result.scalars().all()
-
-    if format == "json":
-        payload = Exporter.export_media_files_json(files)
-        media_type = "application/json"
-        filename = "trackhound-files-export.json"
-    else:
-        payload = Exporter.export_media_files_csv(files)
-        media_type = "text/csv"
-        filename = "trackhound-files-export.csv"
-
-    return Response(
-        content=payload,
-        media_type=media_type,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    query = select(MediaFile).options(
+        selectinload(MediaFile.audio_tracks),
+        selectinload(MediaFile.show.and_(Show.user_id == current_user.id)),
+        selectinload(MediaFile.season.and_(Season.show.has(Show.user_id == current_user.id))),
+    ).where(*filters).order_by(MediaFile.file_path, MediaFile.id)
+    return StreamingResponse(
+        stream_files(db, query, format),
+        media_type="application/json" if format == "json" else "text/csv",
+        headers={"Content-Disposition": f'attachment; filename="trackhound-files-export.{format}"',
+                 "Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
 
 

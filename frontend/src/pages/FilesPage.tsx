@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import LanguageReview from '../components/LanguageReview'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Search, AlertTriangle, FileVideo, ChevronDown, ChevronUp, Download, RefreshCw, Trash2 } from 'lucide-react'
+import { downloadFiles } from '../api/download'
 import { mediaApi } from '../api/client'
 import { refreshLibrary } from '../api/cache'
 import { useDebounce } from '../hooks/useDebounce'
@@ -111,21 +112,13 @@ export default function FilesPage() {
     onError: showActionError,
   })
 
+  const filters = {
+    search: debouncedSearch || undefined, has_issues: hasIssues, issue_category: issueCategory,
+    media_type: mediaType, anime_filter: animeFilter, file_id: fileId,
+  }
   const { data, isLoading, error } = useQuery<PaginatedResponse<MediaFile>>({
-    queryKey: ['files', page, debouncedSearch, hasIssues, issueCategory, mediaType, animeFilter, fileId],
-    queryFn: async () => {
-      const response = await mediaApi.getFiles({
-        page,
-        page_size: 25,
-        search: debouncedSearch || undefined,
-        has_issues: hasIssues,
-        issue_category: issueCategory,
-        media_type: mediaType,
-        anime_filter: animeFilter,
-        file_id: fileId,
-      })
-      return response.data
-    },
+    queryKey: ['files', page, filters],
+    queryFn: async () => (await mediaApi.getFiles({ ...filters, page, page_size: 25 })).data,
   })
 
   const expandedMediaFile = data?.items.find((file) => file.id === expandedFile)
@@ -140,30 +133,10 @@ export default function FilesPage() {
   const handleExport = async (format: 'csv' | 'json' = 'csv') => {
     try {
       setActionError(null)
-      const response = await mediaApi.exportFiles({
-        format,
-        has_issues: hasIssues,
-        issue_category: issueCategory,
-        media_type: mediaType,
-        anime_filter: animeFilter,
-        file_id: fileId,
-        search: debouncedSearch || undefined,
-      })
-
-      const blob = new Blob([response.data], {
-        type: format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8',
-      })
-      const url = window.URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      const timestamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
-      link.href = url
-      link.download = `trackhound-files-${timestamp}.${format}`
-      document.body.appendChild(link)
-      link.click()
-      document.body.removeChild(link)
-      window.URL.revokeObjectURL(url)
-    } catch {
-      setActionError('Failed to export files. Please try again.')
+      await downloadFiles(filters, format)
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return
+      setActionError('Failed to export files. Check the filters and try again.')
     }
   }
 
