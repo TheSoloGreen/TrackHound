@@ -217,3 +217,40 @@ async def test_sqlite_snapshot_retry_does_not_apply_a_superseded_policy(catalog)
         event.remove(engine.sync_engine, "before_cursor_execute", competing_write)
     await catalog.client.post("/api/settings/reevaluate")
     assert (await execute_next(catalog)).status == "completed"
+
+
+@pytest.mark.asyncio
+async def test_upgrade_rechecks_supplementary_tracks_without_reading_media(catalog, monkeypatch):
+    from app.models.entities import MediaIssue
+    before = await cached_file(catalog)
+    async with catalog.sessions() as db:
+        file = await db.get(MediaFile, before.id)
+        db.add(AudioTrack(media_file_id=file.id, track_index=2, language=None, title="Music-only track"))
+        file.issue_evaluation_version = 1
+        file.has_issues = True
+        file.issue_records = [MediaIssue(code="UNKNOWN_LANGUAGE", severity="warning", message="Unknown")]
+        await db.commit()
+    monkeypatch.setattr(scanner.AudioAnalyzer, "analyze", Mock(side_effect=AssertionError("unexpected probe")))
+    assert (await catalog.client.get("/api/media/stats")).json()["total_files_with_issues"] == 1
+    assert (await catalog.client.post("/api/settings/reevaluate")).status_code == 202
+    assert (await execute_next(catalog)).result["reevaluated"] == 1
+    assert (await catalog.client.get("/api/media/stats")).json()["total_files_with_issues"] == 0
+    assert (await catalog.client.get("/api/media/files?has_issues=true")).json()["total"] == 0
+    assert (await catalog.client.get("/api/media/files-export?issue_category=unknown_language&format=json")).json() == []
+    item = (await catalog.client.get("/api/media/files")).json()["items"][0]
+    assert any(t["role"] == "music" and t["language"] is None for t in item["audio_tracks"])
+
+
+@pytest.mark.asyncio
+async def test_subtitle_inventory_warning_survives_cached_check(catalog):
+    from app.models.entities import Show
+    async with catalog.sessions() as db:
+        file = await db.scalar(select(MediaFile))
+        (await db.get(Show, file.show_id)).is_anime = True
+        file.english_subtitles = "embedded"
+        file.subtitle_tracks = None
+        await db.commit()
+    await catalog.client.put("/api/settings", json={"audio_preferences": {"require_english_subtitles_anime": True}})
+    assert (await execute_next(catalog)).result["needs_scan"] == 1
+    assert (await catalog.client.get("/api/media/stats")).json()["anime_counts"]["sub_unchecked"] == 1
+    assert (await catalog.client.get("/api/media/files?anime_filter=sub_unchecked")).json()["total"] == 1

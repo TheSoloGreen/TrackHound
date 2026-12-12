@@ -184,7 +184,7 @@ export default function DashboardPage() {
           })}
         </div>
         {!!stats.anime_counts.sub_unchecked && <p className="mt-2 text-sm text-gray-500 dark:text-gray-400">
-          To check older files, enable English subtitles in <Link to="/settings?section=preferences" className="underline">Preferences</Link> and run a scan.
+          Run a full scan to collect missing subtitle details. Rechecking saved audio alone cannot fill these gaps.
         </p>}
       </section>}
       {stats && !empty && <div className="grid gap-5 lg:grid-cols-[1.55fr_1fr]">

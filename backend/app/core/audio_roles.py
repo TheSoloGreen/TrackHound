@@ -11,6 +11,8 @@ def audio_role(track: dict) -> str:
         return "commentary"
     if re.search(r"\b(?:audio[ _-]+description|descriptive[ _-]+audio|visually[ _-]+impaired)\b", title):
         return "audio_description"
+    if re.search(r"\b(?:music[ _-]+only|isolated[ _-]+(?:music|score)|score[ _-]+only)\b", title):
+        return "music"
     return "main"
 
 
