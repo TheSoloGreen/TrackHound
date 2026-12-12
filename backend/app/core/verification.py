@@ -61,6 +61,8 @@ def reconcile_tracks(file, info, tracks):
         reviews.append(review)
     if reviews:
         file.language_reviews = retained_reviews(reviews)
+    if getattr(file, "hash_identity", None) != current:
+        file.content_sha256 = file.hash_identity = None
     file.source_identity = current
     return active, [dict(track, language=active.get(track.get("index"), track.get("language"))) for track in tracks]
 

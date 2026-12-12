@@ -49,6 +49,9 @@ from app.models.schemas import LanguageReviewRequest
 
 router = APIRouter()
 from app.api.batches import router as batch_router
+from app.api.storage import router as storage_router
+from app.core.storage import estimate
+router.include_router(storage_router)
 router.include_router(batch_router)
 router.include_router(language_router)
 
@@ -103,7 +106,7 @@ async def delete_view(view_id: int, current_user: Annotated[User, Depends(get_cu
     return {"id": view_id}
 
 
-def _build_audio_track_responses(audio_tracks: list) -> list[AudioTrackResponse]:
+def _build_audio_track_responses(audio_tracks: list, duration=None, size=0) -> list[AudioTrackResponse]:
     """Build AudioTrackResponse list from ORM objects."""
     return [
         AudioTrackResponse(
@@ -117,6 +120,7 @@ def _build_audio_track_responses(audio_tracks: list) -> list[AudioTrackResponse]
             channels=at.channels,
             channel_layout=at.channel_layout,
             bitrate=at.bitrate,
+            estimated_bytes=estimate(duration, at.bitrate, size),
             is_default=at.is_default,
             is_forced=at.is_forced,
             title=at.title,
@@ -155,7 +159,7 @@ def _build_media_file_response(mf: MediaFile) -> MediaFileResponse:
         profile_snapshot=mf.profile_snapshot,
         language_reviews=public_reviews(mf),
         issue_policy_revision=mf.issue_policy_revision,
-        audio_tracks=_build_audio_track_responses(mf.audio_tracks),
+        audio_tracks=_build_audio_track_responses(mf.audio_tracks, mf.duration_ms, mf.file_size),
         edit_capabilities=get_media_edit_capabilities(mf.file_path),
     )
 

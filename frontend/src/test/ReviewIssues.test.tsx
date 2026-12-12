@@ -213,3 +213,17 @@ it('requires a fresh batch preview for the current selection before queuing', as
   expect(await screen.findByText(/Job #26 queued/)).toBeVisible()
   expect(queue).toHaveBeenCalledWith(expect.objectContaining({ids: undefined}), 'reviewed')
 })
+
+it('only reads file contents for duplicate checks after an explicit action', async () => {
+  const hash = vi.spyOn(mediaApi, 'hash').mockResolvedValue({data: {id: 13}} as never)
+  vi.spyOn(mediaApi, 'storage').mockResolvedValue({data: {candidates: 2, bytes: 2048, items: []}} as never)
+  renderWithClient(<MemoryRouter><FilesPage /></MemoryRouter>)
+  await userEvent.click(await screen.findByText('Storage'))
+  expect(await screen.findByText(/2 same-size candidates/)).toBeVisible()
+  expect(hash).not.toHaveBeenCalled()
+  await userEvent.selectOptions(screen.getByLabelText('Read limit'), '16')
+  await userEvent.click(screen.getByText('Hash same-size files'))
+  expect(await screen.findByText('Track job #13')).toBeVisible()
+  expect(hash).toHaveBeenCalledWith(16)
+  expect(screen.queryByText('Delete')).not.toBeInTheDocument()
+})

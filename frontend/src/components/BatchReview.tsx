@@ -12,8 +12,7 @@ type Props = {
   done: (job: number) => void
 }
 
-export const sizeLabel = (bytes: number) => bytes < 1048576 ? bytes.toLocaleString() + ' B'
-  : bytes < 1073741824 ? (bytes / 1048576).toFixed(1) + ' MiB' : (bytes / 1073741824).toFixed(2) + ' GiB'
+import { sizeLabel } from '../utils/size'
 
 export default function BatchReview({ filters, total, checked, select, done }: Props) {
   const [action, setAction] = useState<BatchSelection['action']>('rescan')
@@ -70,6 +69,8 @@ export default function BatchReview({ filters, total, checked, select, done }: P
                 ' · ' + [t.title, t.role, t.codec, t.channels && t.channels + 'ch'].filter(Boolean).join(' · ')}
             </li>)}</ul>}
           {row.warnings.map(w => <p key={w}>{w}</p>)}
+          {row.backup && !row.skip && <p>{row.estimated_bytes ? 'Estimated reduction before backup · ' + sizeLabel(row.estimated_bytes)
+            : 'Reduction unknown. Bitrate or duration unavailable.'}</p>}
           {row.backup && !row.skip && <p>Backup · {row.backup}</p>}
         </li>)}
       </ol>

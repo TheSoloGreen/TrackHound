@@ -158,6 +158,7 @@ class MediaFile(Base):
     __tablename__ = "media_files"
     __table_args__ = (
         UniqueConstraint("user_id", "file_path", name="uq_media_files_user_path"),
+        Index("ix_files_storage", "user_id", "file_size", "content_sha256"),
         Index("ix_files_owner_show", "user_id", "show_id"),
         Index("ix_files_season", "season_id"),
     )
@@ -190,6 +191,8 @@ class MediaFile(Base):
     issue_details: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     issue_evaluation_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     dub_status: Mapped[Optional[str]] = mapped_column(String(16))
+    content_sha256: Mapped[Optional[str]] = mapped_column(String(64))
+    hash_identity: Mapped[Optional[list]] = mapped_column(JSON(none_as_null=True))
     source_identity: Mapped[Optional[list]] = mapped_column(JSON(none_as_null=True))
     language_reviews: Mapped[Optional[list[dict]]] = mapped_column(JSON(none_as_null=True))
     profile_snapshot: Mapped[Optional[dict]] = mapped_column(JSON(none_as_null=True))

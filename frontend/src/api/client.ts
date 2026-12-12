@@ -76,6 +76,8 @@ export const scanApi = {
 
 // Media API
 export const mediaApi = {
+  storage: (offset: number) => api.get('/api/media/storage', { params: { offset } }),
+  hash: (rate: number) => api.post<{id: number}>('/api/media/storage/hash', {confirm: true, rate}),
   batchPlan: (selection: BatchSelection) => api.post<BatchPlan>('/api/media/batch/plan', selection),
   queueBatch: (selection: BatchSelection, key: string) =>
     api.post<{ id: number }>('/api/media/batch/queue', { selection, key, confirm: true }),

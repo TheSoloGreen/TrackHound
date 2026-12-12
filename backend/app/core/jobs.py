@@ -56,7 +56,7 @@ class JobManager:
         if count >= 100:
             raise HTTPException(429, "The work queue is full. Wait for existing jobs to finish.")
         job = Job(user_id=user_id, kind=kind, payload=payload,
-                  active_key=f"{kind}:{user_id}" if kind in ("scan", "reevaluate", "batch") else
+                  active_key=f"{kind}:{user_id}" if kind in ("scan", "reevaluate", "batch", "hash") else
                              f"file:{user_id}:{payload['file_id']}" if "file_id" in payload else
                              f"show:{user_id}:{payload['show_id']}")
         db.add(job)
@@ -175,6 +175,9 @@ class JobManager:
                 outcome = "cancelled"
             elif kind == "scan":
                 result, outcome = await self.execute_scan(user_id, payload)
+            elif kind == "hash":
+                from app.core.storage import hash_files
+                result, outcome = await hash_files(user_id, payload, self.save_progress)
             elif kind == "batch":
                 from app.core.batches import execute_batch
                 result, outcome = await execute_batch(user_id, payload, self.save_progress)

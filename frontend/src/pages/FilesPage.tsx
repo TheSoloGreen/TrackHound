@@ -1,5 +1,7 @@
 import { Fragment, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
+import StorageReview, { Reduction } from '../components/StorageReview'
+import { sizeLabel } from '../utils/size'
 import BatchReview from '../components/BatchReview'
 import ReviewFilters, { extraFilters } from '../components/ReviewFilters'
 import { ProfileSummary } from '../components/Profiles'
@@ -127,6 +129,7 @@ export default function FilesPage() {
     queryFn: async () => (await mediaApi.getFiles({ ...filters, page, page_size: 25 })).data,
   })
 
+  const storage = params.get('storage') === '1'
   const [batch, setBatch] = useState(false)
   const [checked, setChecked] = useState<number[] | null>([])
   const scope = JSON.stringify(filters)
@@ -296,10 +299,14 @@ export default function FilesPage() {
 
       <div className="flex flex-wrap gap-2 items-start">
         <div className="flex-1 min-w-0"><ReviewFilters filters={{ ...filters, search: searchDraft || undefined }} /></div>
+        <button className="secondary text-sm" aria-expanded={storage} onClick={() => update({ storage: storage ? undefined : '1' })}>
+          {storage ? 'Close storage' : 'Storage'}
+        </button>
         <button className="secondary text-sm" aria-expanded={batch} onClick={() => { setChecked([]); setBatch(!batch) }}>
           {batch ? 'Exit selection' : 'Select files'}
         </button>
       </div>
+      {storage && <StorageReview />}
       {batch && data && <BatchReview key={scope} filters={filters} checked={checked} select={setChecked} total={data.total}
         done={id => { setBatch(false); setChecked([]); setQueuedJob(id) }} />}
 
@@ -415,6 +422,7 @@ export default function FilesPage() {
                                   {track.verified_language && <span>Verified</span>}
                                   <span className="text-gray-600 dark:text-gray-400">
                                     {track.codec} • {track.channel_layout || `${track.channels}ch`}
+                                    {track.estimated_bytes ? ' · ~' + sizeLabel(track.estimated_bytes) : null}
                                     {track.bitrate && ` • ${Math.round(track.bitrate / 1000)}kbps`}
                                     {track.title && ` • "${track.title}"`}
                                   </span>
@@ -491,6 +499,7 @@ export default function FilesPage() {
                               <p className="text-xs text-amber-700 dark:text-amber-400 mt-1">
                                 Select the tracks to keep. Suggestions preserve your saved languages and the languages required by this title's audio rules.
                               </p>
+                              {removalPlan && !planLoading && <Reduction file={file} keep={selectedKeepTrackIndices(file)} />}
                               {!!removalPlan?.warnings?.length && <div role="alert" className="text-sm text-amber-800 dark:text-amber-300 mt-2">
                                 This selection introduces audio issues:
                                 <ul className="list-disc pl-5">{removalPlan.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>

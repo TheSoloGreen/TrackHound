@@ -230,6 +230,7 @@ class AudioTrackResponse(BaseModel):
     language: Optional[str] = None
     measured_language: Optional[str] = None
     verified_language: Optional[str] = None
+    estimated_bytes: Optional[int] = None
     language_raw: Optional[str] = None
     codec: Optional[str] = None
     channels: Optional[int] = None

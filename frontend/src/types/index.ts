@@ -71,7 +71,7 @@ export interface DirectoryBrowseResponse {
 
 export interface Job {
   id: number
-  kind: 'scan' | 'rescan_file' | 'rescan_show' | 'default_audio' | 'remove_audio' | 'language_tag' | 'batch' | 'restore' | 'reevaluate'
+  kind: 'scan' | 'rescan_file' | 'rescan_show' | 'default_audio' | 'remove_audio' | 'language_tag' | 'hash' | 'batch' | 'restore' | 'reevaluate'
   target_file_id?: number | null
   target_show_id?: number | null
   status: 'queued' | 'running' | 'completed' | 'completed_with_errors' | 'cancelled' | 'failed' | 'interrupted' | 'superseded'
@@ -115,6 +115,7 @@ export interface AudioTrack {
   channels: number | null
   channel_layout: string | null
   bitrate: number | null
+  estimated_bytes?: number | null
   is_default: boolean
   is_forced: boolean
   title: string | null
@@ -315,7 +316,7 @@ export type BatchPlan = {
   volumes: { folder: string; free: number; required: number }[]
   items: {
     id: number; path: string; size: number; skip?: string; backup?: string
-    keep?: number[]; remove?: number[]; required: string[]; warnings: string[]; target?: number
+    estimated_bytes?: number | null; keep?: number[]; remove?: number[]; required: string[]; warnings: string[]; target?: number
     tracks: { index: number; language: string | null; language_raw: string | null; is_default: boolean;
       role: string; title?: string; codec?: string; channels?: number }[]
   }[]

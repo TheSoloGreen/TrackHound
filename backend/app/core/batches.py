@@ -20,6 +20,7 @@ from app.core.job_context import current_job, finish_write_verification
 from app.core.profiles import load_policies
 from app.core.recovery import identity
 from app.core.review import FileCriteria
+from app.core.storage import estimate
 from app.core.verification import track_evidence
 from app.models.entities import MediaFile, User
 from app.models.schemas import AudioTrackRemovalRequest, UpdateDefaultAudioRequest
@@ -102,6 +103,9 @@ def inspect(file, policy, selection):
         row["remove"] = [t["index"] for t in tracks if t["index"] not in keep]
         if not keep or not row["remove"]:
             return skip("No safe tracks to remove.")
+        sizes = [estimate(file.duration_ms, t["bitrate"], file.file_size)
+                 for t in tracks if t["index"] not in keep]
+        row["estimated_bytes"] = sum(sizes) if all(sizes) and sum(sizes) <= file.file_size else None
         row["warnings"] = removal_warnings(policy, tracks, keep, anime)
         if row["warnings"]:
             return skip("Would introduce a policy issue. Review individually.")
