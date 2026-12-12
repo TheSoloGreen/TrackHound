@@ -22,6 +22,8 @@ router = APIRouter()
 
 async def catalog_idle(current_user: Annotated[User, Depends(get_current_user)],
                        db: Annotated[AsyncSession, Depends(get_db)]):
+    # Use function scope so the coordinated commit finishes before a client
+    # receives success and requests fresh catalog data.
     async with job_manager.catalog_mutation(db, current_user.id):
         yield
 

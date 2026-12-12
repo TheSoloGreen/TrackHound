@@ -1,5 +1,6 @@
 """Audio track analyzer using pymediainfo."""
 
+from pathlib import Path
 from typing import Optional
 import re
 import json
@@ -184,7 +185,10 @@ class AudioAnalyzer:
         execution = current_job.get() if probe_cancellation_enabled.get() else None
         if execution and execution.cancelled.is_set():
             raise AudioAnalysisError("Analysis cancelled")
-        process = subprocess.Popen([sys.executable, "-m", "app.core.probe_child", file_path],
+        # The service may have been started with --app-dir or another working
+        # directory. Resolve the media path first, then run from the package root.
+        process = subprocess.Popen([sys.executable, "-m", "app.core.probe_child", str(Path(file_path).absolute())],
+                                   cwd=Path(__file__).resolve().parents[2],
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         deadline = time.monotonic() + PROBE_TIMEOUT_SECONDS
         try:

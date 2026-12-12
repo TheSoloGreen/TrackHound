@@ -44,7 +44,10 @@ export default function ReviewFilters({ filters }: { filters: FileFilters }) {
   }
   const apply = (view: FileFilters) => {
     const next = new URLSearchParams()
-    for (const [key, value] of Object.entries(view)) if (value != null) next.set(key, String(value))
+    for (const [key, value] of Object.entries(view)) {
+      if (value == null || (key === 'sort' && value === 'path') || (key === 'direction' && value === 'asc')) continue
+      next.set(key, String(value))
+    }
     setParams(next)
   }
   const active = Object.entries(extraFilters(params)).filter(([, value]) => value != null).length
@@ -82,8 +85,8 @@ export default function ReviewFilters({ filters }: { filters: FileFilters }) {
         <button disabled={!name.trim() || save.isPending} className="secondary">Save view</button>
       </form>
       {!!views.data?.length && <div className="flex flex-wrap gap-2">
-        {views.data.map(view => <div key={view.id} className="flex items-center gap-1">
-          <button className="secondary" onClick={() => apply(view.filters)}>{view.name}</button>
+        {views.data.map(view => <div key={view.id} className="flex max-w-full items-center gap-1">
+          <button className="secondary min-w-0 [overflow-wrap:anywhere]" onClick={() => apply(view.filters)}>{view.name}</button>
           <button className="icon-btn" disabled={save.isPending} aria-label={'Delete view ' + view.name}
             onClick={() => { if (window.confirm('Delete saved view “' + view.name + '”?')) save.mutate(view.id) }}>×</button>
         </div>)}

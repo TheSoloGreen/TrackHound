@@ -167,3 +167,12 @@ async def test_modified_snapshot_does_not_displace_a_good_copy(instance):
     assert original.exists() and latest.exists() and bad.read_bytes().startswith(b"changed")
     assert (await backup()).exists()
     assert not original.exists() and latest.exists() and bad.exists()
+
+
+def test_media_diagnostic_uses_the_same_native_library_as_the_scanner(tmp_path, monkeypatch):
+    from pymediainfo import MediaInfo
+    if not MediaInfo.can_parse():
+        pytest.skip("libmediainfo unavailable")
+    monkeypatch.chdir(tmp_path)
+    check = maintenance.check_tool("mediainfo")
+    assert check["ok"] and check["detail"][0].isdigit()

@@ -54,7 +54,7 @@ async def profiles(user: Account, db: Database):
 async def create(rules: ProfileRules, user: Account, db: Database):
     profile = ReviewProfile(user_id=user.id, rules=rules.model_dump())
     db.add(profile)
-    await db.flush()
+    await db.commit()
     return dict(id=profile.id, **profile.rules)
 
 

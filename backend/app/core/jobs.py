@@ -75,7 +75,7 @@ class JobManager:
         async with self.coordination:
             active = await db.scalar(select(Job.id).where(Job.user_id == user_id, Job.status.in_(ACTIVE)).limit(1))
             if active:
-                raise HTTPException(409, "Queued or running jobs must finish or be cancelled before changing locations or resetting the catalog.")
+                raise HTTPException(409, "Queued or running jobs must finish or be cancelled before changing the catalog.")
             yield
             await db.commit()
 
@@ -286,7 +286,7 @@ class JobManager:
         from app.core.scan_history import counts
         async with async_session_maker() as db:
             totals = await counts(db, current_job.get().job_id)
-        return {"message": f"Scan {status.outcome}.", "files_scanned": status.files_scanned,
+        return {"message": f"Scan {status.outcome.replace('_', ' ')}.", "files_scanned": status.files_scanned,
                 "scheduled": payload.get("scheduled", False), "errors": status.error_count,
                 "changes": totals, "incremental": payload["incremental"], "locations": paths}, status.outcome
 

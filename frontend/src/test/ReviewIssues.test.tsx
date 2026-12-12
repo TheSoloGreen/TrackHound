@@ -167,11 +167,11 @@ it('includes passing files in dub searches and clears anime filters on switching
 it('loads named views and keeps advanced filters in the file URL', async () => {
   const user = userEvent.setup()
   vi.spyOn(scanApi, 'getLocations').mockResolvedValue({ data: [] } as never)
-  vi.spyOn(mediaApi, 'views').mockResolvedValue({ data: [{ id: 3, name: 'Surround', filters: { channels: 6, language: 'ja', sort: 'size' } }] } as never)
+  vi.spyOn(mediaApi, 'views').mockResolvedValue({ data: [{ id: 3, name: 'Surround', filters: { channels: 6, language: 'ja', sort: 'size', direction: 'asc' } }] } as never)
   renderWithClient(<MemoryRouter initialEntries={['/files?page=8']}><Location /><FilesPage /></MemoryRouter>)
   await user.click(screen.getByText(/More filters/))
   await user.click(await screen.findByRole('button', { name: 'Surround' }))
-  expect(screen.getByLabelText('Current URL')).toHaveTextContent('/files?channels=6&language=ja&sort=size')
+  expect(screen.getByLabelText('Current URL')).toHaveTextContent(/^\/files\?channels=6&language=ja&sort=size$/)
   expect(mediaApi.getFiles).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, channels: 6, language: 'ja', sort: 'size' }))
   await user.click(screen.getByRole('button', { name: 'Clear filters' }))
   expect(screen.getByLabelText('Current URL')).toHaveTextContent(/^\/files$/)

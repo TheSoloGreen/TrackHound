@@ -151,7 +151,7 @@ async def list_scan_locations(
     "/locations",
     response_model=ScanLocationResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(catalog_idle)],
+    dependencies=[Depends(catalog_idle, scope="function")],
 )
 async def create_scan_location(
     location: ScanLocationCreate,
@@ -219,7 +219,7 @@ async def get_scan_location(
     return location
 
 
-@router.patch("/locations/{location_id}", response_model=ScanLocationResponse, dependencies=[Depends(catalog_idle)])
+@router.patch("/locations/{location_id}", response_model=ScanLocationResponse, dependencies=[Depends(catalog_idle, scope="function")])
 async def update_scan_location(
     location_id: int,
     updates: ScanLocationUpdate,
@@ -254,7 +254,7 @@ async def update_scan_location(
     return location
 
 
-@router.delete("/locations/{location_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(catalog_idle)])
+@router.delete("/locations/{location_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(catalog_idle, scope="function")])
 async def delete_scan_location(
     location_id: int,
     current_user: Annotated[User, Depends(get_current_user)],

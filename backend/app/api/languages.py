@@ -57,7 +57,7 @@ async def owned_track(db, uid, file_id, index):
     return file, tracks[0]
 
 
-@router.put("/verification", response_model=MediaFileResponse, dependencies=[Depends(catalog_idle)])
+@router.put("/verification", response_model=MediaFileResponse, dependencies=[Depends(catalog_idle, scope="function")])
 async def verify(file_id: int, track_index: int, request: VerifyLanguage, user: Account, db: Database):
     from app.api.media import _require_current_selection, _build_media_file_response
     file, track = await owned_track(db, user.id, file_id, track_index)

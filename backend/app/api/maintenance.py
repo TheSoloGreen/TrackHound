@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -31,14 +32,19 @@ Database = Annotated[AsyncSession, Depends(get_db)]
 
 def check_tool(name):
     try:
-        result = subprocess.run([name, "--Version" if name == "mediainfo" else "--version"],
+        # The CLI may be absent or use a different libmediainfo than scans.
+        command = ([sys.executable, "-m", "app.core.probe_child", "--version"]
+                   if name == "mediainfo" else [name, "--version"])
+        result = subprocess.run(command, cwd=Path(__file__).resolve().parents[2],
             capture_output=True, check=True, timeout=6, text=True, errors="replace")
         version = re.search(r"\b[vV]?(\d+\.\d+(?:\.\d+)*)", result.stdout)
         if version:
             return dict(name=name, ok=True, detail=version[1])
     except (OSError, subprocess.SubprocessError):
         pass
-    return dict(name=name, ok=False, detail="Unavailable. Check installation and PATH.")
+    detail = ("Cannot load libmediainfo. Check the Python binding and native library."
+              if name == "mediainfo" else "Unavailable. Check installation and PATH.")
+    return dict(name=name, ok=False, detail=detail)
 
 
 def check_path(label, value, backup=False):

@@ -133,7 +133,9 @@ export default function FilesPage() {
   const storage = params.get('storage') === '1'
   const [batch, setBatch] = useState(false)
   const [checked, setChecked] = useState<number[] | null>([])
-  const scope = JSON.stringify(filters)
+  const currentFilters = { ...filters, search: searchDraft || undefined }
+  const updatingSearch = searchDraft !== debouncedSearch
+  const scope = JSON.stringify(currentFilters)
   useEffect(() => { setChecked([]); setBatch(false) }, [scope])
   const expandedMediaFile = data?.items.find((file) => file.id === expandedFile)
   const previewKeepIndices = expandedMediaFile ? trackKeepSelections[`${expandedMediaFile.id}:${expandedMediaFile.last_scanned}`] : undefined
@@ -147,7 +149,7 @@ export default function FilesPage() {
   const handleExport = async (format: 'csv' | 'json' = 'csv') => {
     try {
       setActionError(null)
-      await downloadFiles(filters, format)
+      await downloadFiles(currentFilters, format)
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return
       setActionError('Failed to export files. Check the filters and try again.')
@@ -299,16 +301,16 @@ export default function FilesPage() {
       </div>
 
       <div className="flex flex-wrap gap-2 items-start">
-        <div className="flex-1 min-w-0"><ReviewFilters filters={{ ...filters, search: searchDraft || undefined }} /></div>
+        <div className="w-full min-w-0 md:flex-1"><ReviewFilters filters={currentFilters} /></div>
         <button className="secondary text-sm" aria-expanded={storage} onClick={() => update({ storage: storage ? undefined : '1' })}>
           {storage ? 'Close storage' : 'Storage'}
         </button>
-        <button className="secondary text-sm" aria-expanded={batch} onClick={() => { setChecked([]); setBatch(!batch) }}>
+        <button className="secondary text-sm" aria-expanded={batch} disabled={updatingSearch} onClick={() => { setChecked([]); setBatch(!batch) }}>
           {batch ? 'Exit selection' : 'Select files'}
         </button>
       </div>
       {storage && <StorageReview />}
-      {batch && data && <BatchReview key={scope} filters={filters} checked={checked} select={setChecked} total={data.total}
+      {batch && !updatingSearch && data && <BatchReview key={scope} filters={filters} checked={checked} select={setChecked} total={data.total}
         done={id => { setBatch(false); setChecked([]); setQueuedJob(id) }} />}
 
       {/* Error message */}

@@ -92,7 +92,7 @@ async def create_view(view: SavedView, current_user: Annotated[User, Depends(get
         raise HTTPException(404, "Folder not found.")
     row = UserPreference(user_id=uid, key="review-view/" + uuid4().hex, value=view.model_dump_json())
     db.add(row)
-    await db.flush()
+    await db.commit()
     return dict(id=row.id, **view.model_dump(exclude_none=True))
 
 
@@ -103,6 +103,7 @@ async def delete_view(view_id: int, current_user: Annotated[User, Depends(get_cu
     if not row:
         raise HTTPException(404, "View not found.")
     await db.delete(row)
+    await db.commit()
     return {"id": view_id}
 
 
@@ -559,7 +560,7 @@ async def get_show(
     )
 
 
-@router.patch("/shows/{show_id}", response_model=ShowResponse)
+@router.patch("/shows/{show_id}", response_model=ShowResponse, dependencies=[Depends(catalog_idle, scope="function")])
 async def update_show(
     show_id: int,
     updates: ShowUpdate,
@@ -718,7 +719,7 @@ async def update_language_review(file_id: int, request: LanguageReviewRequest,
     if mf is None:
         raise HTTPException(status_code=404, detail="Media file not found")
     mf.language_review_note = request.note.strip() or None
-    await db.flush()
+    await db.commit()
     return _build_media_file_response(mf)
 
 
@@ -995,7 +996,7 @@ async def export_media_files(current_user, db, format="csv", **options):
     )
 
 
-@router.delete("/files", status_code=status.HTTP_200_OK, dependencies=[Depends(catalog_idle)])
+@router.delete("/files", status_code=status.HTTP_200_OK, dependencies=[Depends(catalog_idle, scope="function")])
 async def reset_media_library(
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],

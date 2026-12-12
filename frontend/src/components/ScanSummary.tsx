@@ -27,7 +27,7 @@ export default function ScanSummary({ status }: { status?: ScanStatus }) {
         if (!count) return null
         return (
           <details key={kind} className="text-sm text-gray-800 dark:text-gray-200">
-            <summary className="cursor-pointer font-medium">{count} scan {kind}</summary>
+            <summary className="cursor-pointer font-medium">{count} scan {count === 1 ? kind.slice(0, -1) : kind}</summary>
             <ul className="mt-2 space-y-1 break-words max-h-64 overflow-auto" aria-label={`Scan ${kind}`}>
               {status[kind].slice(0, 50).map((message, index) => <li key={index}>{message}</li>)}
             </ul>

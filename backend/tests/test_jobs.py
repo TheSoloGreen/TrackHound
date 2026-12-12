@@ -493,3 +493,24 @@ async def test_interrupted_replacement_requires_review_and_rechecks_target(queue
     assert (await execute_next(queue)).status == "completed"
     assert queue.source.read_bytes() == backup.read_bytes()
     assert (await queue.client.get(url + "/review")).status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_saved_views_are_visible_to_other_connections_before_response(queue):
+    from app.models.entities import UserPreference
+    counts = []
+
+    async def observe_commit(scope, receive, send):
+        async def before_send(message):
+            if message["type"] == "http.response.start":
+                async with queue.sessions() as db:
+                    counts.append(await db.scalar(select(func.count(UserPreference.id)).where(
+                        UserPreference.key.startswith("review-view/"))))
+            await send(message)
+        await queue.app(scope, receive, before_send)
+
+    async with AsyncClient(transport=ASGITransport(app=observe_commit), base_url="http://test") as client:
+        saved = await client.post("/api/media/views", json={"name": "Japanese audio", "filters": {"language": "ja"}})
+        assert saved.status_code == 201
+        assert (await client.delete("/api/media/views/" + str(saved.json()["id"]))).status_code == 200
+    assert counts == [1, 0]
