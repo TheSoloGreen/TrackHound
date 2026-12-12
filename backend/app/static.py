@@ -1,6 +1,6 @@
 """Serve client routes without disguising missing API endpoints or assets."""
 
-from pathlib import PurePosixPath
+from pathlib import Path
 
 from starlette.exceptions import HTTPException
 from starlette.staticfiles import StaticFiles
@@ -16,13 +16,15 @@ class SPAStaticFiles(StaticFiles):
             if error.status_code != 404:
                 raise
 
-        parts = PurePosixPath(path).parts
+        # Starlette normalizes the lookup path using host separators.
+        # Check the decoded URL separately for literal backslashes.
+        parts = Path(path).parts
         client_route = (
             scope["method"] in {"GET", "HEAD"}
             and not any(part.startswith(".") for part in parts)
-            and "\\" not in path
+            and "\\" not in scope["path"]
             and (not parts or parts[0] not in {"api", "assets"})
-            and not PurePosixPath(path).suffix
+            and not Path(path).suffix
         )
         if client_route:
             return await super().get_response("index.html", scope)

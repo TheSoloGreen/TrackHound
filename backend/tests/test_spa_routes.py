@@ -26,7 +26,7 @@ def test_direct_client_routes(client, path, method):
     assert ("TrackHound" in response.text) if method == "GET" else not response.content
 
 
-@pytest.mark.parametrize("path", ["/api/missing", "/api", "/assets/missing.js", "/assets/missing", "/missing.css", "/.env", "/%2E%2E/outside"])
+@pytest.mark.parametrize("path", ["/api/missing", "/api", "/assets/missing.js", "/assets/missing", "/missing.css", "/.env", "/%2E%2E/outside", "/library%5C12", "/library/.hidden"])
 def test_missing_assets_api_and_traversal_do_not_return_spa(client, path):
     response = client.get(path)
     assert response.status_code == 404

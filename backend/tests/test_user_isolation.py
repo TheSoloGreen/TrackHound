@@ -11,6 +11,7 @@ from app.api.media import router as media_router
 from app.api.scan import router as scan_router
 from app.core.scan_state import scan_state_manager
 from app.core.jobs import job_manager
+from app.models import schemas
 from app.models.database import get_db
 from app.models.entities import Base, User, Show, ScanLocation, MediaFile
 
@@ -134,8 +135,10 @@ async def test_user_cannot_access_other_users_scan_locations(test_app):
 
 @pytest.mark.anyio
 async def test_create_scan_location_enforces_per_user_path_uniqueness_and_ownership(
-    test_app,
+    test_app, tmp_path, monkeypatch,
 ):
+    monkeypatch.setattr(schemas, "MEDIA_ROOT", tmp_path.resolve())
+    library = str(tmp_path.resolve() / "shared" / "library")
     app, users = test_app
 
     async def current_user_a():
@@ -151,7 +154,7 @@ async def test_create_scan_location_enforces_per_user_path_uniqueness_and_owners
         create_a_resp = await client.post(
             "/api/scan/locations",
             json={
-                "path": "/media/shared/library",
+                "path": library,
                 "label": "A Shared",
                 "media_type": "tv",
                 "enabled": True,
@@ -159,12 +162,12 @@ async def test_create_scan_location_enforces_per_user_path_uniqueness_and_owners
         )
         assert create_a_resp.status_code == 201
         created_a = create_a_resp.json()
-        assert created_a["path"] == "/media/shared/library"
+        assert created_a["path"] == library
 
         duplicate_a_resp = await client.post(
             "/api/scan/locations",
             json={
-                "path": "/media/shared/library",
+                "path": library,
                 "label": "A Duplicate",
                 "media_type": "tv",
                 "enabled": True,
@@ -177,7 +180,7 @@ async def test_create_scan_location_enforces_per_user_path_uniqueness_and_owners
         create_b_resp = await client.post(
             "/api/scan/locations",
             json={
-                "path": "/media/shared/library",
+                "path": library,
                 "label": "B Shared",
                 "media_type": "movie",
                 "enabled": True,
