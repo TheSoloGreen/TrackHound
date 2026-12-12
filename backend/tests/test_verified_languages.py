@@ -61,7 +61,8 @@ async def test_catalog_review_tracks_evidence_and_staleness(queue, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(any(shutil.which(t) is None for t in ("ffmpeg", "mkvpropedit", "mkvmerge")), reason="native tools")
-async def test_verified_tag_requires_preview_and_preserves_restorable_original(queue, monkeypatch):
+@pytest.mark.parametrize("language", ["ja", "uk", "cs"])
+async def test_verified_tag_requires_preview_and_preserves_restorable_original(queue, monkeypatch, language):
     monkeypatch.setattr(scanner.AudioAnalyzer, "analyze", REAL_ANALYZE)
     monkeypatch.setattr(media_access, "MEDIA_ROOT", queue.source.parent)
     monkeypatch.setattr(get_settings(), "media_writes_enabled", True)
@@ -70,18 +71,19 @@ async def test_verified_tag_requires_preview_and_preserves_restorable_original(q
                    check=True, capture_output=True, timeout=30)
     original = queue.source.read_bytes()
     file, selection = await scanned(queue)
+    selection["language"] = language
     url = file + "/tracks/0"
     assert (await queue.client.get(url + "/tag-preview")).status_code == 409
     assert (await queue.client.put(url + "/verification", json=selection)).status_code == 200
     plan = (await queue.client.get(url + "/tag-preview")).json()
-    assert plan["previous"] == "eng" and plan["language"] == "ja"
+    assert plan["previous"] == "eng" and plan["language"] == language
     assert queue.source.read_bytes() == original
     assert (await queue.client.post(url + "/tag", json=dict(confirm=True, key="0"*64))).status_code == 409
     assert (await queue.client.post(url + "/tag", json=dict(confirm=True, key=plan["key"]))).status_code == 202
     result = await execute_next(queue)
     assert result.status == "completed", result.error
     assert queue.source.with_suffix(".mkv.bak").read_bytes() == original
-    assert REAL_ANALYZE(scanner.AudioAnalyzer(), str(queue.source))["audio_tracks"][0]["language"] == "ja"
+    assert REAL_ANALYZE(scanner.AudioAnalyzer(), str(queue.source))["audio_tracks"][0]["language"] == language
     edit = (await queue.client.get("/api/jobs/edits/history")).json()["items"][0]
     assert edit["kind"] == "language_tag" and edit["stage"] == "completed"
     url = f"/api/jobs/edits/{edit['id']}"
@@ -89,3 +91,11 @@ async def test_verified_tag_requires_preview_and_preserves_restorable_original(q
     assert (await queue.client.post(url + "/restore", json=dict(confirm=True, key=key))).status_code == 202
     assert (await execute_next(queue)).status == "completed"
     assert queue.source.read_bytes() == original
+
+
+def test_legacy_codes_are_valid_metadata_but_word_like_codes_do_not_drive_title_inference():
+    from app.core.analyzer import normalize_language, infer_language_from_title
+    for code, expected in {"ukr": "uk", "cze": "cs", "ces": "cs", "gre": "el", "ell": "el",
+                           "ice": "is", "isl": "is", "may": "ms"}.items():
+        assert normalize_language(code) == expected
+    assert infer_language_from_title("The ice may melt") is None

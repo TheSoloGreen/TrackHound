@@ -25,7 +25,8 @@ def test_path_formats(tmp_path, relative, title, season, first, last, source):
     assert info["review"] is None
 
 
-@pytest.mark.parametrize("name", ["Blue/Specials/trailer.mkv", "Blue/Blue - 2020.mkv", "Blue/S01E12-E02.mkv",
+@pytest.mark.parametrize("name", ["Blue/Blue.S01E02E05.mkv", "Blue/Blue.S01E02E05E06.mkv",
+                                  "Blue/Specials/trailer.mkv", "Blue/Blue - 2020.mkv", "Blue/S01E12-E02.mkv",
                                   "Blue/Season 3/S04E02.mkv", "Blue/Blue [1080p].mkv"])
 def test_unreliable_numbering_is_reviewable(tmp_path, name):
     assert parse_show_info(tmp_path / name, tmp_path)["review"]

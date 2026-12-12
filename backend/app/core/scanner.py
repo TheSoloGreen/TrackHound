@@ -21,7 +21,7 @@ from app.core.artwork import artwork_reference
 from app.core.media_access import get_media_edit_capabilities
 from app.core.plex_connector import AmbiguousPlexMatch, PlexConnector, PlexShowMatch
 from app.core.plex_settings import configuration as plex_configuration
-from app.core.anime import SUB_EXTENSIONS, external_changed, record_subtitles, sidecar_tracks
+from app.core.anime import index_sidecars, external_changed, record_subtitles, sidecar_tracks
 from app.core.preference_engine import PreferenceEngine, AudioPreferences
 from app.core.audio_fixer import set_default_track_by_index
 from app.models.schemas import AnimeDetectionSettings, normalize_file_extensions
@@ -123,7 +123,7 @@ class MediaScanner:
             execution = current_job.get()
             if execution and execution.cancelled.is_set():
                 raise InterruptedError("File discovery cancelled")
-            self._sidecars[Path(root)] = [n for n in names if Path(n).suffix.lower() in SUB_EXTENSIONS]
+            self._sidecars[Path(root)] = index_sidecars(names, DEFAULT_EXTENSIONS | set(self.extensions))
             for name in names:
                 lower = name.casefold()
                 if (lower.startswith(".trackhound-") or lower.endswith(".bak")
@@ -144,7 +144,9 @@ class MediaScanner:
             try:
                 existing = await db.scalar(select(MediaFile).where(MediaFile.file_path == file_path, MediaFile.user_id == user_id))
                 before = await asyncio.to_thread(os.stat, file_path)
-                names = self._sidecars.get(Path(file_path).parent)
+                location = Path(file_path)
+                grouped = self._sidecars.get(location.parent)
+                names = grouped.get(location.stem.casefold(), []) if grouped is not None else None
                 external = await asyncio.to_thread(sidecar_tracks, file_path, names) if names != [] else []
                 needs_subtitles = existing and external_changed(existing, external)
                 if existing and (existing.english_subtitles is None or existing.subtitle_tracks is None):

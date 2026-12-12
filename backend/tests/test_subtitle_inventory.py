@@ -41,3 +41,24 @@ async def test_external_inventory_survives_incremental_and_preserves_files(libra
     await run(library, incremental=True)
     assert len((await files(library))[0].subtitle_tracks) == 4
     assert forced.read_text() == "test subtitle"
+
+
+@pytest.mark.asyncio
+async def test_sidecars_belong_only_to_the_matching_edition(library):
+    plain = write_media(library.root, "Blue/Blue.mkv")
+    extended = write_media(library.root, "Blue/Blue.Extended.mkv")
+    english = write_media(library.root, "Blue/Blue.en.mkv")
+    extended.with_suffix(".eng.srt").write_text("extended")
+    english.with_suffix(".srt").write_text("specific edition")
+    assert sidecar_tracks(plain) == []
+    assert subtitle_status(sidecar_tracks(extended)) == "external"
+    assert sidecar_tracks(english)[0]["language"] is None
+    await run(library)
+    records = {row.filename: row for row in await files(library)}
+    assert records["Blue.mkv"].external_subtitles == "missing"
+    assert records["Blue.Extended.mkv"].external_subtitles == "external"
+    assert records["Blue.en.mkv"].external_subtitles == "unknown"
+    extended.unlink()
+    await run(library, incremental=True)
+    assert sidecar_tracks(plain) == []
+    assert next(row for row in await files(library) if row.filename == "Blue.mkv").external_subtitles == "missing"

@@ -48,7 +48,9 @@ def parse_show_info(file_path: str, base_path: str) -> dict:
     info["episode"] = number
     more = [int(value) for value in re.findall(r"\d+", match["more"] or "")]
     if more:
-        if more[0] <= number or any(b != a + 1 for a, b in zip(more, more[1:])):
+        explicit_range = "-" in match["more"] and len(more) == 1
+        sequence = [number, *more]
+        if more[0] <= number or (not explicit_range and any(b != a + 1 for a, b in zip(sequence, more))):
             info["review"] = "Check the episode range in the filename."
         else:
             info["episode_end"] = more[-1]

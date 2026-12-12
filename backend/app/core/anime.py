@@ -72,6 +72,23 @@ def embedded_status(tracks):
 SUB_EXTENSIONS = {".srt", ".ass", ".ssa", ".vtt", ".sup"}
 
 
+def index_sidecars(names, extensions):
+    """Give a subtitle to the longest matching video stem in its directory."""
+    stems = {Path(n).stem.casefold() for n in names if Path(n).suffix.casefold() in extensions}
+    grouped = {}
+    for name in names:
+        path = Path(name)
+        if path.suffix.casefold() not in SUB_EXTENSIONS:
+            continue
+        candidate = path.stem.casefold()
+        while candidate:
+            if candidate in stems:
+                grouped.setdefault(candidate, []).append(name)
+                break
+            candidate = candidate.rpartition(".")[0]
+    return grouped
+
+
 def sidecar_tracks(filename, names=None):
     """Use nearby regular files with the exact stem. Never read subtitle content."""
     path = Path(filename)
@@ -79,7 +96,9 @@ def sidecar_tracks(filename, names=None):
     records = []
     try:
         if names is None:
-            names = (p.name for p in path.parent.iterdir())
+            from app.core.scanner import DEFAULT_EXTENSIONS
+            siblings = [p.name for p in path.parent.iterdir()]
+            names = index_sidecars(siblings, DEFAULT_EXTENSIONS | {path.suffix.casefold()}).get(path.stem.casefold(), [])
         for name in sorted(names):
             lower = name.casefold()
             if not lower.startswith(prefix) or Path(lower).suffix not in SUB_EXTENSIONS:
@@ -92,7 +111,12 @@ def sidecar_tracks(filename, names=None):
                 continue
             labels = {"default", "sdh", "cc", "forced", "signs", "songs", "commentary", "full", "hi"}
             # 'hi' in first position is Hindi, after a language it means hearing impaired.
-            raw = next((t for i, t in enumerate(tags) if t not in labels or (i == 0 and t == "hi")), None)
+            values = [t for i, t in enumerate(tags) if t not in labels or (i == 0 and t == "hi")]
+            if len(values) > 1:
+                continue
+            raw = values[0] if values else None
+            if raw and not normalize_language(raw) and not re.fullmatch(r"[a-z]{2,3}", raw):
+                continue
             records.append(subtitle("external", raw, " ".join(tags) or None,
                                     sidecar.suffix[1:].upper(), filename=name,
                                     default="default" in tags, sdh="hi" in tags[1:]))
