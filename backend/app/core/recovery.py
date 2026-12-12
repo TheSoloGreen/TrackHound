@@ -1,0 +1,132 @@
+"""Write-ahead edit evidence and explicitly reviewed, single-worker restores."""
+import asyncio
+import os
+import logging
+from pathlib import Path
+import shutil
+import stat
+import tempfile
+
+from fastapi import HTTPException
+from sqlalchemy import select
+
+from app.config import get_settings
+from app.core import media_access
+from app.core.job_context import current_job
+from app.models.entities import EditRecord, MediaFile
+
+
+def identity(path):
+    info = Path(path).lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("Expected a regular file")
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
+
+
+def checkpoint(stage, record_id=None, *, path=None, kind=None, **evidence):
+    """Called by native edit threads. Never proceed before a durable commit."""
+    job = current_job.get()
+    if not job:
+        return None  # low-level tools outside the application worker
+    from app.core import jobs
+
+    async def save():
+        async with jobs.async_session_maker() as db:
+            if record_id is None:
+                entry = EditRecord(user_id=job.user_id, job_id=job.job_id, path=str(path),
+                                   kind=kind, stage=stage, evidence=evidence)
+                db.add(entry)
+            else:
+                entry = await db.get(EditRecord, record_id)
+                if not entry or entry.user_id != job.user_id:
+                    raise RuntimeError("Missing edit record")
+                entry.stage = stage
+                entry.evidence = {**entry.evidence, **evidence}
+            await db.commit()
+            return entry.id
+
+    return asyncio.run_coroutine_threadsafe(save(), job.loop).result()
+
+
+async def owned_edit(db, user_id, edit_id):
+    entry = await db.scalar(select(EditRecord).where(EditRecord.user_id == user_id, EditRecord.id == edit_id))
+    if not entry:
+        raise HTTPException(404, "Edit record not found.")
+    media = await db.scalar(select(MediaFile).where(MediaFile.user_id == user_id, MediaFile.file_path == entry.path))
+    if not media:
+        raise HTTPException(409, "This file is no longer in your catalog. Review the backup manually.")
+    return entry, media
+
+
+def validate_restore(entry):
+    source = Path(entry.path)
+    backup = Path(str(source) + ".bak")
+    evidence = entry.evidence
+    if not get_settings().media_writes_enabled:
+        raise HTTPException(403, "Media editing is disabled by the server administrator.")
+    if (entry.kind != "remove_audio" or entry.stage not in ("completed", "interrupted", "review")
+            or evidence.get("backup") != str(backup) or not evidence.get("output")):
+        raise HTTPException(409, "This edit has no eligible backup.")
+    try:
+        if (source.suffix.lower() != ".mkv" or source.resolve(strict=False) != source
+                or not source.is_relative_to(media_access.MEDIA_ROOT)
+                or identity(backup) != evidence["original"] or not os.access(source.parent, os.W_OK | os.X_OK)):
+            raise ValueError
+        try:
+            actual = identity(source)
+        except FileNotFoundError:
+            actual = None
+        if actual is not None and (actual != evidence["output"] or not os.access(source, os.W_OK)):
+            raise ValueError
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise HTTPException(409, "File or backup changed, inaccessible or outside the media root. Review manually.") from exc
+    return actual
+
+
+def restore(entry, reviewed):
+    from app.core.audio_fixer import _check_remux_space, _probe_mkv, _edit_lock, AudioTrackRemovalError
+    source = Path(entry.path)
+    backup = Path(str(source) + ".bak")
+    saved = Path(str(source) + f".before-restore-{entry.id}")
+    if not _edit_lock.acquire(blocking=False):
+        raise HTTPException(409, "Another edit is running.")
+    try:
+        if validate_restore(entry) != reviewed:
+            raise HTTPException(409, "The target changed after review.")
+        _check_remux_space(source.parent, backup.stat().st_size)
+        with tempfile.TemporaryDirectory(prefix=".trackhound-", dir=source.parent) as directory:
+            copy = Path(directory) / "restore.tmp"
+            shutil.copy2(backup, copy)
+            if copy.stat().st_size != entry.evidence["original"][2] or not _probe_mkv(str(copy)).audio:
+                raise HTTPException(409, "Backup verification failed.")
+            if validate_restore(entry) != reviewed:
+                raise HTTPException(409, "The target changed during restore.")
+            checkpoint("restoring", entry.id, saved=str(saved) if reviewed else None)
+            if validate_restore(entry) != reviewed:
+                raise HTTPException(409, "The target changed before replacement.")
+            if reviewed:
+                try:
+                    os.link(source, saved)
+                except FileExistsError:
+                    raise
+                except OSError:
+                    # SMB shares and restricted hosts may not support hard links.
+                    _check_remux_space(source.parent, reviewed[2])
+                    with saved.open("xb") as destination, source.open("rb") as stream:
+                        shutil.copyfileobj(stream, destination, length=1024 * 1024)
+                        destination.flush()
+                        os.fsync(destination.fileno())
+                if saved.stat().st_size != reviewed[2] or validate_restore(entry) != reviewed:
+                    raise HTTPException(409, "The file changed during restore. Inspect the retained copy.")
+                copy.replace(source)
+            elif os.name == "nt":
+                copy.rename(source)  # Windows rename fails on existing destinations
+            else:
+                os.link(copy, source)  # never clobber a newly appeared path
+            checkpoint("restored", entry.id)
+    except (OSError, AudioTrackRemovalError, ValueError) as exc:
+        logging.getLogger(__name__).exception("Unable to restore edit %s", entry.id)
+        raise HTTPException(409, "Restore failed. Preserve the backup and inspect the source and any retained copy. Check free space and directory permissions.") from exc
+    finally:
+        _edit_lock.release()
+    return str(saved) if reviewed else None

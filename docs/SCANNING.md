@@ -102,7 +102,7 @@ queued edits can be cancelled. Catalog resets/location changes are blocked durin
 that account's active work. Scan and job times are UTC and displayed consistently
 in the browser's local timezone.
 
-Remuxes retain an original `.bak` and refuse to overwrite it. Default edits do not
-have an undo journal. Capacity preflight, full non-audio stream verification, and
-reviewed crash-recovery controls remain [#66](https://github.com/TheSoloGreen/TrackHound/issues/66).
+Remuxes retain an original `.bak` and refuse to overwrite it. Jobs records original default flags
+and offers reviewed recovery for eligible remuxes. See [Operations](OPERATIONS.md)
+for capacity and verification limits.
 Do not test writes or forced-restart recovery against irreplaceable media.

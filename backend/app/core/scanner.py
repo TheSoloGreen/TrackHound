@@ -196,8 +196,17 @@ class MediaScanner:
                     prepared.update(await self._prepare_file(file_path, base_path, media_type, user_id))
                 if managed and await scan_state_manager.is_cancel_requested(user_id):
                     return None
+                prepared["managed"] = managed
                 async with db.begin_nested():
                     result = await self._process_file(file_path, base_path, media_type, user_id, db, prepared)
+                if prepared.pop("defer_edit", False):
+                    # Journal writes use a separate durable transaction. Release
+                    # the scan snapshot first, then re-read catalog state.
+                    await db.rollback()
+                    audio = await asyncio.to_thread(self._auto_fix_default_track, file_path, prepared["audio"], False)
+                    prepared.update(audio=require_successful_analysis(audio), stat=await asyncio.to_thread(os.stat, file_path), fixed=True)
+                    async with db.begin_nested():
+                        result = await self._process_file(file_path, base_path, media_type, user_id, db, prepared)
                 if managed:
                     await db.commit()
                 return result
@@ -276,6 +285,13 @@ class MediaScanner:
             is_anime, source, base_type = show.is_anime, "manual", show.base_media_type
         elif show and (self.plex_failed or prepared.get("metadata_ambiguous")) and self.anime_detection.use_plex_genres and show.anime_source == "plex_genre" and not is_anime:
             is_anime, source = show.is_anime, "plex_genre"
+
+        if (prepared.get("managed") and current_job.get() and not prepared["fixed"]
+                and not prepared.get("metadata_ambiguous") and not is_anime
+                and self.preference_engine.preferences.auto_fix_english_default_non_anime
+                and self._get_english_default_fix_index(audio.get("audio_tracks", [])) is not None):
+            prepared["defer_edit"] = True
+            return None
 
         if title and not show:
             show = Show(user_id=user_id, title=title)

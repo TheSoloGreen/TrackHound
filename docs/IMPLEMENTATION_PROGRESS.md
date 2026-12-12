@@ -57,7 +57,7 @@ Authentication defaults to None, which grants shared-account catalog/settings
 access to anyone able to reach the instance. Restrict network exposure or enable
 Require login before exposing it to untrusted clients. Required-login APIs enforce
 account ownership, credential-version changes, and configured Plex admission
-rules. Browser logout is not yet scoped server-side revocation (#72).
+rules. Successful logout revokes the current token on the server (#72).
 
 Production requires strong signing/encryption keys. Retain the encryption key
 with catalog backups; do not rotate it as an upgrade workaround. Native edits also
@@ -66,8 +66,8 @@ Removal plans protect required/unknown languages; reviewed overrides and stale
 selection/policy checks must not be bypassed.
 
 MediaInfo does not identify spoken language. Unknown tags and title-based roles
-are review hints. Remux backups are never overwritten, but full edit journaling,
-capacity preflight, and verification of every non-audio stream remain #66. Test
+are review hints. Jobs provides edit evidence and reviewed backup restoration.
+Remuxes check capacity, track metadata and chapter counts before replacement. Test
 physical edits and restart recovery only on disposable copies, not production
 originals. [Operations](OPERATIONS.md) covers backup/upgrade/rollback and release
 approval; [regression checks](REVIEW_REGRESSIONS.md) distinguish automated tests
@@ -75,8 +75,8 @@ from approval-gated live writes.
 
 ## Next dependencies
 
-- [#66](https://github.com/TheSoloGreen/TrackHound/issues/66): edit journal/recovery
-  before batch writes (#79) or embedded tag correction (#83).
+- Validate recovery on the target filesystem before batch writes (#79) or
+  embedded tag correction (#83).
 - [#68](https://github.com/TheSoloGreen/TrackHound/issues/68) and
   [#82](https://github.com/TheSoloGreen/TrackHound/issues/82): episode ranges and
   explicit Plex server/library/path mappings; not delivered by #67's ambiguity fix.

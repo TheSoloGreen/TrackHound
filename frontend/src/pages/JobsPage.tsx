@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { jobsApi } from '../api/client'
 import { apiError } from '../api/errors'
@@ -8,13 +8,14 @@ import type { Job } from '../types'
 import { formatServerDate } from '../utils/dates'
 
 const labels: Record<Job['kind'], string> = {
-  scan: 'Library scan', rescan_file: 'File rescan', rescan_show: 'Title rescan',
+  restore: 'Backup restore', scan: 'Library scan', rescan_file: 'File rescan', rescan_show: 'Title rescan',
   default_audio: 'Default audio edit', remove_audio: 'Audio track removal',
   reevaluate: 'Cached audio reevaluation',
 }
 
 export default function JobsPage() {
   const [offset, setOffset] = useState(0)
+  const [open, setOpen] = useState(false)
   const client = useQueryClient()
   const { data, isLoading, error } = useJobs(offset)
   const cancel = useMutation({ mutationFn: jobsApi.cancel,
@@ -23,6 +24,10 @@ export default function JobsPage() {
   return <div className="space-y-6 text-gray-900 dark:text-gray-100">
     <h1 className="text-2xl font-bold">Jobs</h1>
     <p className="text-sm text-gray-600 dark:text-gray-400">Work continues after you leave the page. The latest 200 finished jobs are retained alongside queued and running work. Interrupted jobs are never automatically retried.</p>
+    <details onToggle={event => setOpen(event.currentTarget.open)} className="rounded-xl border border-gray-300 dark:border-gray-700 p-4">
+      <summary className="cursor-pointer font-semibold">Edit history and backup recovery</summary>
+      {open && <EditHistory />}
+    </details>
     {(error || cancel.isError) && <p role="alert" className="text-red-600">{apiError(error || cancel.error, 'Could not load or update jobs. Please retry.')}</p>}
     {isLoading && <p>Loading jobs…</p>}
     {data?.items.length === 0 && <p>No jobs yet.</p>}
@@ -42,14 +47,74 @@ export default function JobsPage() {
         <ul className="space-y-1 text-sm">{job.progress[kind]?.map((message, index) => <li key={index}>{message}</li>)}</ul>
       </details>)}
       {job.cancel_requested && job.status === 'running' && <p role="status">Cancellation requested; waiting for the current operation to stop safely.</p>}
-      {(job.status === 'queued' || job.status === 'running' && !['default_audio', 'remove_audio'].includes(job.kind)) && <button
+      {(job.status === 'queued' || job.status === 'running' && !['default_audio', 'remove_audio', 'restore'].includes(job.kind)) && <button
         className="px-3 py-1 rounded border border-red-400 text-red-600 disabled:opacity-50" disabled={cancel.isPending || job.cancel_requested}
         onClick={() => cancel.mutate(job.id)}>Cancel job #{job.id}</button>}
-      {job.status === 'running' && ['default_audio', 'remove_audio'].includes(job.kind) && <p className="text-sm">Media edit in progress. Cancellation is disabled until the write and verification finish.</p>}
+      {job.status === 'running' && ['default_audio', 'remove_audio', 'restore'].includes(job.kind) && <p className="text-sm">Media edit in progress. Cancellation is disabled until the write and verification finish.</p>}
     </section>)}
     <div className="flex gap-3">
       <button disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 50))} className="disabled:opacity-40">Previous</button>
       <button disabled={!data || offset + 50 >= data.total} onClick={() => setOffset(offset + 50)} className="disabled:opacity-40">Next</button>
     </div>
   </div>
+}
+
+
+type Edit = {
+  id: number; job: number; path: string; stage: string; kind: string; created_at: string
+  flags: boolean[]; backup?: string; saved?: string; temporary?: string; verified_output: boolean
+}
+
+function EditHistory() {
+  const [offset, setOffset] = useState(0)
+  const history = useQuery<{items: Edit[]; more: boolean}>({
+    queryKey: ['editHistory', offset],
+    queryFn: async () => (await jobsApi.history(offset)).data,
+    refetchInterval: 10000,
+  })
+  return <div className="mt-3 text-sm space-y-3">
+    {history.isLoading && <p>Loading edit history…</p>}
+    {history.isError && <p role="alert">Could not load edit history.</p>}
+    {history.data?.items.length === 0 && <p>No edits recorded on this page.</p>}
+    {history.data?.items.map(edit => <EditRow key={edit.id} edit={edit} />)}
+    <div className="flex gap-4">
+      <button disabled={!offset} className="disabled:opacity-40" onClick={() => setOffset(offset - 25)}>Newer edits</button>
+      <button disabled={!history.data?.more} className="disabled:opacity-40" onClick={() => setOffset(offset + 25)}>Older edits</button>
+    </div>
+  </div>
+}
+
+function EditRow({ edit }: {edit: Edit}) {
+  const client = useQueryClient()
+  const review = useMutation({ mutationFn: async () => (await jobsApi.review(edit.id)).data })
+  const restore = useMutation({
+    mutationFn: async (key: string) => (await jobsApi.restore(edit.id, key)).data,
+    onSuccess: () => {
+      review.reset()
+      void client.invalidateQueries({queryKey: ['jobs']})
+      void client.invalidateQueries({queryKey: ['editHistory']})
+    },
+  })
+  const incomplete = ['interrupted', 'review'].includes(edit.stage)
+  return <article className="space-y-2 break-all border-t border-gray-300 dark:border-gray-700 pt-3">
+    <h3 className="font-semibold">Job #{edit.job} · {edit.kind === 'remove_audio' ? 'Track removal' : 'Default audio'} · {edit.stage}</h3>
+    <p>{formatServerDate(edit.created_at)} · {edit.path}</p>
+    <p>Original default audio indices (zero-based): {edit.flags.flatMap((flag, i) => flag ? [i] : []).join(', ') || 'none'}</p>
+    {edit.backup && <p>Backup path: {edit.backup}</p>}
+    {edit.saved && <p>Edited copy path: {edit.saved}</p>}
+    {incomplete && <p className="text-amber-700 dark:text-amber-300">Inspect the file and preserve any backups before retrying. Rescan to verify the current tracks.
+      {edit.temporary && ' Temporary output path: ' + edit.temporary}</p>}
+    {(review.error || restore.error) && <p role="alert">{apiError(review.error || restore.error, 'Could not restore. Review the file and backup.')}</p>}
+    {restore.data && <p role="status">Restore queued as job #{restore.data.id}. Check its outcome below.</p>}
+    {edit.backup && edit.verified_output && (incomplete || edit.stage === 'completed') && !restore.data &&
+      (review.data ? <div className="space-y-2 rounded border border-amber-500 p-3">
+        <p>Restore {review.data.size.toLocaleString()} bytes from {edit.backup} to {edit.path}?</p>
+        <p>{review.data.missing ? 'The source is missing. This creates a new copy.' : 'The current file will be retained at ' + edit.path + '.before-restore-' + edit.id + ' before replacement.'} The backup stays in place.</p>
+        <div className="flex gap-4">
+          <button className="font-semibold text-orange-700 dark:text-orange-300" disabled={restore.isPending}
+            onClick={() => restore.mutate(review.data.key)}>Confirm restore</button>
+          <button disabled={restore.isPending} onClick={() => { review.reset(); restore.reset() }}>Cancel review</button>
+        </div>
+      </div> : <button className="underline" disabled={review.isPending} onClick={() => review.mutate()}>Review backup</button>)}
+  </article>
 }

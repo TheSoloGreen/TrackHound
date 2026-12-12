@@ -181,3 +181,17 @@ async def test_unknown_user_attempts_are_bounded(setup):
     for _ in range(20):
         assert (await sign_in(client, 'wrong', 'missing')).status_code == 401
     assert (await sign_in(client, 'wrong', 'another-missing')).status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_logout_rejects_replay_but_keeps_other_sessions(setup):
+    sessions, client, path = setup
+    await bootstrap_local_account(sessions, path)
+    password = path.read_text().strip()
+    first = bearer(await sign_in(client, password))
+    second = bearer(await sign_in(client, password))
+    assert first != second
+    assert (await client.post("/auth/logout")).status_code == 401
+    assert (await client.post("/auth/logout", headers=first)).status_code == 200
+    assert (await client.get("/auth/me", headers=first)).status_code == 401
+    assert (await client.get("/auth/me", headers=second)).status_code == 200

@@ -66,3 +66,22 @@ it('acknowledges a queued file action and links to durable progress instead of c
   expect(await screen.findByText(/Job #11 queued/)).toBeVisible()
   expect(screen.getByRole('link', { name: 'View progress and results in Jobs' })).toHaveAttribute('href', '/jobs')
 })
+
+
+it('requires a separate review and confirmation before queuing a restore', async () => {
+  vi.spyOn(jobsApi, 'list').mockResolvedValue({ data: { items: [], total: 0 } } as never)
+  vi.spyOn(jobsApi, 'history').mockResolvedValue({ data: { items: [{
+    id: 3, job: 1, stage: 'interrupted', path: '/media/movie.mkv', kind: 'remove_audio',
+    flags: [true, false], backup: '/media/movie.mkv.bak', verified_output: true, created_at: job.created_at,
+  }] } } as never)
+  vi.spyOn(jobsApi, 'review').mockResolvedValue({ data: { key: 'reviewed', size: 42, missing: false } } as never)
+  const restore = vi.spyOn(jobsApi, 'restore').mockResolvedValue({ data: { id: 15 } } as never)
+  renderWithClient(<MemoryRouter><JobsPage /></MemoryRouter>)
+  await userEvent.click(screen.getByText(/Edit history and backup recovery/))
+  await userEvent.click(await screen.findByText('Review backup'))
+  expect(await screen.findByText(/before-restore-3/)).toBeVisible()
+  expect(restore).not.toHaveBeenCalled()
+  await userEvent.click(screen.getByText('Confirm restore'))
+  expect(await screen.findByText(/Restore queued as job #15/)).toBeVisible()
+  expect(restore).toHaveBeenCalledWith(3, 'reviewed')
+})

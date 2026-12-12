@@ -2,6 +2,8 @@
 
 import asyncio
 import time
+import hashlib
+import secrets
 
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
@@ -10,14 +12,14 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from jose import JWTError, jwt
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import func, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.core.encryption import encrypt_value
 from app.core.artwork import public_avatar_url
 from app.models.database import get_db
-from app.models.entities import User, InstanceSettings
+from app.models.entities import User, InstanceSettings, RevokedSession
 from app.models.schemas import PlexPinResponse, TokenResponse, UserResponse, PasswordLogin, AccountUpdate, AuthModeUpdate
 from app.core.instance import instance_settings
 from app.core.local_auth import hash_password, verify_password, DUMMY_HASH
@@ -60,7 +62,7 @@ def get_plex_headers() -> dict:
 def create_access_token(user_id: int, auth_version: int = 0, method: str = "plex") -> str:
     """Create JWT access token."""
     expire = datetime.now(timezone.utc) + timedelta(minutes=settings.access_token_expire_minutes)
-    to_encode = {"sub": str(user_id), "exp": expire, "ver": auth_version, "method": method}
+    to_encode = {"jti": secrets.token_hex(16), "sub": str(user_id), "exp": expire, "ver": auth_version, "method": method}
     return jwt.encode(to_encode, settings.secret_key, algorithm=settings.algorithm)
 
 
@@ -119,6 +121,11 @@ async def require_login_plex_user(plex_user_id: str, db: AsyncSession) -> None:
         reject_plex_user(plex_user_id)
 
 
+def _session_digest(token: str) -> str:
+    # Hash the verified signing input, independent of signature padding.
+    return hashlib.sha256(token.rsplit(".", 1)[0].encode()).hexdigest()
+
+
 async def get_authenticated_user(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -153,6 +160,8 @@ async def get_authenticated_user(
     if user is None:
         raise credentials_exception
 
+    if await db.get(RevokedSession, _session_digest(credentials.credentials)):
+        raise credentials_exception
     if payload.get("ver", 0) != user.auth_version:
         raise credentials_exception
     if payload.get("method", "plex") == "plex":
@@ -460,9 +469,17 @@ async def update_account(request: AccountUpdate,
 
 
 @router.post("/logout")
-async def logout():
-    """
-    Logout endpoint.
-    Client should discard the JWT token.
-    """
+async def logout(
+    user: Annotated[User, Depends(get_authenticated_user)],
+    credentials: Annotated[HTTPAuthorizationCredentials, Depends(security)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Revoke only this signed session, including pre-upgrade tokens."""
+    token = credentials.credentials
+    expires = jwt.get_unverified_claims(token)["exp"]  # already authenticated above
+    await db.execute(delete(RevokedSession).where(RevokedSession.expires < int(time.time())))
+    await db.execute(text("INSERT INTO revoked_sessions (digest, expires) VALUES (:digest, :expires) "
+                          "ON CONFLICT (digest) DO NOTHING"),
+                     {"digest": _session_digest(token), "expires": expires})
+    await db.commit()
     return {"message": "Successfully logged out"}

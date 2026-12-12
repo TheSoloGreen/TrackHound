@@ -52,6 +52,9 @@ export const authApi = {
 
 // Scan API
 export const jobsApi = {
+  history: (offset: number) => api.get('/api/jobs/edits/history', { params: { offset } }),
+  review: (id: number) => api.get('/api/jobs/edits/' + id + '/review'),
+  restore: (id: number, key: string) => api.post('/api/jobs/edits/' + id + '/restore', { key, confirm: true }),
   list: (offset = 0) => api.get('/api/jobs', { params: { offset, limit: 50 } }),
   get: (id: number) => api.get(`/api/jobs/${id}`),
   cancel: (id: number) => api.post(`/api/jobs/${id}/cancel`),

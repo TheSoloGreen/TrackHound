@@ -75,8 +75,8 @@ After restart, queued jobs resume; formerly running jobs are marked
 **interrupted** and are **not** retried automatically. An interrupted scan keeps
 already committed files but does not finish missing-file reconciliation. Rescan
 affected files after an interrupted edit and inspect any `.bak` or temporary
-files before reviewing another edit. Job status does not replace a full edit
-journal or automatic recovery control (#66). Never delete recovery copies to
+files before reviewing another edit. Jobs > Edit history and backup recovery records
+original default flags and marks unfinished writes as interrupted after restart. Never delete recovery copies to
 clear an error without verifying the original first.
 
 Resetting the catalog or adding/updating/deleting locations returns 409 while
@@ -200,7 +200,26 @@ also fails, the error reports the backup's recovery path. A failed analysis afte
 an edit reports that the media changed while retaining the previous database
 analysis. Rescan the file before another edit.
 
-To restore a media backup:
+### Reviewed restore
+
+Open **Jobs > Edit history and backup recovery**. The edit journal persists
+independently of the last 200 jobs and includes automatic default edits.
+An interrupted entry requires inspection. Nothing is automatically replayed.
+For a recorded removal, use **Review backup**, check both paths and the size,
+then **Confirm restore**. Stop external writers first. The worker rechecks
+catalog ownership, the write gate and file identity (device, inode, size and
+modification time). A changed mount or a missing catalog record may require
+manual recovery. These checks cannot detect changes that preserve all four values.
+
+The worker copies the original, verifies the MKV has audio, keeps the .bak
+and retains any matching edited version as .before-restore-ID. Allow room for
+both copies on shares without hard links. Recover a missing source before
+running another scan that might reconcile it out of the catalog. If recovery
+is interrupted, inspect all copies before taking any further action. A journal
+path describes an intended location and does not guarantee a complete file.
+A restored file is reanalyzed. Check playback and job status before cleanup.
+
+To restore a media backup manually:
 
 1. Stop TrackHound and any other process writing the media file.
 2. Verify the reported `.bak` file exists and contains the expected media. Preserve

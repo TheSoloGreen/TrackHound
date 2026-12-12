@@ -185,14 +185,14 @@ Keep the service on a trusted network, especially with authentication set to Non
 Anyone who can reach a no-login instance can use its shared catalog and settings;
 this mode is not a read-only guest view. Required-login mode scopes catalog access
 to the authenticated account and checks configured Plex access restrictions on
-requests. Logout currently clears the browser token, not that token's server-side
-validity; session revocation is tracked in [#72](https://github.com/TheSoloGreen/TrackHound/issues/72).
+requests. Successful logout revokes that token on the server. Other signed-in
+sessions stay active. A failed network request can only clear the local token.
 
 Media analysis reads metadata, not spoken content. Unknown language tags and
 title-inferred audio roles require human review. MKV editing additionally requires
 the server write gate, native tools, and a writable in-scope path. Removal backups
-are never overwritten, but default-flag edits have no undo journal and remuxes do
-not yet have capacity preflight or full non-audio stream verification. Keep media
+can be reviewed under Jobs > Edit history and backup recovery. The journal
+records original default flags. In-place flag edits still need independent backups. Keep media
 writes disabled until you have backups and have tested disposable copies. See
 [#66](https://github.com/TheSoloGreen/TrackHound/issues/66) and the
 [operations guide](docs/OPERATIONS.md) for the remaining recovery limits.

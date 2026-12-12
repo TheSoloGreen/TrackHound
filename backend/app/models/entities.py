@@ -297,3 +297,22 @@ class Job(Base):
     @property
     def target_show_id(self) -> Optional[int]:
         return self.payload.get("show_id")
+
+
+class RevokedSession(Base):
+    __tablename__ = "revoked_sessions"
+    digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expires: Mapped[int] = mapped_column(BigInteger, index=True)
+
+
+class EditRecord(Base):
+    """Independent of job pruning and catalog rescans."""
+    __tablename__ = "edit_records"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    job_id: Mapped[int] = mapped_column(Integer)
+    path: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(String(32))
+    stage: Mapped[str] = mapped_column(String(32))
+    evidence: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)

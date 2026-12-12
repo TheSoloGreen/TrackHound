@@ -4,6 +4,7 @@ from contextvars import ContextVar
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import threading
+import asyncio
 import time
 
 
@@ -12,6 +13,7 @@ class JobExecution:
     job_id: int
     user_id: int
     kind: str = "scan"
+    loop: asyncio.AbstractEventLoop | None = None
     cancelled: threading.Event = field(default_factory=threading.Event)
     last_progress_write: float = field(default_factory=time.monotonic)
 

@@ -11,6 +11,7 @@ import tempfile
 from threading import Lock
 
 from app.core.analyzer import normalize_language
+from app.core.recovery import checkpoint, identity
 from app.core.audio_roles import select_main_track
 
 _edit_lock = Lock()
@@ -65,7 +66,8 @@ def _set_default_track_by_index(file_path: str, audio_tracks: list[dict], track_
     if track_index not in valid_indexes or valid_indexes != list(range(len(valid_indexes))):
         return False
     try:
-        if len(_probe_mkv(file_path).audio_ids) != len(valid_indexes):
+        inventory = _probe_mkv(file_path)
+        if len(inventory.audio_ids) != len(valid_indexes):
             return False
     except AudioTrackRemovalError:
         return False
@@ -76,12 +78,16 @@ def _set_default_track_by_index(file_path: str, audio_tracks: list[dict], track_
     command.extend(["--edit", f"track:a{track_index + 1}", "--set", "flag-default=1"])
 
     try:
+        record = checkpoint("writing", path=file_path, kind="default_audio",
+                            original_flags=inventory.defaults, target=track_index)
         subprocess.run(command, check=True, capture_output=True, text=True, timeout=DEFAULT_EDIT_TIMEOUT_SECONDS)
         probe = subprocess.run(["mkvmerge", "-J", file_path], check=True, capture_output=True,
                                text=True, timeout=PROBE_TIMEOUT_SECONDS)
         audio = [track for track in json.loads(probe.stdout).get("tracks", []) if track.get("type") == "audio"]
-        return len(audio) == len(valid_indexes) and [index for index, track in enumerate(audio)
+        verified = len(audio) == len(valid_indexes) and [index for index, track in enumerate(audio)
             if track.get("properties", {}).get("default_track")] == [track_index]
+        checkpoint("completed" if verified else "review", record)
+        return verified
     except (subprocess.SubprocessError, OSError, ValueError, TypeError):
         return False
 
@@ -167,6 +173,7 @@ class _Inventory:
     audio: list[tuple]
     other_tracks: list[tuple]
     chapters: list[int]
+    defaults: tuple = ()
 
 
 def _probe_mkv(file_path: str) -> _Inventory:
@@ -191,6 +198,7 @@ def _probe_mkv(file_path: str) -> _Inventory:
         raise AudioTrackRemovalError("mkvmerge returned invalid JSON while inspecting tracks.") from exc
 
     inventory = _Inventory([], [], [], [])
+    defaults = []
     seen = set()
     try:
         for track in payload["tracks"]:
@@ -204,6 +212,7 @@ def _probe_mkv(file_path: str) -> _Inventory:
                 props.get("language"), props.get("track_name"),
             )
             if track["type"] == "audio":
+                defaults.append(bool(props.get("default_track", True)))
                 inventory.audio_ids.append(track_id)
                 inventory.audio.append(signature)
             else:
@@ -215,7 +224,7 @@ def _probe_mkv(file_path: str) -> _Inventory:
             inventory.chapters.append(count)
     except (KeyError, TypeError, AttributeError, ValueError) as exc:
         raise AudioTrackRemovalError("Invalid MKV track or chapter metadata.") from exc
-    return inventory
+    return _Inventory(inventory.audio_ids, inventory.audio, inventory.other_tracks, inventory.chapters, tuple(defaults))
 
 
 def _check_remux_space(directory: Path, source_size: int) -> None:
@@ -334,6 +343,9 @@ def _remove_unwanted_audio_tracks(
     backup_reserved = False
     source_moved = False
     try:
+        record = checkpoint("writing", path=source, kind="remove_audio", original=identity(source),
+                            backup=str(backup_path) if backup_path else None,
+                            original_flags=inventory.defaults, temporary=str(temporary_output))
         subprocess.run(command, check=True, capture_output=True, text=True, timeout=REMUX_TIMEOUT_SECONDS)
         if not temporary_output.stat().st_size:
             raise AudioTrackRemovalError("The remuxed file is empty. The original was retained.")
@@ -348,6 +360,9 @@ def _remove_unwanted_audio_tracks(
         if (source_stat.st_ino, source_stat.st_size, source_stat.st_mtime_ns) != (current_stat.st_ino, current_stat.st_size, current_stat.st_mtime_ns):
             raise AudioTrackRemovalError("The source file changed during remuxing. Rescan before editing again.")
         shutil.copymode(source, temporary_output)
+        checkpoint("replacing", record, output=identity(temporary_output))
+        if identity(source) != [source_stat.st_dev, source_stat.st_ino, source_stat.st_size, source_stat.st_mtime_ns]:
+            raise AudioTrackRemovalError("The source changed during remuxing. Rescan before editing again.")
         if backup_path:
             # Reserve without overwriting any existing backup, including symlinks.
             with backup_path.open("xb"):
@@ -379,6 +394,7 @@ def _remove_unwanted_audio_tracks(
         except OSError:
             logger.warning("Unable to remove remux temporary output: %s", temporary_output)
 
+    checkpoint("completed", record)
     return AudioTrackRemovalResult(
         kept_track_indices=kept_indices,
         removed_track_indices=removed_indices,

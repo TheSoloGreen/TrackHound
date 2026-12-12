@@ -350,6 +350,30 @@ async def test_real_queued_edits_verify_flags_and_preserve_backup(queue, monkeyp
     assert queue.source.with_suffix(".mkv.bak").read_bytes() == original
     assert result.result["backup_path"] == str(queue.source.with_suffix(".mkv.bak"))
     assert [track["language"] for track in REAL_ANALYZE(scanner.AudioAnalyzer(), str(queue.source))["audio_tracks"]] == ["en"]
+    edited = queue.source.read_bytes()
+    history = (await queue.client.get("/api/jobs/edits/history")).json()["items"]
+    removal, default = history
+    assert default["stage"] == removal["stage"] == "completed"
+    assert removal["flags"] == [False, True]
+    url = f"/api/jobs/edits/{removal['id']}"
+    queue.app.dependency_overrides[get_current_user] = lambda: queue.other
+    assert (await queue.client.get(url + "/review")).status_code == 404
+    assert not (await queue.client.get("/api/jobs/edits/history")).json()["items"]
+    queue.app.dependency_overrides[get_current_user] = lambda: queue.user
+    review = (await queue.client.get(url + "/review")).json()
+    assert (await queue.client.post(url + "/restore", json={"confirm": True, "key": "invalid"})).status_code == 409
+    request = {"confirm": True, "key": review["key"]}
+    assert (await queue.client.post(url + "/restore", json=request)).status_code == 202
+    monkeypatch.setattr(get_settings(), "media_writes_enabled", False)
+    assert (await execute_next(queue)).status == "failed"
+    assert queue.source.read_bytes() == edited
+    monkeypatch.setattr(get_settings(), "media_writes_enabled", True)
+    assert (await queue.client.post(url + "/restore", json=request)).status_code == 202
+    restored = await execute_next(queue)
+    assert restored.status == "completed", restored.error
+    assert queue.source.read_bytes() == queue.source.with_suffix(".mkv.bak").read_bytes() == original
+    assert queue.source.with_suffix(f".mkv.before-restore-{removal['id']}").read_bytes() == edited
+    assert (await queue.client.post(url + "/restore", json=request)).status_code == 409
 
 
 @pytest.mark.asyncio
@@ -431,3 +455,41 @@ async def test_shutdown_cancellation_does_not_abandon_a_running_write(queue, mon
     async with queue.sessions() as db:
         assert (await db.get(Job, job.id)).status == "completed"
     assert queue.manager.task is None
+
+
+@pytest.mark.asyncio
+async def test_interrupted_replacement_requires_review_and_rechecks_target(queue, monkeypatch):
+    from app.models.entities import EditRecord
+    from app.core.recovery import identity
+    from app.core import audio_fixer
+
+    await enqueue_scan(queue)
+    assert (await execute_next(queue)).status == "completed"
+    monkeypatch.setattr(media_access, "MEDIA_ROOT", queue.source.parent)
+    monkeypatch.setattr(get_settings(), "media_writes_enabled", True)
+    monkeypatch.setattr(audio_fixer, "_probe_mkv", lambda _: SimpleNamespace(audio=[1]))
+    backup = queue.source.with_suffix(".mkv.bak")
+    queue.source.rename(backup)
+    async with queue.sessions() as db:
+        entry = EditRecord(user_id=queue.user.id, job_id=999, path=str(queue.source),
+                           kind="remove_audio", stage="replacing",
+                           evidence={"backup": str(backup), "original": identity(backup), "output": [1, 2, 3, 4]})
+        db.add(entry)
+        await db.commit()
+    await queue.manager.recover()
+    history = (await queue.client.get("/api/jobs/edits/history")).json()["items"]
+    assert history[0]["stage"] == "interrupted"
+    assert not queue.source.exists()
+    url = f"/api/jobs/edits/{entry.id}"
+    review = (await queue.client.get(url + "/review")).json()
+    assert review["missing"]
+    request = {"confirm": True, "key": review["key"]}
+    assert (await queue.client.post(url + "/restore", json=request)).status_code == 202
+    queue.source.write_bytes(b"external replacement")
+    assert (await execute_next(queue)).status == "failed"
+    assert queue.source.read_bytes() == b"external replacement"
+    queue.source.unlink()
+    assert (await queue.client.post(url + "/restore", json=request)).status_code == 202
+    assert (await execute_next(queue)).status == "completed"
+    assert queue.source.read_bytes() == backup.read_bytes()
+    assert (await queue.client.get(url + "/review")).status_code == 409

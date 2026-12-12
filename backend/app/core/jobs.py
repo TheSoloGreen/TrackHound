@@ -17,12 +17,12 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 
 from app.core.job_context import JobExecution, current_job
 from app.models.database import async_session_maker
-from app.models.entities import Job, MediaFile, ScanLocation, Show, User
+from app.models.entities import EditRecord, Job, MediaFile, ScanLocation, Show, User
 from app.models.schemas import ScanStatus
 
 logger = logging.getLogger(__name__)
 ACTIVE = ("queued", "running")
-EDITS = ("default_audio", "remove_audio")
+EDITS = ("default_audio", "remove_audio", "restore")
 HISTORY_LIMIT = 200
 
 
@@ -80,6 +80,8 @@ class JobManager:
 
     async def recover(self):
         async with async_session_maker() as db:
+            await db.execute(update(EditRecord).where(EditRecord.stage.in_(
+                ("writing", "replacing", "restoring"))).values(stage="interrupted"))
             await db.execute(update(Job).where(Job.status == "running").values(
                 status="interrupted", active_key=None, finished_at=utcnow(),
                 error="The application stopped during this job. It was not retried. Rescan affected files before reviewing or retrying an edit; preserve any backup files."))
@@ -161,7 +163,7 @@ class JobManager:
             job = await db.get(Job, job_id)
             if not job or job.status != "running":
                 return
-            execution = JobExecution(job.id, job.user_id, kind=job.kind)
+            execution = JobExecution(job.id, job.user_id, kind=job.kind, loop=asyncio.get_running_loop())
             self.execution = execution
             if job.cancel_requested:
                 execution.cancelled.set()
@@ -195,6 +197,14 @@ class JobManager:
         while True:
             try:
                 async with async_session_maker() as db:
+                    if kind == "restore":
+                        await db.execute(update(EditRecord).where(
+                            EditRecord.user_id == user_id, EditRecord.id == payload["edit_id"],
+                            EditRecord.stage == "restoring").values(stage="review"))
+                    elif kind in ("scan", "default_audio", "remove_audio"):
+                        await db.execute(update(EditRecord).where(
+                            EditRecord.user_id == user_id, EditRecord.job_id == job_id,
+                            EditRecord.stage.in_(("writing", "replacing"))).values(stage="review"))
                     await db.execute(update(Job).where(Job.id == job_id).values(
                         status=outcome, result=result, error=error, active_key=None, finished_at=utcnow()))
                     await self.prune_history(db, user_id)
@@ -269,6 +279,20 @@ class JobManager:
             return {"message": f"Rescan {outcome}.", "succeeded": succeeded, "failed": failed}, outcome
         async with async_session_maker() as db:
             user = await db.get(User, user_id)
+            if kind == "restore":
+                from app.core.recovery import owned_edit, restore
+                entry, target = await owned_edit(db, user_id, payload["edit_id"])
+                if target.id != payload["file_id"]:
+                    raise HTTPException(409, "Catalog changed since review.")
+                await db.commit()
+                saved = await asyncio.to_thread(restore, entry, payload["reviewed"])
+                try:
+                    await media._refresh_media_file_analysis(db, target, user)
+                    await db.commit()
+                except Exception as exc:
+                    raise HTTPException(409, "Restored original. Metadata refresh failed. Rescan before further edits.") from exc
+                return {"message": "Original restored. The backup is unchanged." +
+                        (f" Edited copy retained at {saved}." if saved else "")}, "completed"
             if kind == "default_audio":
                 response = await media.update_media_file_default_audio(payload["file_id"], UpdateDefaultAudioRequest(**payload["request"]), user, db)
             elif kind == "remove_audio":

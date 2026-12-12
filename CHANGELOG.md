@@ -2,7 +2,12 @@
 
 ## 0.5.0
 
-Cached policy reevaluation and versioned release markers (issues #81, #75):
+Back up the catalog and signing/encryption keys before upgrading. Start with
+media writes disabled. Rollback requires the matching pre-upgrade database.
+
+- Migration 0011_edit_sessions adds per-account edit history and server-side revocation of the current session on logout.
+- Jobs shows original default flags, interrupted writes and reviewed backup restoration. A restore keeps the backup and any matching edited copy. In-place flag changes still need separate backups.
+- Track removal checks capacity and verifies retained stream metadata and chapter counts. Windows library detail routes now work on direct navigation.
 
 - Saving changed audio-evaluation rules atomically queues a read-only cached reevaluation. Rapid saves coalesce; older running policy jobs stop as superseded.
 - Settings shows current/pending/missing-analysis counts and a manual retry action. Jobs retains revision, progress, outcomes, and files requiring a physical scan.
