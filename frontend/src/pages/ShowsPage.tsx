@@ -23,8 +23,8 @@ const MEDIA_TYPE_BADGE: Record<MediaType, { label: string; classes: string }> = 
 }
 
 function mediaTypeSummary(show: Show): string {
-  if (show.media_type === 'movie') {
-    const count = show.file_count || 1
+  if (show.base_media_type === 'movie' || show.media_type === 'movie') {
+    const count = show.file_count ?? 0
     return `${count} file${count !== 1 ? 's' : ''}`
   }
   return `${show.season_count} season${show.season_count !== 1 ? 's' : ''} • ${show.episode_count} episode${show.episode_count !== 1 ? 's' : ''}`

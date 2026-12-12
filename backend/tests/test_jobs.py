@@ -514,3 +514,22 @@ async def test_saved_views_are_visible_to_other_connections_before_response(queu
         assert saved.status_code == 201
         assert (await client.delete("/api/media/views/" + str(saved.json()["id"]))).status_code == 200
     assert counts == [1, 0]
+
+
+@pytest.mark.asyncio
+async def test_multi_episode_counts_on_supported_databases(queue):
+    async with queue.sessions() as db:
+        (await db.get(ScanLocation, queue.location.id)).media_type = "tv"
+        await db.commit()
+    season = queue.source.parent / "Orange Sky" / "Season 1"
+    season.mkdir(parents=True)
+    queue.source.rename(season / "S01E01-E03.mkv")
+    (season / "S01E03E04.mkv").write_bytes(b"mock")
+    await enqueue_scan(queue)
+    assert (await execute_next(queue)).status == "completed"
+    listing = (await queue.client.get("/api/media/shows")).json()
+    show, = listing["items"]
+    assert show["episode_count"] == 4 and show["file_count"] == 2
+    url = "/api/media/shows/" + str(show["id"])
+    assert (await queue.client.get(url)).json()["episode_count"] == 4
+    assert (await queue.client.get(url + "/seasons/1")).json()["episode_count"] == 4

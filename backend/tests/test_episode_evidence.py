@@ -50,3 +50,20 @@ async def test_plex_numbers_from_exact_media_parts_roundtrip(library, monkeypatc
     client.get_tv_shows()
     info = prefer_plex(parse_show_info(path, library.root), client.sync_show_metadata(path))
     assert info["review"] and info["episode"] == 3 and info["episode_end"] is None
+
+
+@pytest.mark.asyncio
+async def test_season_and_title_totals_count_ranges_once_and_keep_file_totals(library):
+    for suffix in ("S01E01", "S01E02-E05", "S01E04-E06", "S01E01.Extended", "extra"):
+        write_media(library.root, f"Blue/Season 01/Blue.{suffix}.mkv")
+    write_media(library.root, "Blue/Specials/Blue.S00E01.mkv")
+    await run(library)
+    async with library.sessions() as db:
+        result = await media.list_shows(library.user, db, 1, 10)
+        row, = result.items
+        assert row.episode_count == 7 and row.file_count == 6
+        detail = await media.get_show(row.id, library.user, db)
+        assert detail.episode_count == 7 and detail.file_count == 6
+        assert [s.episode_count for s in detail.seasons] == [1, 6]
+        season = await media.get_season(row.id, 1, library.user, db)
+        assert season.episode_count == 6 and len(season.media_files) == 5

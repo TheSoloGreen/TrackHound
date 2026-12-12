@@ -228,7 +228,7 @@ export default function ShowDetailPage() {
             {renderSummary()}
             {show.issues_count > 0 && (
               <span className="text-red-500 ml-2">
-                • {show.issues_count} issue{show.issues_count !== 1 ? 's' : ''}
+                • {show.issues_count} file{show.issues_count !== 1 ? 's' : ''} with issues
               </span>
             )}
           </p>
@@ -311,7 +311,7 @@ export default function ShowDetailPage() {
                     {season.season_number === 0 ? 'Specials' : 'Season ' + season.season_number}
                   </span>
                   <div className="flex items-center gap-2 text-sm">
-                    <span className="text-gray-500">{season.episode_count} eps</span>
+                    <span className="text-gray-500">{season.episode_count} {season.episode_count === 1 ? 'ep' : 'eps'}</span>
                     {season.issues_count > 0 && (
                       <span className="flex items-center gap-1 text-red-500">
                         <AlertTriangle className="w-4 h-4" />

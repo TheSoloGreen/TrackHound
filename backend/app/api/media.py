@@ -8,7 +8,7 @@ from math import ceil
 from typing import Annotated, Optional, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import select, func, and_, or_, delete
+from sqlalchemy import select, func, and_, or_, delete, case
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -302,6 +302,39 @@ async def get_dashboard_stats(
 # ============== Shows / Library ==============
 
 
+async def _season_totals(db, user_id, show_ids, season_id=None):
+    """Count distinct episode numbers per season, even across overlapping editions.
+
+    The running end of earlier ranges lets each file contribute only the new
+    part of its interval. Keep the window limited to the displayed titles.
+    """
+    if not show_ids:
+        return {}
+    first = MediaFile.episode_number
+    last = case((MediaFile.episode_end > first, MediaFile.episode_end), else_=first)
+    previous = func.max(last).over(partition_by=Season.id, order_by=(first, MediaFile.id), rows=(None, -1))
+    query = (select(Season.show_id, Season.id.label("season_id"), first.label("start_number"),
+                    last.label("end_number"), previous.label("covered"), MediaFile.has_issues)
+             .join(MediaFile, MediaFile.season_id == Season.id)
+             .where(Season.show_id.in_(show_ids), MediaFile.user_id == user_id))
+    if season_id is not None:
+        query = query.where(Season.id == season_id)
+    spans = query.subquery().c
+    added = case(
+        (spans.start_number.is_(None), 0),
+        (spans.covered >= spans.end_number, 0),
+        (spans.covered >= spans.start_number, spans.end_number - spans.covered),
+        else_=spans.end_number - spans.start_number + 1,
+    )
+    rows = await db.execute(select(spans.show_id, spans.season_id, func.sum(added).label("episodes"),
+                                   func.count().label("files"), func.count().filter(spans.has_issues).label("issues"))
+                            .group_by(spans.show_id, spans.season_id))
+    result = {}
+    for row in rows:
+        result.setdefault(row.show_id, {})[row.season_id] = row
+    return result
+
+
 @router.get("/shows", response_model=ShowListResponse)
 async def list_shows(
     current_user: Annotated[User, Depends(get_current_user)],
@@ -319,14 +352,6 @@ async def list_shows(
         select(Season.show_id, func.count(Season.id).label("season_count"))
         .join(Show, Show.id == Season.show_id)
         .where(Show.user_id == current_user.id)
-        .group_by(Season.show_id)
-        .subquery()
-    )
-    episode_count_sq = (
-        select(Season.show_id, func.count(MediaFile.id).label("episode_count"))
-        .join(MediaFile, MediaFile.season_id == Season.id)
-        .join(Show, Show.id == Season.show_id)
-        .where(Show.user_id == current_user.id, MediaFile.user_id == current_user.id)
         .group_by(Season.show_id)
         .subquery()
     )
@@ -373,13 +398,11 @@ async def list_shows(
         select(
             Show,
             func.coalesce(season_count_sq.c.season_count, 0).label("season_count"),
-            func.coalesce(episode_count_sq.c.episode_count, 0).label("episode_count"),
             func.coalesce(season_issues_sq.c.season_issues, 0).label("season_issues"),
             func.coalesce(direct_file_count_sq.c.direct_file_count, 0).label("direct_file_count"),
             func.coalesce(direct_issues_sq.c.direct_issues, 0).label("direct_issues"),
         )
         .outerjoin(season_count_sq, season_count_sq.c.show_id == Show.id)
-        .outerjoin(episode_count_sq, episode_count_sq.c.show_id == Show.id)
         .outerjoin(season_issues_sq, season_issues_sq.c.show_id == Show.id)
         .outerjoin(direct_file_count_sq, direct_file_count_sq.c.show_id == Show.id)
         .outerjoin(direct_issues_sq, direct_issues_sq.c.show_id == Show.id)
@@ -411,19 +434,16 @@ async def list_shows(
     total = await db.scalar(count_query) or 0
 
     # Pagination
-    query = query.order_by(Show.title).offset((page - 1) * page_size).limit(page_size)
+    query = query.order_by(Show.title, Show.id).offset((page - 1) * page_size).limit(page_size)
 
     result = await db.execute(query)
     rows = result.all()
 
     show_responses = []
-    for row in rows:
-        show = row[0]
-        season_count = row[1]
-        episode_count = row[2]
-        s_issues = row[3]
-        direct_files = row[4]
-        d_issues = row[5]
+    totals = await _season_totals(db, current_user.id, [row[0].id for row in rows if row[1]])
+    for show, season_count, s_issues, direct_files, d_issues in rows:
+        seasons = totals.get(show.id, {}).values()
+        episode_count = sum(s.episodes for s in seasons)
 
         show_responses.append(
             ShowResponse(
@@ -436,7 +456,7 @@ async def list_shows(
                 thumb_url=artwork_url(show),
                 season_count=season_count,
                 episode_count=episode_count,
-                file_count=direct_files,
+                file_count=direct_files + sum(s.files for s in seasons),
                 issues_count=s_issues + d_issues,
                 created_at=show.created_at,
                 updated_at=show.updated_at,
@@ -505,36 +525,18 @@ async def get_show(
     total_episode_count = 0
     total_season_issues = 0
 
-    season_ids = [s.id for s in show.seasons]
-    season_counts = {}
-    if season_ids:
-        count_result = await db.execute(
-            select(
-                MediaFile.season_id,
-                func.count(MediaFile.id).label("episode_count"),
-                func.count(MediaFile.id).filter(MediaFile.has_issues == True).label("issues_count"),
-            )
-            .where(
-                MediaFile.season_id.in_(season_ids),
-                MediaFile.user_id == current_user.id,
-            )
-            .group_by(MediaFile.season_id)
-        )
-        for row in count_result.all():
-            season_counts[row[0]] = {"episodes": row[1], "issues": row[2]}
-
+    season_counts = (await _season_totals(db, current_user.id, [show.id])).get(show.id, {})
     for season in sorted(show.seasons, key=lambda s: s.season_number):
-        counts = season_counts.get(season.id, {"episodes": 0, "issues": 0})
-        season_responses.append(
-            SeasonResponse(
-                id=season.id,
-                season_number=season.season_number,
-                episode_count=counts["episodes"],
-                issues_count=counts["issues"],
-            )
-        )
-        total_episode_count += counts["episodes"]
-        total_season_issues += counts["issues"]
+        counts = season_counts.get(season.id)
+        season_responses.append(SeasonResponse(
+            id=season.id,
+            season_number=season.season_number,
+            episode_count=counts.episodes if counts else 0,
+            issues_count=counts.issues if counts else 0,
+        ))
+        if counts:
+            total_episode_count += counts.episodes
+            total_season_issues += counts.issues
 
     # Build direct file responses (movies — files linked via show_id, no season)
     direct_files = [mf for mf in show.media_files if mf.season_id is None]
@@ -551,7 +553,7 @@ async def get_show(
         thumb_url=artwork_url(show),
         season_count=len(season_responses),
         episode_count=total_episode_count,
-        file_count=len(media_file_responses),
+        file_count=len(media_file_responses) + sum(s.files for s in season_counts.values()),
         issues_count=total_season_issues + direct_issues,
         created_at=show.created_at,
         updated_at=show.updated_at,
@@ -594,12 +596,8 @@ async def update_show(
     season_count = await db.scalar(
         select(func.count(Season.id)).where(Season.show_id == show.id)
     ) or 0
-    episode_count = await db.scalar(
-        select(func.count(MediaFile.id)).join(Season).where(
-            Season.show_id == show.id,
-            MediaFile.user_id == current_user.id,
-        )
-    ) or 0
+    seasons = (await _season_totals(db, current_user.id, [show.id])).get(show.id, {}).values()
+    episode_count = sum(s.episodes for s in seasons)
     file_count = await db.scalar(
         select(func.count(MediaFile.id)).where(
             MediaFile.show_id == show.id,
@@ -628,7 +626,7 @@ async def update_show(
         thumb_url=artwork_url(show),
         season_count=season_count,
         episode_count=episode_count,
-        file_count=file_count,
+        file_count=file_count + sum(s.files for s in seasons),
         issues_count=issues_count,
         created_at=show.created_at,
         updated_at=show.updated_at,
@@ -666,12 +664,13 @@ async def get_season(
     media_files = [
         _build_media_file_response(mf)
         for mf in sorted(season.media_files, key=lambda m: m.episode_number or 0)
+        if mf.user_id == current_user.id
     ]
-
+    counts = (await _season_totals(db, current_user.id, [show_id], season.id)).get(show_id, {}).get(season.id)
     return SeasonDetailResponse(
         id=season.id,
         season_number=season.season_number,
-        episode_count=len(media_files),
+        episode_count=counts.episodes if counts else 0,
         issues_count=sum(1 for mf in media_files if mf.has_issues),
         media_files=media_files,
     )
