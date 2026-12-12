@@ -113,3 +113,29 @@ async def test_manager_redirect_does_not_forward_credentials(queue, monkeypatch)
         json=dict(api_key=KEY, root="/library", location_id=queue.location.id))
     assert len(requests) == 1 and response.status_code == 502
     assert KEY not in response.text and "first.invalid" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_changing_title_type_replaces_only_its_previous_manager_link(queue, monkeypatch):
+    queue.app.include_router(managers.router, prefix="/api/settings")
+    folder = queue.source.parent / "Title"
+    folder.mkdir()
+    queue.source.rename(folder / "episode.mkv")
+    await enqueue_scan(queue)
+    await execute_next(queue)
+    async with queue.sessions() as db:
+        title_id = await db.scalar(select(Show.id))
+    show = URL + "/title/" + str(title_id)
+    config = dict(api_key=KEY, root="/library", location_id=queue.location.id)
+    for service, category, external in (("radarr", "movie", 90), ("sonarr", "tv", 91)):
+        async with queue.sessions() as db:
+            (await db.get(Show, title_id)).base_media_type = category
+            await db.commit()
+        with monkeypatch.context() as scope:
+            requests = []
+            mock_api(scope, service, requests)
+            assert (await queue.client.put(URL + "/" + service, json=config)).status_code == 200
+            assert (await queue.client.get(show)).json() == {"service": service}
+            assert (await queue.client.post(show + "/refresh")).status_code == 200
+            assert (await queue.client.get(show)).json()["external_id"] == external
+            assert not any(r.url.path.endswith("/42") for r in requests)

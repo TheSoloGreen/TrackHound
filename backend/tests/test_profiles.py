@@ -62,3 +62,13 @@ async def test_profiles_crud_precedence_reevaluation_and_isolation(catalog):
     await execute_next(catalog)
     assert (await cached_file(catalog)).profile_snapshot is None
     assert not (await cached_file(catalog)).has_issues
+
+
+def test_trusted_profile_roundtrips_with_reserved_unknown_language():
+    from app.core.analyzer import KNOWN_LANGUAGE_CODES
+    languages = sorted(KNOWN_LANGUAGE_CODES)[:50]
+    with pytest.raises(ValueError, match="49 languages"):
+        ProfileRules(name="Full", keep_languages=languages)
+    profile = ProfileRules(name="Max", keep_languages=languages[:49])
+    assert len(profile.keep_languages) == 50
+    assert ProfileRules.model_validate(profile.model_dump()) == profile

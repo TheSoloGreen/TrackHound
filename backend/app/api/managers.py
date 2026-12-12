@@ -150,8 +150,17 @@ async def refresh_title(show_id: int, user: Account, db: Database):
             raise HTTPException(409, "Library changed during refresh. Retry on the current title.")
         connection, _, saved, _ = current
         if not saved:
-            saved = ManagedTitle(show_id=show_id, connection_id=connection.id)
-            db.add(saved)
+            # The title may have changed between movie and TV. Never reuse
+            # remote IDs across providers, even when both map the same path.
+            saved = await db.get(ManagedTitle, show_id)
+            if saved is None:
+                saved = ManagedTitle(show_id=show_id, connection_id=connection.id)
+                db.add(saved)
+            else:
+                previous = await db.get(ManagerConnection, saved.connection_id)
+                if not previous or previous.user_id != uid:
+                    raise HTTPException(409, "Manager mapping changed. Review your connections.")
+                saved.connection_id = connection.id
         saved.remote_id, saved.external_id, saved.snapshot = remote, external, snapshot
         saved.refreshed = datetime.now(timezone.utc).replace(tzinfo=None)
         await db.commit()

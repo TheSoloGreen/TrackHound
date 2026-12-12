@@ -35,6 +35,8 @@ class ProfileRules(BaseModel):
             result.append(code or "und")
         if info.field_name == "keep_languages":
             result.append("und")
+            if len(set(result)) > 50:
+                raise ValueError("Keep at most 49 languages plus unknown audio (und).")
         return list(dict.fromkeys(result))
 
     @field_validator("default_language")
