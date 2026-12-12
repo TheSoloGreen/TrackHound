@@ -19,7 +19,7 @@ WORKDIR /app
 
 # Install Python dependencies
 COPY backend/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --require-hashes -r requirements.txt && pip check
 
 # Copy backend code
 COPY LICENSE ./LICENSE

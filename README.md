@@ -159,7 +159,7 @@ python -m venv venv
 source venv/bin/activate  # or `venv\Scripts\activate` on Windows
 
 # Install dependencies
-pip install -r requirements.txt
+pip install --require-hashes -r requirements.txt
 
 # Install MediaInfo and MKVToolNix with your operating system's package manager.
 # The test suite also uses ffmpeg for its real MKV integration test.
@@ -191,7 +191,7 @@ npm run dev
 cd backend
 python -m venv venv
 source venv/bin/activate
-pip install -r requirements-dev.txt
+pip install --require-hashes -r requirements-dev.txt
 python -m pytest -q
 
 # Frontend production build
@@ -204,6 +204,25 @@ The GitHub Actions workflow runs both checks on pushes and pull requests to `mas
 It also exercises real MKV editing, validates both Compose configurations, and
 checks production container startup and health before publishing an image. Local
 test runs skip the real MKV test if ffmpeg or MKVToolNix is unavailable.
+
+### Updating Python dependencies
+
+Use a clean Python 3.11+ environment. Runtime dependencies live in
+`backend/requirements.in`. Tests include the same inputs and constrain them
+to the production lock. From `backend` with uv 0.13.14, regenerate both files
+in order. Omit `--upgrade` to preserve unrelated pins or replace it with
+`--upgrade-package NAME` for a focused update.
+
+```sh
+uv pip compile requirements.in --python-version 3.11 --universal --no-python-downloads --generate-hashes --no-header --no-annotate --upgrade -o requirements.txt
+uv pip compile requirements-dev.in --python-version 3.11 --universal --no-python-downloads --generate-hashes --no-header --no-annotate --upgrade -o requirements-dev.txt
+python -m pip install --require-hashes -r requirements-dev.txt
+python -m pip check
+python -m pytest -q
+```
+
+Dependabot checks for updates weekly. Review both locks together, including
+transitive changes. Run the container smoke checks before merging an update.
 
 ## Configuration
 
