@@ -154,3 +154,24 @@ async def test_structured_codes_drive_dashboard_list_and_export_after_wording_ch
         assert records[0]["issue_codes"] == "NO_DEFAULT"
         other = await media.list_media_files(NS(id=999), db, page=1, page_size=25, issue_category="preferred_not_default")
         assert other.total == 0
+
+
+@pytest.mark.asyncio
+async def test_verifying_a_language_invalidates_an_otherwise_safe_removal(scanned_file, monkeypatch):
+    db, user, mf, source = scanned_file
+    editable(monkeypatch, source)
+    plan = await media.plan_media_file_audio_tracks(mf.id, user, db, keep_track_indices=[0, 2])
+    assert not plan.warnings
+    mf.audio_tracks[1].verified_language = "en"
+    await db.flush()
+    current = await media.plan_media_file_audio_tracks(mf.id, user, db, keep_track_indices=[0, 2])
+    assert not current.warnings and current.last_scanned == plan.last_scanned
+    assert current.policy_revision != plan.policy_revision
+    with patch.object(media, "remove_unwanted_audio_tracks") as remove:
+        for revision in (plan.policy_revision, None):
+            with pytest.raises(HTTPException) as stale:
+                await media.remove_media_file_audio_tracks(mf.id, AudioTrackRemovalRequest(
+                    keep_track_indices=[0, 2], expected_last_scanned=plan.last_scanned,
+                    expected_policy_revision=revision, acknowledge_policy_warnings=True), user, db)
+            assert stale.value.status_code == 409
+        remove.assert_not_called()

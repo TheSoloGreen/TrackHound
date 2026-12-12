@@ -831,7 +831,7 @@ async def plan_media_file_audio_tracks(
         keep_track_indices=sorted(set(keep_track_indices)),
         required_languages=sorted(required),
         warnings=removal_warnings(engine, tracks, keep_track_indices, is_anime),
-        policy_revision=policy_revision(engine, engine.keep_languages, is_anime),
+        policy_revision=policy_revision(engine, engine.keep_languages, is_anime, tracks),
     )
 
 
@@ -867,9 +867,12 @@ async def remove_media_file_audio_tracks(
     engine = (await load_policies(db, current_user.id)).resolve(mf.file_path, mf.show_id)
     is_anime = bool(mf.show and mf.show.is_anime)
     saved_keep_languages = engine.keep_languages
-    revision = policy_revision(engine, saved_keep_languages, is_anime)
+    revision = policy_revision(engine, saved_keep_languages, is_anime, track_dicts)
+    if (keep_track_indices is not None and not request.expected_policy_revision
+            and any(t["verified_language"] for t in track_dicts)):
+        raise HTTPException(409, "Review the current verified languages before selecting tracks.")
     if request.expected_policy_revision is not None and request.expected_policy_revision != revision:
-        raise HTTPException(status_code=409, detail="Audio preferences changed. Refresh the removal plan and review it again.")
+        raise HTTPException(status_code=409, detail="Audio preferences changed or track languages were reviewed. Refresh the removal plan and review it again.")
     if keep_track_indices is not None or request.expected_last_scanned is not None:
         _require_current_selection(mf, request.expected_last_scanned)
     if keep_track_indices is None:

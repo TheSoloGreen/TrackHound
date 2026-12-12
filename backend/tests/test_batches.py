@@ -86,3 +86,22 @@ async def test_batch_keeps_untagged_audio_reserves_space_and_records_recovery(qu
     assert len(REAL_ANALYZE(scanner.AudioAnalyzer(), str(queue.source))["audio_tracks"]) == 2
     history = (await queue.client.get("/api/jobs/edits/history")).json()["items"]
     assert history[0]["job"] == result.id and history[0]["backup"] == row["backup"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("title", ["Director commentary", "Audio description"])
+async def test_removal_skips_files_that_would_lose_all_main_audio(queue, monkeypatch, title):
+    from app.api import media
+    monkeypatch.setattr(media_access, "MEDIA_ROOT", queue.source.parent)
+    monkeypatch.setattr(media, "_require_editable_current_file", lambda *_: None)
+    monkeypatch.setattr(scanner.AudioAnalyzer, "analyze", lambda *_: {
+        "container": "Matroska", "audio_tracks": [
+            {"index": 0, "language": "fr", "language_raw": "fra"},
+            {"index": 1, "language": "en", "language_raw": "eng", "is_default": True, "title": title}]})
+    await enqueue_scan(queue)
+    await execute_next(queue)
+    selection = dict(filters={}, action="remove")
+    plan = (await queue.client.post(PLAN, json=selection)).json()
+    assert plan["ready"] == 0 and "main audio" in plan["items"][0]["skip"]
+    assert (await queue.client.post(QUEUE, json=approval(selection, plan))).status_code == 409
+    assert await queue.manager.claim() is None

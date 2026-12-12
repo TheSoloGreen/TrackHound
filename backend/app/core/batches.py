@@ -64,8 +64,8 @@ def inspect(file, policy, selection):
     from app.api.media import _require_editable_current_file
     path, action = Path(file.file_path), selection.action
     anime = bool(file.show and file.show.is_anime)
-    revision = policy_revision(policy, policy.keep_languages, anime)
     tracks = sorted((track_evidence(t) for t in file.audio_tracks), key=lambda t: t["index"])
+    revision = policy_revision(policy, policy.keep_languages, anime, tracks)
     row = dict(id=file.id, path=str(path), size=file.file_size, scanned=file.last_scanned.isoformat(),
                policy=revision, required=sorted(policy.required_languages(anime)), action=action,
                tracks=[dict(t, role=audio_role(t)) for t in tracks], backup=None, warnings=[])
@@ -103,6 +103,8 @@ def inspect(file, policy, selection):
         row["remove"] = [t["index"] for t in tracks if t["index"] not in keep]
         if not keep or not row["remove"]:
             return skip("No safe tracks to remove.")
+        if not any(t["index"] in keep and audio_role(t) == "main" for t in tracks):
+            return skip("No main audio would remain. Review individually.")
         sizes = [estimate(file.duration_ms, t["bitrate"], file.file_size)
                  for t in tracks if t["index"] not in keep]
         row["estimated_bytes"] = sum(sizes) if all(sizes) and sum(sizes) <= file.file_size else None
