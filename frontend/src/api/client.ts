@@ -1,5 +1,5 @@
 import axios from 'axios'
-import type { FileFilters, SavedView, ProfileRules, ReviewProfile } from '../types'
+import type { BatchPlan, BatchSelection, FileFilters, SavedView, ProfileRules, ReviewProfile } from '../types'
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || ''
 
@@ -53,7 +53,7 @@ export const authApi = {
 // Scan API
 export const jobsApi = {
   changes: (id: number, state: string, offset: number) => api.get('/api/jobs/' + id + '/changes', { params: { state, offset } }),
-  history: (offset: number) => api.get('/api/jobs/edits/history', { params: { offset } }),
+  history: (offset: number, job_id?: number) => api.get('/api/jobs/edits/history', { params: { offset, job_id } }),
   review: (id: number) => api.get('/api/jobs/edits/' + id + '/review'),
   restore: (id: number, key: string) => api.post('/api/jobs/edits/' + id + '/restore', { key, confirm: true }),
   list: (offset = 0) => api.get('/api/jobs', { params: { offset, limit: 50 } }),
@@ -76,6 +76,9 @@ export const scanApi = {
 
 // Media API
 export const mediaApi = {
+  batchPlan: (selection: BatchSelection) => api.post<BatchPlan>('/api/media/batch/plan', selection),
+  queueBatch: (selection: BatchSelection, key: string) =>
+    api.post<{ id: number }>('/api/media/batch/queue', { selection, key, confirm: true }),
   getCapabilities: () => api.get('/api/media/capabilities'),
   getStats: () => api.get('/api/media/stats'),
   getShows: (params?: { page?: number; page_size?: number; media_type?: string; is_anime?: boolean; has_issues?: boolean; search?: string }) =>

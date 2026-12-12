@@ -71,11 +71,11 @@ export interface DirectoryBrowseResponse {
 
 export interface Job {
   id: number
-  kind: 'scan' | 'rescan_file' | 'rescan_show' | 'default_audio' | 'remove_audio' | 'language_tag' | 'restore' | 'reevaluate'
+  kind: 'scan' | 'rescan_file' | 'rescan_show' | 'default_audio' | 'remove_audio' | 'language_tag' | 'batch' | 'restore' | 'reevaluate'
   target_file_id?: number | null
   target_show_id?: number | null
   status: 'queued' | 'running' | 'completed' | 'completed_with_errors' | 'cancelled' | 'failed' | 'interrupted' | 'superseded'
-  progress: { files_scanned?: number; files_total?: number; current_file?: string; errors?: string[]; warnings?: string[] }
+  progress: { items?: { id: number; path: string; state: string; message?: string }[]; files_scanned?: number; files_total?: number; current_file?: string; errors?: string[]; warnings?: string[] }
   result: { changes?: Record<string, number>; incremental?: boolean; locations?: string[]; message?: string; file_id?: number; backup_path?: string; reevaluated?: number; unchanged?: number; needs_scan?: number; policy_revision?: string }
   error: string | null
   cancel_requested: boolean
@@ -297,4 +297,26 @@ export interface ReviewProfile extends ProfileRules {
   id: number
   location_ids: number[]
   show_ids: number[]
+}
+
+export type BatchSelection = {
+  filters: FileFilters
+  ids?: number[]
+  action: 'rescan' | 'default' | 'remove'
+  language?: string
+}
+
+export type BatchPlan = {
+  key: string
+  ready: number
+  skipped: number
+  backup_bytes: number
+  enough_space: boolean
+  volumes: { folder: string; free: number; required: number }[]
+  items: {
+    id: number; path: string; size: number; skip?: string; backup?: string
+    keep?: number[]; remove?: number[]; required: string[]; warnings: string[]; target?: number
+    tracks: { index: number; language: string | null; language_raw: string | null; is_default: boolean;
+      role: string; title?: string; codec?: string; channels?: number }[]
+  }[]
 }

@@ -65,8 +65,11 @@ async def cancel_job(job_id: int, current_user: Annotated[User, Depends(get_curr
 @router.get("/edits/history")
 async def edit_history(current_user: Annotated[User, Depends(get_current_user)],
                        db: Annotated[AsyncSession, Depends(get_db)],
-                       offset: int = Query(0, ge=0)):
-    entries = (await db.scalars(select(EditRecord).where(EditRecord.user_id == current_user.id)
+                       offset: int = Query(0, ge=0), job_id: int | None = None):
+    filters = [EditRecord.user_id == current_user.id]
+    if job_id is not None:
+        filters.append(EditRecord.job_id == job_id)
+    entries = (await db.scalars(select(EditRecord).where(*filters)
         .order_by(EditRecord.id.desc()).offset(offset).limit(26))).all()
     return {"more": len(entries) > 25, "items": [
         {"id": row.id, "job": row.job_id, "path": row.path, "stage": row.stage, "kind": row.kind,

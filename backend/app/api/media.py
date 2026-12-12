@@ -48,6 +48,8 @@ from app.core.plex_connector import artwork_connector, PlexArtworkError
 from app.models.schemas import LanguageReviewRequest
 
 router = APIRouter()
+from app.api.batches import router as batch_router
+router.include_router(batch_router)
 router.include_router(language_router)
 
 from app.core.analyzer import ANALYSIS_VERSION, AudioAnalyzer, AudioAnalysisError, require_successful_analysis
@@ -234,6 +236,8 @@ def _require_editable_current_file(mf: MediaFile, operation: Literal["default", 
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=reason)
     try:
         stat = Path(mf.file_path).stat()
+        if mf.source_identity and mf.source_identity != [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns]:
+            raise HTTPException(status_code=409, detail="The file has changed since its last scan. Rescan before editing.")
     except OSError as exc:
         raise HTTPException(status_code=409, detail="The media file is unavailable. Rescan before editing.") from exc
     if stat.st_size != mf.file_size or datetime.fromtimestamp(stat.st_mtime) != mf.last_modified:

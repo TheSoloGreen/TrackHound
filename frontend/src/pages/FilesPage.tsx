@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
+import BatchReview from '../components/BatchReview'
 import ReviewFilters, { extraFilters } from '../components/ReviewFilters'
 import { ProfileSummary } from '../components/Profiles'
 import VerifyLanguage from '../components/VerifyLanguage'
@@ -126,6 +127,10 @@ export default function FilesPage() {
     queryFn: async () => (await mediaApi.getFiles({ ...filters, page, page_size: 25 })).data,
   })
 
+  const [batch, setBatch] = useState(false)
+  const [checked, setChecked] = useState<number[] | null>([])
+  const scope = JSON.stringify(filters)
+  useEffect(() => { setChecked([]); setBatch(false) }, [scope])
   const expandedMediaFile = data?.items.find((file) => file.id === expandedFile)
   const previewKeepIndices = expandedMediaFile ? trackKeepSelections[`${expandedMediaFile.id}:${expandedMediaFile.last_scanned}`] : undefined
   const { data: removalPlan, isFetching: planLoading, error: planError } = useQuery<AudioTrackRemovalPlan>({
@@ -289,7 +294,14 @@ export default function FilesPage() {
           <button onClick={() => setParams({})} className="text-sm text-orange-600 px-2">Clear filters</button>}
       </div>
 
-      <ReviewFilters filters={{ ...filters, search: searchDraft || undefined }} />
+      <div className="flex flex-wrap gap-2 items-start">
+        <div className="flex-1 min-w-0"><ReviewFilters filters={{ ...filters, search: searchDraft || undefined }} /></div>
+        <button className="secondary text-sm" aria-expanded={batch} onClick={() => { setChecked([]); setBatch(!batch) }}>
+          {batch ? 'Exit selection' : 'Select files'}
+        </button>
+      </div>
+      {batch && data && <BatchReview key={scope} filters={filters} checked={checked} select={setChecked} total={data.total}
+        done={id => { setBatch(false); setChecked([]); setQueuedJob(id) }} />}
 
       {/* Error message */}
       {error && (
@@ -331,6 +343,9 @@ export default function FilesPage() {
                   >
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2">
+                        {batch && <input type="checkbox" aria-label={'Select ' + file.filename} disabled={checked === null}
+                          checked={checked === null || checked.includes(file.id)} onClick={e => e.stopPropagation()}
+                          onChange={e => setChecked(e.target.checked ? [...(checked ?? []), file.id] : checked?.filter(id => id !== file.id) ?? [])} />}
                         <FileVideo className="w-5 h-5 text-gray-400 flex-shrink-0" />
                         <button type="button" aria-label={`Audio details for ${file.filename}`} aria-expanded={expandedFile === file.id}
                           aria-controls={`file-details-${file.id}`}

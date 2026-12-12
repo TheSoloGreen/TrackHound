@@ -188,3 +188,28 @@ it('verifies a language without writing media or opening a tag preview', async (
   expect(preview).not.toHaveBeenCalled()
   expect(write).not.toHaveBeenCalled()
 })
+
+it('requires a fresh batch preview for the current selection before queuing', async () => {
+  vi.spyOn(mediaApi, 'getCapabilities').mockResolvedValue({ data: { set_default_audio: false, remove_audio_tracks: false } } as never)
+  const preview = vi.spyOn(mediaApi, 'batchPlan').mockResolvedValue({data: {
+    key: 'reviewed', ready: 1, skipped: 0, enough_space: true, volumes: [],
+    items: [{ id: 1, path: '/media/movie.mkv', size: 1024, warnings: [] }],
+  }} as never)
+  const queue = vi.spyOn(mediaApi, 'queueBatch').mockResolvedValue({data: { id: 26 }} as never)
+  renderWithClient(<MemoryRouter initialEntries={['/files?search=movie']}><FilesPage /></MemoryRouter>)
+  await userEvent.click(await screen.findByText('Select files'))
+  const checkbox = await screen.findByRole('checkbox', {name: 'Select movie.mkv'})
+  expect(screen.getByText('Preview actions')).toBeDisabled()
+  await userEvent.click(checkbox)
+  await userEvent.click(screen.getByText('Preview actions'))
+  expect(await screen.findByText('Confirm and queue 1 file')).toBeVisible()
+  expect(preview).toHaveBeenCalledWith(expect.objectContaining({ids: [1], action: 'rescan', filters: expect.objectContaining({search: 'movie'})}))
+  await userEvent.click(checkbox)
+  expect(screen.queryByText('Confirm and queue 1 file')).not.toBeInTheDocument()
+  expect(queue).not.toHaveBeenCalled()
+  await userEvent.selectOptions(screen.getByLabelText('Apply to'), 'all')
+  await userEvent.click(screen.getByText('Preview actions'))
+  await userEvent.click(await screen.findByText('Confirm and queue 1 file'))
+  expect(await screen.findByText(/Job #26 queued/)).toBeVisible()
+  expect(queue).toHaveBeenCalledWith(expect.objectContaining({ids: undefined}), 'reviewed')
+})
