@@ -5,13 +5,18 @@ and anime detection settings. Extensions are case insensitive and normalized to
 values such as `.mkv`. Invalid or empty extension lists are rejected. An empty
 folder keyword list disables folder-based anime detection.
 
-Incremental scans skip a file only when size and modification time match and its
-saved analysis version is current. Missing/untrusted historical analysis is probed
-again. Choose a full scan to reanalyze otherwise unchanged files after changing
-detection settings or when refreshing metadata. Changed audio-evaluation rules
-queue cached reevaluation in 0.5.0; that job never probes or edits media and uses
-the saved title classification. Manual anime changes immediately reevaluate the
-cached audio tracks and issue counts.
+## Choosing a scan
+
+**Start Scan** checks the selected enabled folders. It skips a file when the saved analysis version, size and modification time match, any saved device/inode identity still matches, and no new subtitle or Plex evidence requires a refresh. A new sidecar, a changed mapping or missing inventory needed for an active subtitle rule can trigger analysis even on an incremental run. Older rows may lack source identity. Use **Full scan** after upgrading, replacing media while preserving timestamps, or changing detection settings. File and title rescans address existing catalog entries.
+
+**Recheck saved results** uses the stored tracks and classification. Saving a profile assignment or issue rule also schedules cached reevaluation. It never launches MediaInfo, refreshes Plex, searches for sidecars or edits media. Manual title classification reevaluates saved evidence immediately. A title profile wins over the closest assigned enabled folder. Otherwise account preferences apply.
+
+### Languages and subtitles
+
+- The scanner reads metadata. It cannot listen to the file. A catalog verification changes the effective language, retains measured tags and records who reviewed it. A replacement or changed track signature can make the verification stale. A note alone has no effect on classification.
+- **Use Sub first** requires Japanese audio and English dialogue subtitles for anime under account preferences. English audio remains optional. **Missing English dub** requires known main audio with no English main track. No identifiable main track or an unresolved main language gives **Unknown** unless a known English main track is present. Commentary and audio description do not qualify as main audio.
+- Embedded text streams and adjacent nonempty `.srt`, `.ass`, `.ssa`, `.sup` and `.vtt` files are inventoried. The longest matching video stem wins. For example, `Blue.Extended.eng.srt` belongs to `Blue.Extended.mkv`. An untagged `Blue.srt` has unknown language. Symlinks are ignored for sidecars.
+- Check the recorded source, format, language, default, forced and SDH flags. Forced-only, commentary and signs/songs-only labels do not satisfy dialogue requirements. TrackHound does not inspect subtitle contents, validate timing or detect burned-in text. Unknown or unscanned evidence can require review.
 
 ## Classification
 
@@ -42,8 +47,9 @@ roots, a relative path must include the show folder and, where present, the seas
 folder as well as the filename, and identify only one Plex title. A generic
 `Season 01/E01.mkv` suffix cannot choose between unrelated shows. Flat show folders,
 specials, backslash paths, original titles, and title variants are supported as
-matching evidence. This is not configurable prefix mapping or server/library
-selection; those remain [#82](https://github.com/TheSoloGreen/TrackHound/issues/82).
+matching evidence.
+
+Choose the Plex server and libraries under **Settings → Integrations**. If more than one server is available, choose explicitly. Map each advertised root to an enabled TrackHound folder when the paths differ. Server identity scopes rating keys and artwork. Check the matching evidence on the file. A mapping change takes effect on the next scan.
 
 Colliding aliases are retained. A title/year hint can distinguish remakes; a
 fuzzy fallback is accepted only when a single Plex identity clears the matching
@@ -61,37 +67,27 @@ default fixing is enabled. Review the paths/title/year and rescan once identity
 is clear; full scans refresh unchanged records. There is no automatic unmerge or
 repair of previously misidentified records when the new lookup remains ambiguous.
 
-Episode matching also checks all media parts and refuses multiple matching episode
-identities. Episode ranges, absolute anime numbering, and reliable episode-metadata
-import remain [#68](https://github.com/TheSoloGreen/TrackHound/issues/68).
+### Episode numbers
+
+The filename parser recognizes season folders, `Specials`, `Season 00`, `S01E02`, `1x02`, `OVA 01` and absolute anime numbering such as `[Group] Blue - 123v2`. `S01E02-E05` represents episodes 2 through 5. A gap in a list like `S01E02E05` needs review. Years, resolutions and conflicting seasons can also be ambiguous.
+
+Consistent Plex media-part records can supply an episode title, season, number or contiguous range. Conflicting, incomplete or disjoint matches remain reviewable. The library counts distinct numbered episodes per season, including every number covered by a range. Overlapping editions count once. Unnumbered extras remain in the file inventory. File and issue totals count files.
 
 ## Missing files and partial scans
 
-A scan removes database records for genuinely missing paths only after every
-selected root was fully enumerated, every discovered file was processed, and no
-cancellation was requested. Failed probes, permission errors, partial directory
-enumeration, and changed/unmounted roots prevent reconciliation. Existing files
-excluded by the current extension filter stay indexed.
+A **manual** library scan removes missing catalog records only after all selected directories were enumerated and processed, their identities are rechecked, and the scan has not been cancelled. Failed probes, partial discovery, changed roots and I/O errors prevent cleanup. Paths still on disk stay indexed even if excluded by a new extension filter. Pending recovery records and adjacent `.bak` copies protect missing entries for review.
 
-Cleanup is scoped to the scanning user and selected directories, including proper
-directory boundaries. Dependent audio rows and empty seasons/shows are removed.
-This cleanup never deletes a media file from disk. Location counts reflect saved
-rows; the successful-scan timestamp advances only after reconciliation commits.
-Moving a file is represented by removing its old missing row and indexing its new
-path. Successful per-file results remain available after an interrupted scan.
+The scanner scopes cleanup by account and directory boundary. It removes associated tracks, empty seasons and empty titles. A moved file appears as a new path and a missing old path. The scanner never deletes the original from disk. Check that network shares are mounted before manual scanning. **Scheduled** scans report missing files in Jobs and keep them in the catalog until a successful manual scan. They never auto-fix defaults.
+
+The scanner ignores `.trackhound-` work directories and files, `.bak` copies and `.before-restore-` recovery files. Successful per-file results survive cancellation or failure. Folder counts reflect saved rows. The successful scan timestamp advances only after a complete run commits.
 
 ## Durable execution and retained results
 
-Scans, file/title rescans, and individual edits acknowledge a queued database-backed
-job with HTTP 202. One FIFO worker owns execution; requests return without waiting
-for the operation. Jobs retains active work and the latest 200 finished jobs per
-account, with a 100-active-job limit. Results include up to 50 errors and 50 warnings
-with complete message counts. The latest saved scan remains available after restart;
-per-file change history is separate work in [#78](https://github.com/TheSoloGreen/TrackHound/issues/78).
+Scan, rescan and media-action requests return HTTP 202 after queue admission. One FIFO worker runs per database. Each account can have 100 active jobs. Jobs retains the latest 200 finished jobs per account and the detailed file changes for up to 20 recent scans. Error and warning lists show up to 50 of each with the full counts.
 
-Queued jobs resume after restart. Work that was running is marked interrupted and
-is not automatically replayed. A second app process against the same catalog is
-rejected by a lifetime database/file lock; use one worker/container per catalog.
+Open **Jobs → Scan history** for additions, changes, missing paths, failures, skipped files, new and resolved issue codes and **English audio added**. The latter means a previously missing main English track is now available. It excludes newly discovered files and changes from unknown status. A missing file does not count as an issue resolution.
+
+Queued jobs normally resume on restart. Interrupted running jobs do not replay. A managed backup restored to a new database, or a process killed during backup, causes queued work and pending alerts to be cancelled for safety. Check the [recovery guide](OPERATIONS.md#managed-catalog-backups).
 
 Native analysis, Plex calls, and discovery run outside the request event loop.
 MediaInfo uses a disposable process with a 60-second deadline; scan cancellation
@@ -102,7 +98,7 @@ queued edits can be cancelled. Catalog resets/location changes are blocked durin
 that account's active work. Scan and job times are UTC and displayed consistently
 in the browser's local timezone.
 
-Remuxes retain an original `.bak` and refuse to overwrite it. Jobs records original default flags
+Reviewed UI remuxes and language tag edits retain an original `.bak` and refuse to overwrite it. Jobs records original default flags
 and offers reviewed recovery for eligible remuxes. See [Operations](OPERATIONS.md)
 for capacity and verification limits.
 Do not test writes or forced-restart recovery against irreplaceable media.

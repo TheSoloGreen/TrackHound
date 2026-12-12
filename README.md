@@ -1,45 +1,35 @@
 # TrackHound
 
-Media audio track scanner with optional Plex integration. Scans your media library to identify files missing preferred audio languages and flags issues based on customizable rules.
+TrackHound checks local movies and shows for audio and subtitle issues. See which anime gained an English dub, review uncertain tracks and keep the original tags intact. Plex, Sonarr and Radarr are optional.
 
-Release status and scope are tracked in the [implementation checkpoint](docs/IMPLEMENTATION_PROGRESS.md).
-Features described in a candidate branch are not available in an installed container
-until that code is merged, published, and deployed; check the running `/api/info`.
+[Release notes](CHANGELOG.md) · [Scan rules](docs/SCANNING.md) · [Backup and recovery](docs/OPERATIONS.md) · [Architecture and issue status](docs/IMPLEMENTATION_PROGRESS.md)
 
-## Features
+**Upgrading from 0.6.0?** Save the previous image, catalog and both keys first. Keep media mounted read-only during the upgrade. Check `/api/info` for `1.0.0` and the intended revision after recreating the container. A full scan fills in new episode, subtitle and file identity evidence.
 
-- **Multi-Location Scanning**: Scan media files across multiple NAS drives/mount points
-- **Durable Jobs**: Queued scans, rescans, and individual edits with saved progress, cancellation, and restart reporting
-- **Cached Policy Refresh**: Apply changed audio rules to saved analysis without rereading or editing media files
-- **Audio Track Analysis**: Extract detailed audio track information (language, codec, channels, bitrate)
-- **Flexible Sign-in**: Use a local username/password or optional Plex sign-in; connect Plex for metadata
-- **Anime Detection**: Automatically identify anime from Plex genres, folder names, or manual tagging
-- **Preference Rules**:
-  - Require English audio for non-anime content
-  - Require English dialogue subtitles for anime
-  - Require Japanese audio for anime
-  - Require dual audio (English + Japanese) for anime
-  - Check default audio track settings
-- **Issue Flagging**: Identify and flag files that don't meet your preferences
-- **Export**: Export results to CSV or JSON
-- **Optional MKV Editing**: Change default audio and remove selected tracks, with write access disabled until an administrator enables it
+## What you can do
 
-## Tech Stack
+| Goal | Where to go |
+| --- | --- |
+| Start a scan or see files that need attention | **Overview → Review issues** or **Start Scan** |
+| Find a new dub | **Jobs → Scan history → English audio added** |
+| Require different languages for a show or folder | **Settings → Profiles**, then assign the profile |
+| Filter by track, save a view or export evidence | **Files → More filters & saved views** and the export controls |
+| Verify a language after listening | Open a file and choose **Verify spoken language** |
+| Preview a batch or compare exact copies | **Files → Select files** or **Storage** |
+| Choose Plex libraries and map their paths | **Account → Server, libraries & folder mapping** |
+| Connect a manager or schedule read-only scans | **Settings → Integrations** or **Schedules** |
+| Run diagnostics, back up or reset the catalog | **Settings → Maintenance** |
+| Recover an eligible MKV backup | **Jobs → Edit history and backup recovery** |
 
-### Backend
-- FastAPI (Python async web framework)
-- SQLAlchemy with async support (SQLite or PostgreSQL)
-- pymediainfo for audio analysis
-- plexapi for Plex integration
-
-### Frontend
-- React 19 with TypeScript
-- Tailwind CSS with project-owned React components and Lucide icons
-- TanStack Query for state management
+**Access defaults to None.** Anyone who can reach the app in that mode has the shared owner's access. Keep it private. Enable **Settings → Sign-in → Require login** before sharing access. Media writes are disabled by default.
 
 ## Quick Start
 
-### Docker (Recommended)
+### Published image
+
+The stable image is `ghcr.io/thesologreen/trackhound:1.0.0`. For an existing installation, preserve `/app/data`, your keys, database settings, user permissions and media paths. See [upgrades and rollback](docs/OPERATIONS.md) before recreating it.
+
+### Build from source with Docker Compose
 
 ```bash
 # Clone the repository
@@ -75,21 +65,19 @@ and adds English to the languages kept in suggested edits. Saving queues a
 recheck of saved results. Once it finishes, run a normal scan to check older
 anime files for subtitles.
 
-On Overview, **Missing English dub** lists anime files without a tagged English
+On Overview, **Missing English dub** lists anime files without a known English
 main track, even if they pass all your rules. **Has English dub** lists files
 ready for a dubbed rewatch. **Dub unknown** separates ambiguous audio tags.
 These lists reflect your last scan and do not check online release schedules.
 
-TrackHound checks embedded subtitle metadata and matching SRT, ASS, SSA and VTT
-files such as Episode.en.srt and Episode.eng.sdh.ass. It skips forced tracks
-and signs-only labels. It cannot verify translation quality or detect subtitles
+TrackHound checks embedded subtitle metadata and matching SRT, ASS, SSA, SUP and VTT
+files such as Episode.en.srt and Episode.eng.sdh.ass. It lists forced tracks and signs-only labels separately from full dialogue. It cannot verify translation quality or detect subtitles
 burned into the picture.
 
 ### Authentication and shared access
 
 Authentication defaults to **None**. Open TrackHound to go directly to the shared
-library; no username, password, or Plex sign-in is needed. This also applies the
-first time an older installation upgrades to this version. Existing credentials
+library without a login. Upgrades keep the previously selected authentication mode. Older catalogs that predate authentication settings start in shared mode. Existing credentials
 and media records are retained. A single existing account keeps its library; on
 multi-user upgrades the first local account is used for shared access (or a new
 local account is created if there is no local account). Other catalogs are not
@@ -112,7 +100,7 @@ accounts. Local scanning works without a Plex connection.
 ### Confirming a container update
 
 The footer on every page, including Login, displays the running server's version
-and build revision, for example `TrackHound v0.5.0 · abc123def456`. Hover over the
+and build revision, for example `TrackHound v1.0.0 · abc123def456`. Hover over the
 label for the full revision. `/api/info` returns the same values without caching;
 `/api/health` also includes them. Published images embed the Git commit of the
 merged build, so successive builds are distinguishable even within one release.
@@ -120,7 +108,7 @@ Local builds show `development` unless you pass
 `docker build --build-arg BUILD_REVISION=$(git rev-parse HEAD) -t trackhound .`.
 
 Master builds publish `ghcr.io/thesologreen/trackhound:latest` and a commit-pinned
-`sha-<commit>` tag. Starting with the 0.5.0 release workflow, approved `vX.Y.Z`
+`sha-<commit>` tag. Approved `vX.Y.Z`
 Git tags publish a checked `ghcr.io/thesologreen/trackhound:X.Y.Z` image and GitHub
 release notes. A version tag is available only after its release workflow succeeds;
 bumping the app version alone does not publish it. See [release operations](docs/OPERATIONS.md#versioned-releases).
@@ -147,6 +135,12 @@ The production image refuses to start with default keys or keys shorter than 32
 characters. Existing installations should read the [upgrade and recovery notes](docs/OPERATIONS.md)
 before updating; preserve existing valid encryption keys.
 
+### Optional services
+
+Use **Account** to connect Plex and select a server. Choose the libraries to include, then match their roots to enabled TrackHound scan folders when paths differ. If multiple servers are available, choose one to enable enrichment. Local scanning continues when Plex is unavailable.
+
+For Sonarr and Radarr, configure the base address on the server and recreate the container. Under **Settings → Integrations**, enter the API key, the library root as seen by the manager, and the corresponding TrackHound folder. A title can then match by path, show quality and refresh its saved details. No manager search, download or delete requests are sent.
+
 ### Development Setup
 
 #### Backend
@@ -167,6 +161,8 @@ pip install --require-hashes -r requirements.txt
 # Copy environment file
 cp ../.env.example .env
 # Configure keys and ALLOWED_PLEX_USER_IDS as above.
+# Set CORS_ORIGINS=http://localhost:5173 for the Vite dev server.
+# Set CATALOG_BACKUP_DIR=./data/backups for a local data directory.
 
 # Run development server
 uvicorn app.main:app --reload
@@ -178,7 +174,7 @@ uvicorn app.main:app --reload
 cd frontend
 
 # Install dependencies
-npm install
+npm ci
 
 # Run development server
 npm run dev
@@ -197,13 +193,14 @@ python -m pytest -q
 # Frontend production build
 cd ../frontend
 npm ci
+npm test
 npm run build
 ```
 
 The GitHub Actions workflow runs both checks on pushes and pull requests to `master`.
 It also exercises real MKV editing, validates both Compose configurations, and
 checks production container startup and health before publishing an image. Local
-test runs skip the real MKV test if ffmpeg or MKVToolNix is unavailable.
+test runs skip native cases when the tools are missing. PostgreSQL tests require a separate disposable database. See the workflow for its test-only connection settings.
 
 ### Updating Python dependencies
 
@@ -252,7 +249,11 @@ writes disabled until you have backups and have tested disposable copies. See
 | `DATABASE_URL` | Database connection string | SQLite |
 | `ENVIRONMENT` | `production`, `development`, or `test`; Docker uses `production` | `development` outside Docker |
 | `SECRET_KEY` | Unique JWT signing key, at least 32 characters in production | Required in production |
-| `ENCRYPTION_KEY` | Key for stored Plex tokens; retain it across upgrades and restores | Required in production |
+| `ENCRYPTION_KEY` | Encrypts Plex tokens and manager keys. Retain across upgrades and restores | Required in production |
+| `SONARR_URL`, `RADARR_URL` | Optional manager base URLs without credentials or `/api/v3` | Unset |
+| `SCAN_WEBHOOK_URL`, `SCAN_WEBHOOK_TOKEN` | Fixed webhook URL and optional bearer credential | Unset |
+| `NTFY_URL`, `NTFY_TOKEN` | Full topic URL and optional bearer credential | Unset |
+| `CATALOG_BACKUP_DIR` | Dedicated persistent catalog backup folder outside media | `./data/backups` under the app directory |
 | `ALLOWED_PLEX_USER_IDS` | Comma-separated numeric Plex account IDs; when empty, a fresh database binds access to its first verified Plex account | Empty: first-user bootstrap/sole stored owner |
 | `MEDIA_WRITES_ENABLED` | Permit MKV edits when the tools and filesystem also allow them | `false` |
 | `CORS_ORIGINS` | Allowed CORS origins | `http://localhost:3000,http://localhost:5173` |
@@ -294,6 +295,10 @@ writing. Track removal starts with your saved keep-language preferences and asks
 you to review the exact tracks. It preserves the original as `<filename>.mkv.bak`
 and refuses to overwrite an existing backup. Default-audio changes edit the MKV
 in place and do not create that backup. See [recovery and editing limits](docs/OPERATIONS.md).
+
+### Before you change tracks
+
+**Verify in catalog** updates checks and dub status only. **Preview MKV tag change** and **Confirm MKV change** form a separate, opt-in physical operation. **Select files** lets you preview at most 100 files, including exact track choices and required space. Batch removal keeps the original as a `.bak`, protects unknown and default audio and skips selections that would introduce new policy issues. Review outcomes and recovery paths under Jobs.
 
 ## API Documentation
 

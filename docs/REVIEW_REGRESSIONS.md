@@ -1,6 +1,67 @@
 # Library review regression checks
 
-## 0.3.0 release-candidate verification
+## 1.0.0 release checklist
+
+Use a disposable database and media copies. Keep real credentials and production
+paths out of screenshots, fixtures and logs. Make a pre-upgrade backup, preserve
+both keys and record the current image digest. Follow [Operations](OPERATIONS.md)
+for stop, restore and rollback steps.
+
+### Read-only checks
+
+1. Verify `/api/info` and the footer show **1.0.0** and the intended revision.
+   Check the expected sign-in mode. In a new shared instance all reachable clients
+   act as owner. With login enabled, use two test accounts and verify that saved
+   views, files, exports, jobs, mappings and profile assignments are isolated.
+2. Run diagnostics and a full scan with writes disabled. Include a movie, a
+   special, `S01E01`, `S01E02-E03`, a second edition, an unnumbered extra and
+   an absolute-numbered episode. Verify distinct episode counts per season,
+   independent file counts and visible evidence for uncertain numbering.
+3. Include Japanese main audio, English commentary and a matching English
+   sidecar. Select **Use Sub first** and save. English commentary does not
+   satisfy the dub filter. Confirm **Missing English dub** still finds the
+   file even after dual-audio warnings disappear. Forced subtitles alone
+   should fail the dialogue requirement. A sidecar for a different edition
+   must not satisfy it.
+4. Save a named filter on Files. It should appear immediately and survive
+   reload. Verify URL navigation, exports and batch previews agree. At phone
+   width check the whole expanded filter panel, file details and Jobs.
+   Preview a metadata rescan and compare the per-file results with the plan.
+5. Assign profiles at folder and title level. Check precedence, the displayed
+   effective policy, pending counts and cached reevaluation. Verify a language,
+   confirm the measured tag remains visible, then replace a test copy and scan
+   again. The old verification should be stale.
+6. Add a local English main track to a previously undubbed fixture. Run a
+   library scan and check **Jobs → Scan history → English audio added**.
+   Run another incremental scan. Unchanged files should be skipped with no
+   duplicate change notice. Test an empty scheduled mount without losing rows.
+7. With mock services, verify Plex selection, conflicting matches, read-only
+   manager requests and stable external IDs. Confirm alerts omit paths and
+   credentials, retry failures and stop after account access is removed.
+8. Include an exact copy, an equal-size different file, a hard link and a `.bak`.
+   Only opt-in hashing should mark exact content matches. Inspect the storage
+   estimate and verify all files still exist.
+9. Back up SQLite and PostgreSQL independently, verify SHA-256 and restore each
+   to a clean target. A restored managed backup should cancel any queued
+   work. Confirm previous good copies survive failed backups and damaged
+   newer files. Verify the same encryption key can still read test credentials.
+
+### Physical edit checks on disposable MKVs
+
+Enable writes only for the test mount. Exercise an exact default, reviewed
+removal and a separately approved tag correction. A corrected verification
+must invalidate an earlier removal approval. Batches must keep unknown audio
+and skip a plan that would leave only commentary. Verify space checks and
+existing backup rejection. Restore a copy from Jobs and compare it to the
+original. Test interruption and recovery in isolation. Restore read-only
+mounts and disable writes afterwards.
+
+The [CI workflow](../.github/workflows/ci.yml) and [source roadmap](IMPLEMENTATION_PROGRESS.md)
+track automated coverage and delivery. The checks below record older upgrade
+paths and specific regressions. Use the version of the image being tested
+when repeating an older scenario.
+
+## 0.3.0 structured issue migration
 
 Back up the catalog and retain both deployment keys. Migration
 `0008_structured_issues` adds code-based issue records while preserving legacy
@@ -173,7 +234,7 @@ Automated coverage: `test_jobs.py` (SQLite/PostgreSQL, native queued edits in CI
 `test_probe_deadlines.py` (actual child termination/reaping), migration tests,
 and frontend `Jobs.test.tsx` plus the existing audio safety/regression suites.
 
-## 0.5.0 live test
+## 0.5.0 cached audio regression test
 
 Back up the catalog/keys first and keep media writes disabled. This checkpoint
 does not itself authorize a deployment, release tag, or production preference change.
