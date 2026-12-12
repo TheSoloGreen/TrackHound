@@ -1,5 +1,5 @@
 import axios from 'axios'
-import type { FileFilters } from '../types'
+import type { FileFilters, SavedView } from '../types'
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || ''
 
@@ -86,6 +86,9 @@ export const mediaApi = {
     api.patch(`/api/media/shows/${id}`, data),
   getSeason: (showId: number, seasonNumber: number) =>
     api.get(`/api/media/shows/${showId}/seasons/${seasonNumber}`),
+  views: () => api.get<SavedView[]>('/api/media/views'),
+  saveView: (name: string, filters: FileFilters) => api.post('/api/media/views', { name, filters }),
+  removeView: (id: number) => api.delete('/api/media/views/' + id),
   getFiles: (params?: FileFilters) => api.get('/api/media/files', { params }),
   exportFiles: (params?: FileFilters & { format?: 'csv' | 'json' }) => api.get('/api/media/files-export', { params, responseType: 'blob' }),
   updateLanguageReview: (id: number, note: string) => api.patch(`/api/media/files/${id}/language-review`, { note }),

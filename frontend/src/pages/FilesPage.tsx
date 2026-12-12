@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
+import ReviewFilters, { extraFilters } from '../components/ReviewFilters'
 import LanguageReview from '../components/LanguageReview'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Search, AlertTriangle, FileVideo, ChevronDown, ChevronUp, Download, RefreshCw, Trash2 } from 'lucide-react'
@@ -112,7 +113,9 @@ export default function FilesPage() {
     onError: showActionError,
   })
 
+  const extra = extraFilters(params)
   const filters = {
+    ...extra,
     search: debouncedSearch || undefined, has_issues: hasIssues, issue_category: issueCategory,
     media_type: mediaType, anime_filter: animeFilter, file_id: fileId,
   }
@@ -280,14 +283,16 @@ export default function FilesPage() {
           <option value="">All anime tracks</option>
           {Object.entries(animeFilters).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select>}
-        {(search || issueCategory || mediaType || hasIssues !== undefined) &&
-          <button onClick={() => update({ search: undefined, issue_category: undefined, anime_filter: undefined, media_type: undefined, has_issues: undefined, page: undefined })} className="text-sm text-orange-600 px-2">Clear filters</button>}
+        {(search || issueCategory || mediaType || hasIssues !== undefined || Object.values(extra).some(Boolean)) &&
+          <button onClick={() => setParams({})} className="text-sm text-orange-600 px-2">Clear filters</button>}
       </div>
+
+      <ReviewFilters filters={{ ...filters, search: searchDraft || undefined }} />
 
       {/* Error message */}
       {error && (
         <div className="p-4 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-lg">
-          <p className="text-sm text-red-700 dark:text-red-400">Failed to load files. Please try again.</p>
+          <p className="text-sm text-red-700 dark:text-red-400">{apiError(error, 'Failed to load files. Please try again.')}</p>
         </div>
       )}
 

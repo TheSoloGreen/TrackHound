@@ -1,6 +1,7 @@
 """Media API endpoints for querying shows, seasons, and files."""
 
 import asyncio
+from uuid import uuid4
 from datetime import datetime, timezone
 from pathlib import Path
 from math import ceil
@@ -39,6 +40,7 @@ from app.models.schemas import (
 from app.services.exporter import stream_files
 from fastapi.responses import StreamingResponse
 from app.core.issue_filters import issue_predicate
+from app.core.review import ANIME_FILTERS, FilePage, FileExport, FileCriteria, SavedView
 from app.core.artwork import artwork_reference, artwork_url
 from app.core.encryption import decrypt_value
 from app.core.plex_connector import artwork_connector, PlexArtworkError
@@ -63,56 +65,38 @@ from app.core.audio_fixer import (
 from app.models.schemas import AudioPreferences as AudioPreferencesSchema
 
 
-AnimeFilter = Literal["dub_missing", "dub_available", "dub_unknown", "sub_missing", "sub_unknown", "sub_unchecked"]
-ANIME_FILTERS = {
-    "dub_missing": MediaFile.dub_status == "missing",
-    "dub_available": MediaFile.dub_status == "available",
-    "dub_unknown": or_(MediaFile.dub_status.is_(None), MediaFile.dub_status == "unknown"),
-    "sub_missing": MediaFile.english_subtitles == "missing",
-    "sub_unknown": MediaFile.english_subtitles == "unknown",
-    "sub_unchecked": MediaFile.english_subtitles.is_(None),
-}
+def _owned_view(user_id):
+    return select(UserPreference).where(UserPreference.user_id == user_id,
+                                        UserPreference.key.startswith("review-view/"))
 
 
-def _build_media_file_filters(
-    current_user: User,
-    has_issues: Optional[bool] = None,
-    show_id: Optional[int] = None,
-    search: Optional[str] = None,
-    issue_category: Optional[IssueCategory] = None,
-    media_type: Optional[Literal["tv", "movie", "anime"]] = None,
-    file_id: Optional[int] = None,
-    anime_filter: Optional[AnimeFilter] = None,
-) -> list:
-    """Build shared media-file filters for list/export endpoints."""
-    filters = [MediaFile.user_id == current_user.id]
+@router.get("/views")
+async def review_views(current_user: Annotated[User, Depends(get_current_user)], db: Annotated[AsyncSession, Depends(get_db)]):
+    rows = await db.scalars(_owned_view(current_user.id).order_by(UserPreference.id))
+    return [dict(id=row.id, **SavedView.model_validate_json(row.value).model_dump(exclude_none=True)) for row in rows]
 
-    if has_issues is not None:
-        filters.append(MediaFile.has_issues == has_issues)
-    if show_id is not None:
-        filters.append(
-            or_(
-                MediaFile.season_id.in_(
-                    select(Season.id).where(
-                        Season.show_id == show_id,
-                        Season.show.has(Show.user_id == current_user.id),
-                    )
-                ),
-                MediaFile.show_id == show_id,
-            )
-        )
-    if search:
-        filters.append(MediaFile.filename.ilike(f"%{search}%"))
-    if issue_category:
-        filters.append(issue_predicate(issue_category))
-    if media_type:
-        filters.append(MediaFile.show.has(and_(Show.user_id == current_user.id, Show.media_type == media_type)))
-    if anime_filter:
-        filters.extend([MediaFile.show.has(and_(Show.user_id == current_user.id, Show.is_anime.is_(True))), ANIME_FILTERS[anime_filter]])
-    if file_id is not None:
-        filters.append(MediaFile.id == file_id)
 
-    return filters
+@router.post("/views", status_code=201)
+async def create_view(view: SavedView, current_user: Annotated[User, Depends(get_current_user)],
+                      db: Annotated[AsyncSession, Depends(get_db)]):
+    uid = current_user.id
+    if view.filters.location_id and not await db.scalar(select(ScanLocation.id).where(
+            ScanLocation.user_id == uid, ScanLocation.id == view.filters.location_id)):
+        raise HTTPException(404, "Folder not found.")
+    row = UserPreference(user_id=uid, key="review-view/" + uuid4().hex, value=view.model_dump_json())
+    db.add(row)
+    await db.flush()
+    return dict(id=row.id, **view.model_dump(exclude_none=True))
+
+
+@router.delete("/views/{view_id}")
+async def delete_view(view_id: int, current_user: Annotated[User, Depends(get_current_user)],
+                      db: Annotated[AsyncSession, Depends(get_db)]):
+    row = await db.scalar(_owned_view(current_user.id).where(UserPreference.id == view_id))
+    if not row:
+        raise HTTPException(404, "View not found.")
+    await db.delete(row)
+    return {"id": view_id}
 
 
 def _build_audio_track_responses(audio_tracks: list) -> list[AudioTrackResponse]:
@@ -736,37 +720,20 @@ async def get_season(
 
 
 @router.get("/files", response_model=MediaFileListResponse)
-async def list_media_files(
-    current_user: Annotated[User, Depends(get_current_user)],
-    db: Annotated[AsyncSession, Depends(get_db)],
-    page: int = Query(1, ge=1),
-    page_size: int = Query(50, ge=1, le=100),
-    has_issues: Optional[bool] = None,
-    show_id: Optional[int] = None,
-    search: Optional[str] = None,
-    issue_category: Optional[IssueCategory] = None,
-    media_type: Optional[Literal["tv", "movie", "anime"]] = None,
-    file_id: Optional[int] = None,
-    anime_filter: Optional[AnimeFilter] = None,
-):
-    """List media files with pagination and filters."""
-    filters = _build_media_file_filters(
-        current_user=current_user,
-        has_issues=has_issues,
-        show_id=show_id,
-        search=search,
-        issue_category=issue_category,
-        media_type=media_type,
-        file_id=file_id,
-        anime_filter=anime_filter,
-    )
+async def files_page(current_user: Annotated[User, Depends(get_current_user)],
+                     db: Annotated[AsyncSession, Depends(get_db)], params: Annotated[FilePage, Query()]):
+    return await list_media_files(current_user, db, **params.model_dump())
 
+
+async def list_media_files(current_user, db, page=1, page_size=50, **options):
+    criteria = FileCriteria(**options)
+    filters = criteria.predicates(current_user.id)
     query = select(MediaFile).options(selectinload(MediaFile.audio_tracks)).where(*filters)
 
     count_query = select(func.count()).select_from(query.subquery())
     total = await db.scalar(count_query) or 0
 
-    query = query.order_by(MediaFile.file_path).offset((page - 1) * page_size).limit(page_size)
+    query = query.order_by(*criteria.order()).offset((page - 1) * page_size).limit(page_size)
 
     result = await db.execute(query)
     files = result.scalars().all()
@@ -1050,35 +1017,19 @@ async def rescan_show_files(
 
 
 @router.get("/files-export")
-async def export_media_files(
-    current_user: Annotated[User, Depends(get_current_user)],
-    db: Annotated[AsyncSession, Depends(get_db)],
-    format: str = Query("csv", pattern="^(csv|json)$"),
-    has_issues: Optional[bool] = None,
-    show_id: Optional[int] = None,
-    search: Optional[str] = None,
-    issue_category: Optional[IssueCategory] = None,
-    media_type: Optional[Literal["tv", "movie", "anime"]] = None,
-    file_id: Optional[int] = None,
-    anime_filter: Optional[AnimeFilter] = None,
-):
-    """Export filtered media files in CSV or JSON format."""
-    filters = _build_media_file_filters(
-        current_user=current_user,
-        has_issues=has_issues,
-        show_id=show_id,
-        search=search,
-        issue_category=issue_category,
-        media_type=media_type,
-        file_id=file_id,
-        anime_filter=anime_filter,
-    )
+async def export_page(current_user: Annotated[User, Depends(get_current_user)],
+                      db: Annotated[AsyncSession, Depends(get_db)], params: Annotated[FileExport, Query()]):
+    return await export_media_files(current_user, db, **params.model_dump())
 
+
+async def export_media_files(current_user, db, format="csv", **options):
+    criteria = FileCriteria(**options)
+    filters = criteria.predicates(current_user.id)
     query = select(MediaFile).options(
         selectinload(MediaFile.audio_tracks),
         selectinload(MediaFile.show.and_(Show.user_id == current_user.id)),
         selectinload(MediaFile.season.and_(Season.show.has(Show.user_id == current_user.id))),
-    ).where(*filters).order_by(MediaFile.file_path, MediaFile.id)
+    ).where(*filters).order_by(*criteria.order())
     return StreamingResponse(
         stream_files(db, query, format),
         media_type="application/json" if format == "json" else "text/csv",

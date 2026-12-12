@@ -22,7 +22,27 @@ export const animeFilters = {
   sub_unchecked: 'Subtitles not checked',
 } as const
 export type AnimeFilter = keyof typeof animeFilters
-export interface FileFilters { anime_filter?: AnimeFilter; page?: number; page_size?: number; has_issues?: boolean; show_id?: number; search?: string; issue_category?: IssueCategory; media_type?: MediaType; file_id?: number }
+export interface FileFilters {
+  anime_filter?: AnimeFilter
+  page?: number
+  page_size?: number
+  has_issues?: boolean
+  show_id?: number
+  season_id?: number
+  search?: string
+  issue_category?: IssueCategory
+  media_type?: MediaType
+  file_id?: number
+  location_id?: number
+  language?: string
+  codec?: string
+  channels?: number
+  default_status?: string
+  sort?: string
+  direction?: string
+}
+
+export interface SavedView { id: number; name: string; filters: FileFilters }
 
 // Media type union
 export type MediaType = 'tv' | 'movie' | 'anime'

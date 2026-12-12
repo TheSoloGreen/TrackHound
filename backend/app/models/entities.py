@@ -156,7 +156,11 @@ class MediaFile(Base):
     """Media file model."""
 
     __tablename__ = "media_files"
-    __table_args__ = (UniqueConstraint("user_id", "file_path", name="uq_media_files_user_path"),)
+    __table_args__ = (
+        UniqueConstraint("user_id", "file_path", name="uq_media_files_user_path"),
+        Index("ix_files_owner_show", "user_id", "show_id"),
+        Index("ix_files_season", "season_id"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     user_id: Mapped[int] = mapped_column(
@@ -221,6 +225,7 @@ class AudioTrack(Base):
     """Audio track model."""
 
     __tablename__ = "audio_tracks"
+    __table_args__ = (Index("ix_audio_file_track", "media_file_id", "track_index"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     media_file_id: Mapped[int] = mapped_column(

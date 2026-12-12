@@ -86,7 +86,8 @@ async def reset_settings(
     async with jobs.job_manager.coordination:
         await db.commit()
         before = await load_user_settings(db, user_id)
-        await db.execute(delete(UserPreference).where(UserPreference.user_id == user_id))
+        await db.execute(delete(UserPreference).where(UserPreference.user_id == user_id,
+            UserPreference.key.in_(("audio_preferences", "anime_detection", "file_extensions"))))
         after = await load_user_settings(db, user_id)
         if evaluation_revision(before.audio_preferences) != evaluation_revision(after.audio_preferences):
             await jobs.job_manager.enqueue_locked(db, user_id, "reevaluate", reevaluation_payload(after))
