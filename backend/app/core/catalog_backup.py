@@ -16,7 +16,7 @@ from sqlalchemy.engine import make_url
 
 from app.backup import backup_sqlite
 from app.config import get_settings
-from app.core import media_access
+from app.core import media_access, schedules
 from app.models.entities import BackupPlan, CatalogBackup, InstanceSettings, Job
 
 DEFAULT_RETENTION = 7
@@ -133,7 +133,9 @@ async def run_due(manager, now):
         if not schedule or not schedule.next_run or not schedule.interval_days or schedule.next_run > now:
             return
         owner = await db.get(InstanceSettings, 1)
-        if not owner or await db.scalar(select(Job.id).where(Job.active_key == f"backup:{owner.owner_user_id}")):
+        if not owner or not await schedules.eligible(db, owner.owner_user_id):
+            return
+        if await db.scalar(select(Job.id).where(Job.active_key == f"backup:{owner.owner_user_id}")):
             return
         step = timedelta(days=schedule.interval_days)
         schedule.next_run += (1 + (now - schedule.next_run) // step) * step

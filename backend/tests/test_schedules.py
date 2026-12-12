@@ -110,3 +110,67 @@ def test_transport_has_fixed_target_no_redirects_and_optional_bearer(channel, mo
     assert client.request.call_count == 1
     assert client.request.call_args.kwargs["headers"]["Authorization"] == "Bearer synthetic"
     assert client.request.call_args.args == ("POST", "/topic")
+
+
+@pytest.mark.asyncio
+async def test_schedule_reports_missing_files_without_pruning_and_retains_edit_recovery(queue):
+    from app.models.entities import MediaFile, EditRecord
+    await enqueue_scan(queue)
+    assert (await execute_next(queue)).status == "completed"
+    queue.source.unlink()
+    async with queue.sessions() as db:
+        await queue.manager.enqueue(db, queue.user.id, "scan", dict(
+            location_ids=[queue.location.id], incremental=False, scheduled=True))
+    scan = await execute_next(queue)
+    assert scan.result["changes"]["missing"] == 1
+    assert scan.progress["files_removed"] == 0
+    async with queue.sessions() as db:
+        assert await db.scalar(select(MediaFile.id))
+        db.add(EditRecord(user_id=queue.user.id, job_id=123, path=str(queue.source),
+                          kind="remove_audio", stage="interrupted", evidence={}))
+        await db.commit()
+    await enqueue_scan(queue)
+    assert (await execute_next(queue)).progress["files_removed"] == 0
+    async with queue.sessions() as db:
+        assert await db.scalar(select(MediaFile.id))
+        (await db.scalar(select(EditRecord))).stage = "restored"
+        await db.commit()
+    await enqueue_scan(queue)
+    assert (await execute_next(queue)).progress["files_removed"] == 1
+
+
+@pytest.mark.asyncio
+async def test_background_work_respects_plex_access_changes(queue, monkeypatch):
+    from app.api import auth
+    from app.models.entities import User, InstanceSettings, UserPreference
+    uid, now = queue.user.id, jobs.utcnow()
+    monkeypatch.setattr(auth.settings, "allowed_plex_user_ids", "101")
+    async with queue.sessions() as db:
+        user = await db.get(User, uid)
+        user.password_hash, user.plex_user_id = None, "101"
+        db.add(ScanSchedule(location_id=queue.location.id, incremental=True, interval_hours=1, next_run=now))
+        db.add(UserPreference(user_id=uid, key=schedules.PREFERENCE, value="webhook"))
+        failed = Job(user_id=uid, status="failed", kind="scan", payload={}, result={"errors": 1})
+        db.add(failed)
+        await db.flush()
+        db.add(ScanAlert(job_id=failed.id, channel="webhook", due=now))
+        await db.commit()
+    await schedules.run_due(queue.manager, now)
+    monkeypatch.setattr(auth.settings, "allowed_plex_user_ids", "102")
+    sender = Mock()
+    monkeypatch.setattr(schedules, "send", sender)
+    assert (await execute_next(queue)).status == "cancelled"
+    await schedules.deliver_one(now)
+    sender.assert_not_called()
+    await schedules.run_due(queue.manager, now + timedelta(days=1))
+    assert await queue.manager.claim() is None
+    async with queue.sessions() as db:
+        assert (await db.get(ScanAlert, failed.id)).status == "cancelled"
+        user = await db.get(User, uid)
+        user.password_hash = "local-test"
+        assert await schedules.eligible(db, uid)
+        user.password_hash = None
+        db.add(InstanceSettings(id=1, auth_required=False, owner_user_id=uid))
+        await db.commit()
+        assert await schedules.eligible(db, uid)
+        assert not await schedules.eligible(db, queue.other.id)

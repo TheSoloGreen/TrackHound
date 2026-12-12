@@ -186,6 +186,11 @@ class JobManager:
             job = await db.get(Job, job_id)
             if not job or job.status != "running":
                 return
+            if not await schedules.eligible(db, job.user_id):
+                job.status, job.finished_at, job.active_key = "cancelled", utcnow(), None
+                job.error = "Account access changed. Review access before starting work again."
+                await db.commit()
+                return
             execution = JobExecution(job.id, job.user_id, kind=job.kind, loop=asyncio.get_running_loop(),
                                      scheduled=bool(job.payload.get("scheduled")))
             self.execution = execution

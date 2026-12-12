@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import OperationalError
 
 from app.models.database import async_session_maker
-from app.models.entities import MediaFile, Show, Season, ScanLocation, AudioTrack
+from app.models.entities import MediaFile, Show, Season, ScanLocation, AudioTrack, EditRecord
 from app.core.analyzer import ANALYSIS_VERSION, AudioAnalyzer, require_successful_analysis
 from app.core.artwork import artwork_reference
 from app.core.media_access import get_media_edit_capabilities
@@ -118,13 +118,16 @@ class MediaScanner:
         def fail(error):
             raise error
 
-        for root, _, names in os.walk(root_path, onerror=fail):
+        for root, folders, names in os.walk(root_path, onerror=fail):
+            folders[:] = [folder for folder in folders if not folder.casefold().startswith(".trackhound-")]
             execution = current_job.get()
             if execution and execution.cancelled.is_set():
                 raise InterruptedError("File discovery cancelled")
             self._sidecars[Path(root)] = [n for n in names if Path(n).suffix.lower() in SUB_EXTENSIONS]
             for name in names:
-                if name.startswith(".trackhound-") or Path(name).suffix.lower() not in self.extensions:
+                lower = name.casefold()
+                if (lower.startswith(".trackhound-") or lower.endswith(".bak")
+                        or ".before-restore-" in lower or Path(lower).suffix not in self.extensions):
                     continue
                 path = Path(root) / name
                 resolved = path.resolve(strict=True)
@@ -387,10 +390,31 @@ async def _reconcile_missing_files(db, user_id, discovered, roots):
     scope = or_(*(MediaFile.file_path.startswith(root.rstrip("/\\") + os.sep, autoescape=True) for root in roots))
     rows = (await db.execute(select(MediaFile.id, MediaFile.file_path).where(MediaFile.user_id == user_id, scope))).all()
     missing = await asyncio.to_thread(_missing_paths, [row for row in rows if row.file_path not in discovered], roots)
-    removed = set(missing)
+    absent = set(missing)
     for row in rows:
-        if row.id in removed:
+        if row.id in absent:
             scan_history.record(db, row.file_path, "missing")
+    # A disconnected network mount can look exactly like an empty directory.
+    # Schedules report missing entries but never prune the catalog unattended.
+    execution = current_job.get()
+    if execution and execution.scheduled:
+        if missing:
+            await scan_state_manager.append_warning(user_id,
+                f"Kept {len(missing)} missing files. Check the mount before a manual scan.")
+        return 0
+    if missing:
+        pending = set((await db.scalars(select(EditRecord.path).where(
+            EditRecord.user_id == user_id, EditRecord.stage.in_(("interrupted", "review", "restoring", "replacing", "writing"))
+        ))).all())
+        # A completed write may also have left a recoverable original.
+        def protected():
+            return {r.id for r in rows if r.id in absent
+                    and (r.file_path in pending or os.path.lexists(r.file_path + ".bak"))}
+        reserved = await asyncio.to_thread(protected)
+        if reserved:
+            missing = [key for key in missing if key not in reserved]
+            await scan_state_manager.append_warning(user_id,
+                f"Kept {len(reserved)} missing files with recovery evidence. Check Edit history.")
     for start in range(0, len(missing), 500):
         await db.execute(delete(MediaFile).where(MediaFile.user_id == user_id, MediaFile.id.in_(missing[start:start + 500])))
     await db.execute(delete(Season).where(Season.show_id.in_(select(Show.id).where(Show.user_id == user_id)),

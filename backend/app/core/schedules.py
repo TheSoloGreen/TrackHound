@@ -9,10 +9,34 @@ from fastapi import HTTPException
 from sqlalchemy import select, update
 
 from app.config import get_settings
-from app.models.entities import Job, ScanAlert, ScanLocation, ScanSchedule, UserPreference
+from app.models.entities import InstanceSettings, Job, ScanAlert, ScanLocation, ScanSchedule, User, UserPreference
 
 PREFERENCE = "scan-notifications"
 DELAYS = (60, 300, 1800)
+
+
+async def eligible(db, uid):
+    """Authorizations can change between queue admission and background work."""
+    from app.api.auth import require_session_plex_user
+    user = await db.get(User, uid)
+    if not user:
+        return False
+    instance = await db.get(InstanceSettings, 1)
+    if instance and not instance.auth_required:
+        return instance.owner_user_id == uid
+    if user.must_change_password:
+        return False
+    if user.password_hash:
+        return True
+    if not user.plex_user_id:
+        return False
+    try:
+        await require_session_plex_user(user.plex_user_id, db)
+    except HTTPException as exc:
+        if exc.status_code == 403:
+            return False
+        raise
+    return True
 
 
 def destination(channel):
@@ -90,7 +114,7 @@ async def deliver_one(now):
             return
         alert, job = row
         event = event_for(job.id, job.status, job.result)
-        if not event or await preference(db, job.user_id) != alert.channel:
+        if not event or not await eligible(db, job.user_id) or await preference(db, job.user_id) != alert.channel:
             alert.status = "cancelled"
             await db.commit()
             return
@@ -123,7 +147,7 @@ async def run_due(manager, now):
         for schedule, uid in await db.execute(query):
             groups.setdefault((uid, schedule.incremental), []).append(schedule)
         for (uid, incremental), schedules in groups.items():
-            if await db.scalar(select(Job.id).where(Job.active_key == f"scan:{uid}")):
+            if not await eligible(db, uid) or await db.scalar(select(Job.id).where(Job.active_key == f"scan:{uid}")):
                 continue
             for schedule in schedules:
                 interval = timedelta(hours=schedule.interval_hours)

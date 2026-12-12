@@ -49,7 +49,7 @@ async def queue(database, tmp_path, monkeypatch):
     source = root / "movie.mkv"
     source.write_bytes(b"Disposable media; native parsing is mocked.")
     async with sessions() as db:
-        user, other = User(plex_username="owner"), User(plex_username="other")
+        user, other = User(plex_username="owner", password_hash="synthetic"), User(plex_username="other", password_hash="synthetic")
         db.add_all([user, other])
         await db.flush()
         location = ScanLocation(user_id=user.id, path=str(root), label="Movies", media_type="movie")
