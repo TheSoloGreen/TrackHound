@@ -86,3 +86,25 @@ async def test_unknown_filter_note_ownership_and_rescan_persistence(library):
     async with library.sessions() as db:
         cleared = await media.update_language_review(record.id, LanguageReviewRequest(note=''), library.user, db)
         assert cleared.language_review_note is None
+
+
+@pytest.mark.asyncio
+async def test_dashboard_query_budget_and_unassigned_files(library):
+    from sqlalchemy import event
+    async with library.sessions() as db:
+        db.add(MediaFile(user_id=library.user.id, filename="orphan.mkv", file_path="/orphan.mkv",
+                         file_size=1, last_modified=datetime.now(), has_issues=True,
+                         issue_details="Missing English audio"))
+        await db.commit()
+        selects = []
+        def count(conn, cursor, statement, *args):
+            if statement.lstrip().startswith("SELECT"):
+                selects.append(statement)
+        event.listen(db.bind.sync_engine, "before_cursor_execute", count)
+        try:
+            stats = await media.get_dashboard_stats(library.user, db)
+        finally:
+            event.remove(db.bind.sync_engine, "before_cursor_execute", count)
+        assert len(selects) <= 2
+        assert stats.total_files == stats.total_files_with_issues == stats.missing_english_count == 1
+        assert stats.total_titles == stats.missing_english_anime_count == 0

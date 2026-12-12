@@ -62,11 +62,6 @@ from app.core.audio_fixer import (
 from app.models.schemas import AudioPreferences as AudioPreferencesSchema
 
 
-def _build_issue_predicate(*patterns: str):
-    """Build a SQL predicate that matches any known issue representation."""
-    return or_(*[MediaFile.issue_details.ilike(pattern) for pattern in patterns])
-
-
 AnimeFilter = Literal["dub_missing", "dub_available", "dub_unknown", "sub_missing", "sub_unknown", "sub_unchecked"]
 ANIME_FILTERS = {
     "dub_missing": MediaFile.dub_status == "missing",
@@ -116,30 +111,6 @@ def _build_media_file_filters(
     if file_id is not None:
         filters.append(MediaFile.id == file_id)
 
-    return filters
-
-
-def _media_user_scope_filters(current_user: User) -> list:
-    """Return media filters scoped to the current user when ownership fields exist."""
-    filters = []
-    if hasattr(MediaFile, "user_id"):
-        filters.append(MediaFile.user_id == current_user.id)
-    return filters
-
-
-def _show_user_scope_filters(current_user: User) -> list:
-    """Return show filters scoped to the current user when ownership fields exist."""
-    filters = []
-    if hasattr(Show, "user_id"):
-        filters.append(Show.user_id == current_user.id)
-    return filters
-
-
-def _scan_location_user_scope_filters(current_user: User) -> list:
-    """Return scan-location filters scoped to the current user when ownership fields exist."""
-    filters = []
-    if hasattr(ScanLocation, "user_id"):
-        filters.append(ScanLocation.user_id == current_user.id)
     return filters
 
 
@@ -350,109 +321,40 @@ async def get_dashboard_stats(
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    """Get dashboard statistics."""
-    show_scope_filters = _show_user_scope_filters(current_user)
-    media_scope_filters = _media_user_scope_filters(current_user)
-    scan_scope_filters = _scan_location_user_scope_filters(current_user)
+    """One title summary and one grouped file pass, including unclassified files."""
+    uid = current_user.id
+    titles = (await db.execute(select(
+        func.count(Show.id).label("total_titles"),
+        *(func.count().filter(Show.media_type == kind).label(f"{kind}_count")
+          for kind in ("movie", "anime", "tv")),
+        select(func.max(ScanLocation.last_scanned)).where(ScanLocation.user_id == uid)
+        .scalar_subquery().label("last_scan"),
+    ).where(Show.user_id == uid))).mappings().one()
 
-    total_titles = await db.scalar(select(func.count(Show.id)).where(*show_scope_filters)) or 0
+    categories = ("missing_english", "missing_japanese", "missing_dual_audio", "preferred_not_default")
+    rows = (await db.execute(select(
+        Show.media_type, Show.is_anime,
+        func.count().label("files"),
+        func.count().filter(MediaFile.has_issues).label("flagged"),
+        func.max(MediaFile.last_scanned).label("scanned"),
+        *(func.count().filter(issue_predicate(key)).label(key) for key in categories),
+        *(func.count().filter(test).label(key) for key, test in ANIME_FILTERS.items()),
+    ).select_from(MediaFile)
+        .outerjoin(Show, and_(Show.id == MediaFile.show_id, Show.user_id == uid))
+        .where(MediaFile.user_id == uid)
+        .group_by(Show.media_type, Show.is_anime))).mappings().all()
 
-    movie_count = await db.scalar(
-        select(func.count(Show.id)).where(*show_scope_filters, Show.media_type == "movie")
-    ) or 0
-    tv_count = await db.scalar(
-        select(func.count(Show.id)).where(*show_scope_filters, Show.media_type == "tv")
-    ) or 0
-    anime_count = await db.scalar(
-        select(func.count(Show.id)).where(*show_scope_filters, Show.media_type == "anime")
-    ) or 0
-
-    total_files = await db.scalar(select(func.count(MediaFile.id)).where(*media_scope_filters)) or 0
-
-    files_with_issues = await db.scalar(
-        select(func.count(MediaFile.id)).where(*media_scope_filters, MediaFile.has_issues == True)
-    ) or 0
-
-    missing_english_predicate = issue_predicate("missing_english")
-    missing_japanese_predicate = issue_predicate("missing_japanese")
-    missing_dual_audio_predicate = issue_predicate("missing_dual_audio")
-    preferred_predicate = issue_predicate("preferred_not_default")
-
-    async def _count_by_issue_and_media_type(issue_predicate, media_type: str) -> int:
-        return (
-            await db.scalar(
-                select(func.count(MediaFile.id))
-                .join(Show, Show.id == MediaFile.show_id)
-                .where(
-                    MediaFile.user_id == current_user.id,
-                    Show.user_id == current_user.id,
-                    Show.media_type == media_type,
-                    issue_predicate,
-                )
-            )
-            or 0
-        )
-
-    missing_english_count = await db.scalar(
-        select(func.count(MediaFile.id)).where(*media_scope_filters, missing_english_predicate)
-    ) or 0
-    missing_japanese_count = await db.scalar(
-        select(func.count(MediaFile.id)).where(*media_scope_filters, missing_japanese_predicate)
-    ) or 0
-    missing_dual_audio_count = await db.scalar(
-        select(func.count(MediaFile.id)).where(*media_scope_filters, missing_dual_audio_predicate)
-    ) or 0
-
-    missing_english_movies_count = await _count_by_issue_and_media_type(missing_english_predicate, "movie")
-    missing_english_tv_count = await _count_by_issue_and_media_type(missing_english_predicate, "tv")
-    missing_english_anime_count = await _count_by_issue_and_media_type(missing_english_predicate, "anime")
-
-    missing_japanese_movies_count = await _count_by_issue_and_media_type(missing_japanese_predicate, "movie")
-    missing_japanese_tv_count = await _count_by_issue_and_media_type(missing_japanese_predicate, "tv")
-    missing_japanese_anime_count = await _count_by_issue_and_media_type(missing_japanese_predicate, "anime")
-
-    missing_dual_audio_movies_count = await _count_by_issue_and_media_type(missing_dual_audio_predicate, "movie")
-    missing_dual_audio_tv_count = await _count_by_issue_and_media_type(missing_dual_audio_predicate, "tv")
-    missing_dual_audio_anime_count = await _count_by_issue_and_media_type(missing_dual_audio_predicate, "anime")
-
-    last_scan = await db.scalar(
-        select(func.max(ScanLocation.last_scanned)).where(*scan_scope_filters)
-    )
-    if last_scan is None:
-        last_scan = await db.scalar(
-            select(func.max(MediaFile.last_scanned)).where(*media_scope_filters)
-        )
-
-    anime_counts = (await db.execute(
-        select(*(func.count().filter(condition).label(key) for key, condition in ANIME_FILTERS.items()))
-        .select_from(MediaFile).join(Show, Show.id == MediaFile.show_id)
-        .where(MediaFile.user_id == current_user.id, Show.user_id == current_user.id, Show.is_anime.is_(True))
-    )).mappings().one()
+    counts = {}
+    for key in categories:
+        counts[f"{key}_count"] = sum(row[key] for row in rows)
+        for kind, suffix in (("movie", "movies"), ("tv", "tv"), ("anime", "anime")):
+            counts[f"{key}_{suffix}_count"] = sum(row[key] for row in rows if row.media_type == kind)
     return DashboardStats(
-        anime_counts=dict(anime_counts),
-        total_titles=total_titles,
-        total_files=total_files,
-        total_files_with_issues=files_with_issues,
-        movie_count=movie_count,
-        tv_count=tv_count,
-        anime_count=anime_count,
-        missing_english_count=missing_english_count,
-        missing_japanese_count=missing_japanese_count,
-        missing_dual_audio_count=missing_dual_audio_count,
-        missing_english_movies_count=missing_english_movies_count,
-        missing_english_tv_count=missing_english_tv_count,
-        missing_english_anime_count=missing_english_anime_count,
-        missing_japanese_movies_count=missing_japanese_movies_count,
-        missing_japanese_tv_count=missing_japanese_tv_count,
-        missing_japanese_anime_count=missing_japanese_anime_count,
-        missing_dual_audio_movies_count=missing_dual_audio_movies_count,
-        missing_dual_audio_tv_count=missing_dual_audio_tv_count,
-        missing_dual_audio_anime_count=missing_dual_audio_anime_count,
-        preferred_not_default_count=await db.scalar(select(func.count(MediaFile.id)).where(*media_scope_filters, preferred_predicate)) or 0,
-        preferred_not_default_movies_count=await _count_by_issue_and_media_type(preferred_predicate, "movie"),
-        preferred_not_default_tv_count=await _count_by_issue_and_media_type(preferred_predicate, "tv"),
-        preferred_not_default_anime_count=await _count_by_issue_and_media_type(preferred_predicate, "anime"),
-        last_scan=last_scan,
+        **{**titles, "last_scan": titles.last_scan or max((r.scanned for r in rows), default=None)},
+        total_files=sum(r.files for r in rows),
+        total_files_with_issues=sum(r.flagged for r in rows),
+        anime_counts={key: sum(r[key] for r in rows if r.is_anime) for key in ANIME_FILTERS},
+        **counts,
     )
 
 
