@@ -222,8 +222,9 @@ class AudioAnalyzer:
                         result["duration_ms"] = int(float(track.duration))
                     break
             
-            from app.core.anime import embedded_status
-            result["embedded_subtitles"] = embedded_status(media_info.tracks)
+            from app.core.anime import embedded_tracks, subtitle_status
+            result["subtitle_tracks"] = embedded_tracks(media_info.tracks)
+            result["embedded_subtitles"] = subtitle_status(result["subtitle_tracks"])
 
             # Get audio tracks
             audio_index = 0

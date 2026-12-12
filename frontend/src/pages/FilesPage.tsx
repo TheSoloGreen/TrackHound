@@ -423,6 +423,17 @@ export default function FilesPage() {
                           </details>
                           <details className="file-action">
                             <summary>{file.language_review_note ? 'View review note' : 'Add review note'}</summary>
+                          <details className="file-action">
+                            <summary>Subtitles · {file.subtitle_tracks?.length ?? 'Not checked'}</summary>
+                            {!file.subtitle_tracks ? <p>Rescan this file to see subtitle details.</p> :
+                              !file.subtitle_tracks.length ? <p>No subtitle tracks found.</p> :
+                                <ul className="space-y-2">{file.subtitle_tracks.map((track, i) => <li key={i}>
+                                  <strong>{(track.language || 'und').toUpperCase()}</strong> · {track.source} · {track.format || 'Unknown format'}
+                                  {track.is_default && ' · Default'}{track.is_forced && ' · Forced'}{track.is_sdh && ' · SDH'}
+                                  {!track.dialogue && !track.is_forced && ' · Supplemental'}
+                                  <span className="block text-gray-500">{track.filename || track.title}</span>
+                                </li>)}</ul>}
+                          </details>
                           <LanguageReview key={file.id} file={file} />
                           </details>
                           {file.edit_capabilities?.set_default_audio && <details className="file-action">

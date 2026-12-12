@@ -20,7 +20,7 @@ from app.core.analyzer import ANALYSIS_VERSION, AudioAnalyzer, require_successfu
 from app.core.artwork import artwork_reference
 from app.core.media_access import get_media_edit_capabilities
 from app.core.plex_connector import AmbiguousPlexMatch, PlexConnector
-from app.core.anime import SUB_EXTENSIONS, record_subtitles, sidecar_status
+from app.core.anime import SUB_EXTENSIONS, external_changed, record_subtitles, sidecar_tracks
 from app.core.preference_engine import PreferenceEngine, AudioPreferences
 from app.core.audio_fixer import set_default_track_by_index
 from app.models.schemas import AnimeDetectionSettings, normalize_file_extensions
@@ -132,10 +132,10 @@ class MediaScanner:
                 existing = await db.scalar(select(MediaFile).where(MediaFile.file_path == file_path, MediaFile.user_id == user_id))
                 before = await asyncio.to_thread(os.stat, file_path)
                 names = self._sidecars.get(Path(file_path).parent)
-                external = await asyncio.to_thread(sidecar_status, file_path, names) if names != [] else "missing"
+                external = await asyncio.to_thread(sidecar_tracks, file_path, names) if names != [] else []
                 needs_subtitles = existing and (
-                    (existing.external_subtitles or "missing") != external
-                    or (existing.english_subtitles is None and self.preference_engine.preferences.require_english_subtitles_anime
+                    external_changed(existing, external)
+                    or ((existing.english_subtitles is None or existing.subtitle_tracks is None) and self.preference_engine.preferences.require_english_subtitles_anime
                         and await db.scalar(select(Show.is_anime).where(Show.id == existing.show_id)))
                 )
                 if incremental and existing and not needs_subtitles and existing.analysis_version == ANALYSIS_VERSION and existing.last_modified == datetime.fromtimestamp(before.st_mtime) and existing.file_size == before.st_size:

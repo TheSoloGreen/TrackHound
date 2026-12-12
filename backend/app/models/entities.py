@@ -190,6 +190,7 @@ class MediaFile(Base):
     issue_details: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     issue_evaluation_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     dub_status: Mapped[Optional[str]] = mapped_column(String(16))
+    subtitle_tracks: Mapped[Optional[list[dict]]] = mapped_column(JSON(none_as_null=True))
     english_subtitles: Mapped[Optional[str]] = mapped_column(String(16))
     external_subtitles: Mapped[Optional[str]] = mapped_column(String(16))
     analysis_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)

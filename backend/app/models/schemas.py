@@ -258,6 +258,20 @@ class IssueResponse(BaseModel):
     details: dict = Field(default_factory=dict)
 
 
+class SubtitleTrack(BaseModel):
+    source: Literal["embedded", "external"]
+    track_index: int | None = None
+    filename: str | None = None
+    language: str | None = None
+    language_raw: str | None = None
+    title: str | None = None
+    format: str | None = None
+    is_default: bool
+    is_forced: bool
+    is_sdh: bool
+    dialogue: bool
+
+
 class MediaFileResponse(BaseModel):
     """Media file information."""
 
@@ -280,6 +294,7 @@ class MediaFileResponse(BaseModel):
     issues: list[IssueResponse] = Field(default_factory=list)
     issue_evaluation_version: Optional[int] = None
     dub_status: Optional[str] = None
+    subtitle_tracks: list[SubtitleTrack] | None = None
     english_subtitles: Optional[str] = None
     analysis_version: Optional[int] = None
     issue_policy_revision: Optional[str] = None

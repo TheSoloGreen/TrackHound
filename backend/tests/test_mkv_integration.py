@@ -31,7 +31,10 @@ def test_real_mkv_edit_retains_video_subtitles_and_original_backup(tmp_path):
     before = subprocess.run(["mkvmerge", "-J", str(source)], check=True, capture_output=True, timeout=30)
     assert json.loads(before.stdout)["chapters"][0]["num_entries"] == 1
     analyzer = AudioAnalyzer()
-    assert analyzer.analyze(str(source))["embedded_subtitles"] == "embedded"
+    analysis = analyzer.analyze(str(source))
+    assert analysis["embedded_subtitles"] == "embedded"
+    assert analysis["subtitle_tracks"][0]["language"] == "en"
+    assert analysis["subtitle_tracks"][0]["format"]
     tracks = require_successful_analysis(analyzer.analyze(str(source)))["audio_tracks"]
     assert [track["language"] for track in tracks] == ["en", "ja"]
     assert set_default_track_by_language(str(source), tracks, "ja")

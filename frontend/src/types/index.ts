@@ -136,11 +136,25 @@ export interface AudioTrackRemovalPlan {
   policy_revision?: string
 }
 
+export interface SubtitleTrack {
+  source: 'embedded' | 'external'
+  language?: string | null
+  language_raw?: string | null
+  title?: string | null
+  format?: string | null
+  filename?: string | null
+  is_default: boolean
+  is_forced: boolean
+  is_sdh: boolean
+  dialogue: boolean
+}
+
 export interface MediaFile {
   id: number
   file_path: string
   filename: string
   episode_number: number | null
+  subtitle_tracks?: SubtitleTrack[] | null
   episode_end?: number | null
   episode_source?: string | null
   episode_review?: string | null
