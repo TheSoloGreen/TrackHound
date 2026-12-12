@@ -181,9 +181,15 @@ its bootstrap owner; an empty list does not transfer ownership to the next login
 
 ## Media edits and recovery
 
-Track removal writes a unique temporary MKV next to the source. TrackHound checks
-that the output is nonempty and has the expected audio-track count, checks whether
-the source changed during remuxing, then replaces the source. The UI always asks
+Before removing tracks, TrackHound requires free space on the source volume
+equal to the file size plus 64 MiB for overhead. If capacity cannot be checked,
+the edit stops. This estimate does not reserve space against other writers.
+
+TrackHound writes a temporary MKV next to the source. Before replacement it
+checks the output is nonempty, compares the selected audio and all non-audio
+tracks by type, codec, language and name, compares chapter entry counts, and
+checks that the source has not changed. These checks cannot detect corruption
+inside a stream or changes to chapter text or timestamps. The UI always asks
 for a backup; the API's `keep_backup` also defaults to `true`. API callers that
 explicitly disable it forgo that recovery copy.
 

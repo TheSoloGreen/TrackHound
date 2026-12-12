@@ -14,17 +14,22 @@ from app.core.preference_engine import PreferenceEngine
 @pytest.mark.skipif(any(shutil.which(tool) is None for tool in ("ffmpeg", "mkvmerge", "mkvpropedit")), reason="requires ffmpeg and MKVToolNix")
 def test_real_mkv_edit_retains_video_subtitles_and_original_backup(tmp_path):
     source = tmp_path / "fixture.mkv"
+    chapters = tmp_path / "chapters.txt"
+    chapters.write_text(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=200\ntitle=Intro\n", encoding="utf-8")
     subtitles = tmp_path / "subtitles.srt"
     subtitles.write_text("1\n00:00:00,000 --> 00:00:00,200\nTest subtitle\n", encoding="utf-8")
     subprocess.run([
         "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=size=16x16:rate=10:duration=0.2",
         "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono",
         "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono", "-i", str(subtitles),
+        "-f", "ffmetadata", "-i", str(chapters), "-map_chapters", "4",
         "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s", "-t", "0.2",
         "-c:v", "ffv1", "-c:a", "pcm_s16le", "-c:s", "srt",
         "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=jpn",
         "-disposition:a:0", "default", "-disposition:a:1", "0", str(source),
     ], check=True, capture_output=True, timeout=30)
+    before = subprocess.run(["mkvmerge", "-J", str(source)], check=True, capture_output=True, timeout=30)
+    assert json.loads(before.stdout)["chapters"][0]["num_entries"] == 1
     analyzer = AudioAnalyzer()
     tracks = require_successful_analysis(analyzer.analyze(str(source)))["audio_tracks"]
     assert [track["language"] for track in tracks] == ["en", "ja"]
@@ -36,6 +41,7 @@ def test_real_mkv_edit_retains_video_subtitles_and_original_backup(tmp_path):
     assert source.with_suffix(".mkv.bak").read_bytes() == original
     assert result.removed_track_indices == [1]
     probe = json.loads(subprocess.run(["mkvmerge", "-J", str(source)], check=True, capture_output=True, text=True, timeout=30).stdout)
+    assert probe["chapters"][0]["num_entries"] == 1
     assert [track["type"] for track in probe["tracks"]] == ["video", "audio", "subtitles"]
     assert [track["language"] for track in analyzer.analyze(str(source))["audio_tracks"]] == ["en"]
 

@@ -3,12 +3,21 @@
 from pathlib import Path
 from unittest.mock import patch
 import subprocess
+import re
+from types import SimpleNamespace
 
 import pytest
 
 from app.core import audio_fixer
 
 TRACKS = [{"index": 0, "language": "en"}, {"index": 1, "language": "ja"}]
+
+
+def inventory(count):
+    return audio_fixer._Inventory(
+        list(range(count)), [("audio", i) for i in range(count)],
+        [("video", "AVC"), ("subtitles", "eng")], [3],
+    )
 
 
 @pytest.fixture
@@ -18,13 +27,13 @@ def remux(tmp_path):
     backup = source.with_suffix(".mkv.bak")
 
     def probe(path):
-        return [1, 2] if Path(path) == source else [1]
+        return inventory(2 if Path(path) == source else 1)
 
     def run(command, **kwargs):
         Path(command[2]).write_bytes(b"verified remux")
 
     with (
-        patch.object(audio_fixer, "_get_mkvmerge_audio_track_ids", side_effect=probe),
+        patch.object(audio_fixer, "_probe_mkv", side_effect=probe),
         patch.object(audio_fixer.subprocess, "run", side_effect=run) as command,
     ):
         yield source, backup, command
@@ -67,7 +76,7 @@ def test_failed_restoration_preserves_backup_and_reports_recovery_path(remux, mo
         return replace(path, target)
 
     monkeypatch.setattr(Path, "replace", fail_install_and_restore)
-    with pytest.raises(audio_fixer.AudioTrackRemovalError, match=str(backup)):
+    with pytest.raises(audio_fixer.AudioTrackRemovalError, match=re.escape(str(backup))):
         audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
     assert backup.read_bytes() == b"original"
     assert not source.exists()
@@ -85,7 +94,7 @@ def test_remux_timeout_leaves_original_and_cleans_temporary_output(remux):
 
 def test_invalid_remux_output_never_replaces_source(remux):
     source, backup, _ = remux
-    with patch.object(audio_fixer, "_get_mkvmerge_audio_track_ids", return_value=[1, 2]):
+    with patch.object(audio_fixer, "_probe_mkv", return_value=inventory(2)):
         with pytest.raises(audio_fixer.AudioTrackRemovalError, match="failed verification"):
             audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
     assert source.read_bytes() == b"original"
@@ -117,7 +126,54 @@ def test_concurrent_edit_is_rejected(remux):
 
 def test_audio_count_change_requires_rescan(remux):
     source, _, command = remux
-    with patch.object(audio_fixer, "_get_mkvmerge_audio_track_ids", return_value=[1, 2, 3]):
+    with patch.object(audio_fixer, "_probe_mkv", return_value=inventory(3)):
         with pytest.raises(audio_fixer.AudioTrackRemovalError, match="do not match"):
             audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
     command.assert_not_called()
+
+
+@pytest.mark.parametrize("free", [0, None])
+def test_capacity_failure_precedes_output_creation(remux, free):
+    source, backup, command = remux
+    with (
+        patch.object(audio_fixer.shutil, "disk_usage", return_value=SimpleNamespace(free=free),
+                     side_effect=OSError() if free is None else None) as usage,
+        patch.object(audio_fixer.tempfile, "mkstemp") as create,
+        pytest.raises(audio_fixer.AudioTrackRemovalError, match="free space"),
+    ):
+        audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0], keep_backup=False)
+    usage.assert_called_once_with(source.parent)
+    create.assert_not_called()
+    command.assert_not_called()
+    assert source.read_bytes() == b"original"
+    assert not backup.exists()
+
+
+def test_no_op_skips_capacity_check(remux):
+    source, _, command = remux
+    with patch.object(audio_fixer.shutil, "disk_usage") as usage:
+        result = audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0, 1])
+    assert not result.removed_track_indices
+    usage.assert_not_called()
+    command.assert_not_called()
+
+
+@pytest.mark.parametrize("loss", ["video", "subtitles", "chapters", "wrong_audio"])
+@pytest.mark.parametrize("keep_backup", [True, False])
+def test_incomplete_output_is_discarded(remux, loss, keep_backup):
+    source, backup, _ = remux
+    output = inventory(1)
+    if loss == "chapters":
+        output.chapters[0] -= 1
+    elif loss == "wrong_audio":
+        output.audio[0] = ("audio", 1)
+    else:
+        output.other_tracks.pop(0 if loss == "video" else 1)
+    with (
+        patch.object(audio_fixer, "_probe_mkv", side_effect=[inventory(2), output]),
+        pytest.raises(audio_fixer.AudioTrackRemovalError, match="failed verification"),
+    ):
+        audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0], keep_backup=keep_backup)
+    assert source.read_bytes() == b"original"
+    assert not backup.exists()
+    assert not list(source.parent.glob(".trackhound-*"))

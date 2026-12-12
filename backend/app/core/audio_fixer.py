@@ -65,7 +65,7 @@ def _set_default_track_by_index(file_path: str, audio_tracks: list[dict], track_
     if track_index not in valid_indexes or valid_indexes != list(range(len(valid_indexes))):
         return False
     try:
-        if len(_get_mkvmerge_audio_track_ids(file_path)) != len(valid_indexes):
+        if len(_probe_mkv(file_path).audio_ids) != len(valid_indexes):
             return False
     except AudioTrackRemovalError:
         return False
@@ -161,8 +161,16 @@ def build_keep_audio_track_indices(
     return keep_indexes
 
 
-def _get_mkvmerge_audio_track_ids(file_path: str) -> list[int]:
-    """Return mkvmerge track IDs for audio tracks, ordered by audio track position."""
+@dataclass(frozen=True)
+class _Inventory:
+    audio_ids: list[int]
+    audio: list[tuple]
+    other_tracks: list[tuple]
+    chapters: list[int]
+
+
+def _probe_mkv(file_path: str) -> _Inventory:
+    """Compare stream metadata independently of IDs renumbered during remux."""
     if shutil.which("mkvmerge") is None:
         raise AudioTrackRemovalError("mkvmerge is not installed or not on PATH.")
 
@@ -182,16 +190,51 @@ def _get_mkvmerge_audio_track_ids(file_path: str) -> list[int]:
     except (json.JSONDecodeError, TypeError) as exc:
         raise AudioTrackRemovalError("mkvmerge returned invalid JSON while inspecting tracks.") from exc
 
-    audio_track_ids: list[int] = []
-    for track in payload.get("tracks", []):
-        if track.get("type") == "audio" and isinstance(track.get("id"), int):
-            audio_track_ids.append(track["id"])
-    return audio_track_ids
+    inventory = _Inventory([], [], [], [])
+    seen = set()
+    try:
+        for track in payload["tracks"]:
+            track_id = track["id"]
+            if type(track_id) is not int or track_id < 0 or track_id in seen:
+                raise ValueError
+            seen.add(track_id)
+            props = track.get("properties", {})
+            signature = (
+                track["type"], props.get("codec_id", track.get("codec")),
+                props.get("language"), props.get("track_name"),
+            )
+            if track["type"] == "audio":
+                inventory.audio_ids.append(track_id)
+                inventory.audio.append(signature)
+            else:
+                inventory.other_tracks.append(signature)
+        for chapter in payload.get("chapters", []):
+            count = chapter["num_entries"]
+            if type(count) is not int or count < 0:
+                raise ValueError
+            inventory.chapters.append(count)
+    except (KeyError, TypeError, AttributeError, ValueError) as exc:
+        raise AudioTrackRemovalError("Invalid MKV track or chapter metadata.") from exc
+    return inventory
+
+
+def _check_remux_space(directory: Path, source_size: int) -> None:
+    # The original stays on this volume. Reserve room for a full second
+    # copy plus container overhead even if removal should shrink the file.
+    required = source_size + 64 * 1024 * 1024
+    try:
+        free = shutil.disk_usage(directory).free
+    except OSError as exc:
+        raise AudioTrackRemovalError("Unable to check free space on the media volume.") from exc
+    if free < required:
+        raise AudioTrackRemovalError(
+            f"Insufficient free space for remux. Need {required:,} bytes, have {free:,} bytes."
+        )
 
 
 def _build_audio_track_id_selection(
     file_path: str, audio_tracks: list[dict], keep_track_indices: list[int]
-) -> tuple[list[int], list[int], list[int]]:
+) -> tuple[list[int], list[int], _Inventory]:
     """Map TrackHound audio indexes to mkvmerge track IDs."""
     valid_track_indices = sorted(
         {
@@ -211,17 +254,16 @@ def _build_audio_track_id_selection(
             f"Requested audio track indexes do not exist: {unknown_indices}."
         )
 
-    mkvmerge_audio_ids = _get_mkvmerge_audio_track_ids(file_path)
-    if valid_track_indices != list(range(len(valid_track_indices))) or len(mkvmerge_audio_ids) != len(valid_track_indices):
+    inventory = _probe_mkv(file_path)
+    if valid_track_indices != list(range(len(valid_track_indices))) or len(inventory.audio_ids) != len(valid_track_indices):
         raise AudioTrackRemovalError(
             "The file's audio tracks do not match the stored analysis. Rescan the file first."
         )
 
-    kept_mkvmerge_ids = [mkvmerge_audio_ids[index] for index in keep_track_indices]
     removed_track_indices = [
         index for index in valid_track_indices if index not in keep_track_indices
     ]
-    return keep_track_indices, removed_track_indices, kept_mkvmerge_ids
+    return keep_track_indices, removed_track_indices, inventory
 
 
 def remove_unwanted_audio_tracks(
@@ -262,7 +304,7 @@ def _remove_unwanted_audio_tracks(
         raise AudioTrackRemovalError("Media file does not exist on disk.")
     source_stat = source.stat()
 
-    kept_indices, removed_indices, kept_mkvmerge_ids = _build_audio_track_id_selection(
+    kept_indices, removed_indices, inventory = _build_audio_track_id_selection(
         file_path, audio_tracks, keep_track_indices
     )
     if not removed_indices:
@@ -275,6 +317,7 @@ def _remove_unwanted_audio_tracks(
     backup_path = source.with_suffix(source.suffix + ".bak") if keep_backup else None
     if backup_path and (backup_path.exists() or backup_path.is_symlink()):
         raise AudioTrackRemovalError("A .bak file already exists. Preserve or move that backup before editing again.")
+    _check_remux_space(source.parent, source_stat.st_size)
     # Exclusive creation avoids collisions with another run or an existing file.
     fd, temporary_name = tempfile.mkstemp(prefix=".trackhound-", suffix=".mkv", dir=source.parent)
     os.close(fd)
@@ -284,7 +327,7 @@ def _remove_unwanted_audio_tracks(
         "-o",
         str(temporary_output),
         "--audio-tracks",
-        ",".join(str(track_id) for track_id in kept_mkvmerge_ids),
+        ",".join(str(inventory.audio_ids[i]) for i in kept_indices),
         str(source),
     ]
 
@@ -292,7 +335,14 @@ def _remove_unwanted_audio_tracks(
     source_moved = False
     try:
         subprocess.run(command, check=True, capture_output=True, text=True, timeout=REMUX_TIMEOUT_SECONDS)
-        if not temporary_output.stat().st_size or len(_get_mkvmerge_audio_track_ids(str(temporary_output))) != len(kept_indices):
+        if not temporary_output.stat().st_size:
+            raise AudioTrackRemovalError("The remuxed file is empty. The original was retained.")
+        output = _probe_mkv(str(temporary_output))
+        if (
+            output.audio != [inventory.audio[i] for i in kept_indices]
+            or output.other_tracks != inventory.other_tracks
+            or output.chapters != inventory.chapters
+        ):
             raise AudioTrackRemovalError("The remuxed file failed verification. The original was retained.")
         current_stat = source.stat()
         if (source_stat.st_ino, source_stat.st_size, source_stat.st_mtime_ns) != (current_stat.st_ino, current_stat.st_size, current_stat.st_mtime_ns):
