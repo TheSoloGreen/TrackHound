@@ -94,6 +94,26 @@ async def queued(client, target):
     return False
 
 
+# Manager display names are not necessarily ISO tags. Keep these aliases
+# separate from the heuristic used to infer languages from track titles.
+MANAGER_LANGUAGES = {
+    "danish": "da", "dutch": "nl", "icelandic": "is", "polish": "pl", "vietnamese": "vi",
+    "swedish": "sv", "norwegian": "no", "finnish": "fi", "turkish": "tr", "flemish": "nl",
+    "greek": "el", "hungarian": "hu", "hebrew": "he", "lithuanian": "lt", "czech": "cs",
+    "bulgarian": "bg", "malayalam": "ml", "ukrainian": "uk", "slovak": "sk", "thai": "th",
+    "portuguese (brazil)": "pt", "spanish (latino)": "es", "romanian": "ro", "latvian": "lv",
+    "persian": "fa", "catalan": "ca", "croatian": "hr", "serbian": "sr", "bosnian": "bs",
+    "estonian": "et", "tamil": "ta", "indonesian": "id", "macedonian": "mk", "slovenian": "sl",
+    "azerbaijani": "az", "uzbek": "uz", "malay": "ms", "urdu": "ur", "romansh": "rm",
+    "georgian": "ka", "irish": "ga", "bengali": "bn", "telugu": "te", "kannada": "kn",
+    "albanian": "sq", "afrikaans": "af", "marathi": "mr", "tagalog": "tl", "mongolian": "mn",
+}
+
+
+def manager_language(name):
+    return MANAGER_LANGUAGES.get(name.strip().casefold()) or normalize_language(name)
+
+
 def acceptable(row, target, required):
     if (row.get("approved") is not True or row.get("downloadAllowed") is not True
             or row.get("rejected") or row.get("temporarilyRejected") or row.get("rejections")
@@ -107,7 +127,7 @@ def acceptable(row, target, required):
             return False
     elif row.get("mappedMovieId") != target["remote"]:
         return False
-    languages = {normalize_language(item["name"]) for item in row.get("languages") or []}
+    languages = {manager_language(item["name"]) for item in row.get("languages") or []}
     return required.issubset(languages)
 
 

@@ -84,7 +84,7 @@ def candidate_query(conn, folder, include_dubs):
 
 
 def dialogue(file):
-    return {normalize_language(t.verified_language or t.language)
+    return {normalize_language(t.verified_language or t.language_raw)
             for t in file.audio_tracks if audio_role({"title": t.title}) == "main"}
 
 
@@ -127,15 +127,20 @@ async def check_source(db, uid, plan, file, source):
     if (proposal(file, await load_policies(db, uid), plan.include_dubs) != source
             or await asyncio.to_thread(safe_identity, Path(file.file_path), plan.folder) != source["identity"]):
         raise Skip("File or policy changed. Rescan before requesting a replacement.")
-    if await db.scalar(select(EditRecord.id).where(EditRecord.user_id == uid, EditRecord.path == file.file_path,
-            EditRecord.stage.in_(("writing", "replacing", "restoring", "interrupted", "failed"))).limit(1)):
+    await check_recovery(db, uid, file.file_path)
+
+
+async def check_recovery(db, uid, path):
+    if await db.scalar(select(EditRecord.id).where(EditRecord.user_id == uid, EditRecord.path == path,
+            EditRecord.stage.in_(("writing", "replacing", "restoring", "interrupted", "failed", "review"))).limit(1)):
         raise Skip("Review prior media edit recovery first.")
 
 
 def cooling(attempt, source, now):
     if not attempt:
         return False
-    if attempt.status in WAITING:
+    if attempt.status in WAITING or (
+            attempt.status in ("review", "unconfirmed") and attempt.source["identity"] == source["identity"]):
         return True
     if attempt.source != source:
         return attempt.due > now
@@ -151,6 +156,7 @@ async def preview(db, conn, folder, dubs, now, offset):
     for file in rows[:50]:
         try:
             source = proposal(file, policies, dubs)
+            await check_recovery(db, conn.user_id, file.file_path)
             if cooling(previous.get(file.id), source, now):
                 raise Skip("Pending, cooling down or retry limit reached. See Jobs.")
             reason = "Missing main audio (" + ", ".join(source["missing"]).upper() + ")"
@@ -212,9 +218,9 @@ async def reserve(db, plan, conn, now):
         if not attempt:
             attempt = ReplacementAttempt(connection_id=conn.id, file_id=file.id)
             db.add(attempt)
-        attempt.searches = attempt.searches + 1 if attempt.source == source else 1
+        attempt.searches = attempt.searches if attempt.source == source else 0
         attempt.source, attempt.target = source, None
-        attempt.status, attempt.due, attempt.expires = "searching", now + COOLDOWN, now + timedelta(days=3)
+        attempt.status, attempt.due, attempt.expires = "checking", now + timedelta(hours=12), now + timedelta(days=3)
         await db.commit()
         return attempt, False
     if len(rows) < 100:
@@ -232,10 +238,24 @@ async def submit(db, uid, plan, conn, client, attempt, now, payload):
     titles = await client.get("movie" if conn.service == "radarr" else "series")
     title = target_title(titles, conn, plan.folder, path, saved)
     target = await inspect_target(client, title, conn, plan.folder, path)
+    # A rescan can assign a new catalog ID even while the previous import
+    # is unconfirmed. Do not retry the same managed movie or episode.
+    pending = await db.scalars(select(ReplacementAttempt.target).where(
+        ReplacementAttempt.connection_id == conn.id, ReplacementAttempt.file_id != attempt.file_id,
+        ReplacementAttempt.status.in_((*WAITING, "unconfirmed"))))
+    if any(other and all(other.get(k) == target.get(k) for k in ("external", "episode"))
+           for other in pending):
+        raise Skip("Prior request still unconfirmed for this managed title. Check Jobs.")
     if await queued(client, target):
         attempt.target, attempt.status, attempt.due = target, "queued", now + INTERVAL
         await db.commit()
         return "Already queued by manager. Waiting for import."
+    if current_job.get().cancelled.is_set():
+        raise Skip("Cancelled before search.")
+    # Only a real release search spends the retry budget.
+    attempt.searches += 1
+    attempt.status, attempt.due = "searching", now + COOLDOWN
+    await db.commit()
     indexer, guid = await find_release(client, target, set(source["required"]))
     if await inspect_target(client, title, conn, plan.folder, path) != target:
         raise Skip("Manager file changed during search. Rescan before requesting.")
@@ -271,7 +291,7 @@ async def verify_import(db, uid, plan, conn, client, attempt, now):
     from app.core.scanner import DEFAULT_EXTENSIONS
     from app.core.anime import subtitle_status
     if now >= attempt.expires:
-        attempt.status, attempt.due = "review", now + COOLDOWN
+        attempt.status, attempt.due = "unconfirmed", now + COOLDOWN
         await db.commit()
         return "Import not confirmed within 72 hours. Check the manager before retrying."
     target, source = attempt.target, attempt.source
@@ -281,6 +301,7 @@ async def verify_import(db, uid, plan, conn, client, attempt, now):
         return "Waiting for import. The original manager file is still registered."
     if path.suffix.lower() not in DEFAULT_EXTENSIONS:
         raise Skip("Unsupported import format. Review the managed file.")
+    await check_recovery(db, uid, str(path))
     imported = await asyncio.to_thread(safe_identity, path, plan.folder)
     if imported == source["identity"]:
         raise Skip("Waiting for the replacement to appear on the media mount.")
@@ -293,6 +314,17 @@ async def verify_import(db, uid, plan, conn, client, attempt, now):
             raise Skip("Import path changed. Run a library scan to reconcile the catalog.")
     if file.show_id != source["show"]:
         raise Skip("Imported file belongs to a different title. Review the mapping.")
+    if file.id != attempt.file_id:
+        # A library scan can index a renamed import before the manager poll.
+        # Move the reservation in the same transaction as the successful probe.
+        existing = await db.get(ReplacementAttempt, (conn.id, file.id))
+        if existing:
+            if existing.status in WAITING:
+                raise Skip("Import already awaiting verification under another reservation.")
+            attempt.searches = max(attempt.searches, existing.searches)
+            await db.delete(existing)
+            await db.flush()
+        attempt.file_id = file.id
     user = await db.get(User, uid)
     if renamed:
         # Do not commit the new path unless the native probe and catalog update both succeed.

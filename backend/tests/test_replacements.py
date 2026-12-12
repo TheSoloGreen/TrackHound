@@ -12,18 +12,18 @@ from app.api.settings import set_user_preference
 from app.config import get_settings
 from app.core import jobs, replacements, scanner
 from app.core.replacement_provider import acceptable
-from app.models.entities import (InstanceSettings, MediaFile, ScanLocation)
+from app.models.entities import (EditRecord, InstanceSettings, MediaFile, ScanLocation)
 from test_jobs import database, queue, enqueue_scan, execute_next
 
 
-async def setup(q, monkeypatch, service="radarr", languages=("fr",), anime=False):
+async def setup(q, monkeypatch, service="radarr", languages=("fr",), anime=False, inferred=False):
     tv = service == "sonarr"
     q.app.include_router(managers.router, prefix="/api/settings")
     directory = q.source.parent / ("Anime" if anime else "Title")
     directory.mkdir()
     filename = "Title.S01E01.mkv" if tv else "Title.mkv"
     q.source = q.source.rename(directory / filename)
-    s = SimpleNamespace(added=False, posted=[], searches=0, pending=False, file=3, languages=languages,
+    s = SimpleNamespace(inferred=inferred, posted=[], searches=0, pending=False, file=3, languages=languages,
         monitored=True, approved=True, timeout=False, missing=False, queue_reads=0,
         directory="/library/" + directory.name, url="/api/settings/managers/" + service,
         now=jobs.utcnow(), path=filename)
@@ -41,7 +41,7 @@ async def setup(q, monkeypatch, service="radarr", languages=("fr",), anime=False
         await db.commit()
 
     def analyze(self, path):
-        return {"audio_tracks": [dict(index=i, language=lang, is_default=i == 0)
+        return {"audio_tracks": [dict(index=i, language=lang, language_raw=None if s.inferred else lang, is_default=i == 0)
                                  for i, lang in enumerate(s.languages)], "subtitle_tracks": [
             dict(language="en", dialogue=True, source="embedded")] if anime else []}
     monkeypatch.setattr(scanner.AudioAnalyzer, "analyze", analyze)
@@ -200,3 +200,85 @@ def test_ambiguous_or_rejected_release_is_never_selected():
                    dict(quality={}), dict(languages=[])):
         assert not acceptable(dict(row, **change), target, {"en"})
     assert not acceptable(row, target, {"ja", "en"})
+
+
+@pytest.mark.asyncio
+async def test_review_follows_renamed_import_indexed_by_scan(queue, monkeypatch):
+    s = await setup(queue, monkeypatch, "sonarr")
+    await enable(queue, s)
+    assert "requested" in await run(queue, s)
+    async with queue.sessions() as db:
+        old_id = await db.scalar(select(MediaFile.id))
+    s.path, s.file = "Title.S01E01.new.mkv", 4
+    queue.source = queue.source.rename(queue.source.with_name(s.path))
+    queue.source.write_bytes(b"Still only French")
+    await enqueue_scan(queue)
+    assert (await execute_next(queue)).status == "completed"
+    async with queue.sessions() as db:
+        assert await db.scalar(select(MediaFile.id).where(MediaFile.filename == s.path)) != old_id
+    assert "audio EN" in await run(queue, s)
+    await run(queue, s, 8 * 24)
+    await run(queue, s)
+    assert not (await queue.client.get(s.api)).json()["items"][0]["eligible"]
+    assert len(s.posted) == s.searches == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["review", "inferred"])
+async def test_unresolved_edit_or_title_only_evidence_blocks_search(queue, monkeypatch, reason):
+    s = await setup(queue, monkeypatch, inferred=reason == "inferred")
+    if reason == "review":
+        async with queue.sessions() as db:
+            db.add(EditRecord(user_id=queue.user.id, job_id=1, path=str(queue.source),
+                              kind="default_audio", stage="review", evidence={}))
+            await db.commit()
+    assert not (await enable(queue, s))[0]["eligible"]
+    await run(queue, s)
+    assert not s.posted and not s.searches
+
+
+@pytest.mark.asyncio
+async def test_import_requires_more_than_inferred_language(queue, monkeypatch):
+    s = await setup(queue, monkeypatch)
+    await enable(queue, s)
+    assert "requested" in await run(queue, s)
+    s.file, s.languages, s.inferred = 4, ["en"], True
+    queue.source.write_bytes(b"English title only")
+    assert "audio EN" in await run(queue, s)
+
+
+@pytest.mark.asyncio
+async def test_preflight_failures_do_not_consume_search_budget(queue, monkeypatch):
+    s = await setup(queue, monkeypatch)
+    await enable(queue, s)
+    s.monitored = False
+    for _ in range(3):
+        assert "not monitored" in await run(queue, s, 24 * 8)
+        await run(queue, s)
+    assert not s.searches
+    s.monitored = True
+    assert "requested" in await run(queue, s, 13)
+    assert s.searches == 1
+
+
+def test_manager_language_names():
+    row = dict(mappedMovieId=1, guid="release", quality={"quality": {"id": 7}}, approved=True,
+               downloadAllowed=True, languages=[dict(name=n) for n in
+               ("Dutch", "Polish", "Swedish", "Portuguese (Brazil)", "Spanish (Latino)")])
+    assert acceptable(row, {"remote": 1}, {"nl", "pl", "sv", "pt", "es"})
+    assert not acceptable(row, {"remote": 1}, {"en"})
+
+
+@pytest.mark.asyncio
+async def test_expired_request_cannot_be_replayed_under_new_catalog_id(queue, monkeypatch):
+    s = await setup(queue, monkeypatch, "sonarr")
+    await enable(queue, s)
+    assert "requested" in await run(queue, s)
+    s.path, s.file = "Title.S01E01.new.mkv", 4
+    queue.source = queue.source.rename(queue.source.with_name(s.path))
+    queue.source.write_bytes(b"Unknown import")
+    await enqueue_scan(queue)
+    await execute_next(queue)
+    assert "not confirmed" in await run(queue, s, 73)
+    assert "Prior request" in await run(queue, s, 24 * 8)
+    assert len(s.posted) == s.searches == 1
