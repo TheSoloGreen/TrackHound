@@ -197,10 +197,12 @@ def test_edit_capabilities_reject_read_only_and_escaping_paths(tmp_path, monkeyp
     assert media_access.get_media_edit_capabilities(str(source)).remove_audio_tracks
     with patch.object(media_access.os, "access", return_value=False):
         assert not media_access.get_media_edit_capabilities(str(source)).set_default_audio
-    outside = tmp_path / "outside.mkv"
+    from fixtures.path_links import link_outside
+    outside = tmp_path / "outside" / "outside.mkv"
+    outside.parent.mkdir()
     outside.write_bytes(b"test")
-    link = root / "link.mkv"
-    link.symlink_to(outside)
+    link = link_outside(root / "link.mkv", outside)
+    assert link.is_file() and link.resolve() == outside.resolve()
     assert not media_access.get_media_edit_capabilities(str(link)).remove_audio_tracks
     monkeypatch.setattr(media_access.shutil, "which", lambda _: None)
     assert not media_access.get_media_edit_capabilities(str(source)).set_default_audio

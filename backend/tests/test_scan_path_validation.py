@@ -53,8 +53,9 @@ class ResolveMediaPathTests(unittest.TestCase):
             media_root.mkdir()
             outside.mkdir()
 
-            link = media_root / "linked-outside"
-            link.symlink_to(outside, target_is_directory=True)
+            from fixtures.path_links import link_outside
+            link = link_outside(media_root / "linked-outside", outside)
+            self.assertEqual(link.resolve(), outside.resolve())
 
             with patch.object(scan, "MEDIA_ROOT", str(media_root)):
                 with self.assertRaises(HTTPException) as ctx:
