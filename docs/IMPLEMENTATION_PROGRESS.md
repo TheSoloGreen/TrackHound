@@ -7,6 +7,10 @@ checks, and [changelog](../CHANGELOG.md) track implementation and release scope.
 
 ## Delivered and candidate work
 
+- 0.6.0 adds the simplified Overview, dark theme, confirmed catalog reset in Maintenance,
+  and Sub first anime preferences with separate English dub filters. Migration 0012_anime
+  backfills dub status from saved audio tracks. See the [upgrade notes](../CHANGELOG.md#060).
+
 - The earlier foundations shipped through PRs
   [#42](https://github.com/TheSoloGreen/TrackHound/pull/42),
   [#43](https://github.com/TheSoloGreen/TrackHound/pull/43),

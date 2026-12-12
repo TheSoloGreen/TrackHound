@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0
+
+- Overview puts scan controls and Review issues first. The new responsive interface defaults to dark mode with orange accents. Reset catalog moved to Settings → Maintenance and still requires confirmation.
+- Choose **Settings → Preferences → Use Sub first**, then save to require Japanese audio and English subtitles for anime. English audio stays optional and is kept in suggested edits. Existing preferences remain in place until you change them.
+- Overview and Files let you browse anime with or without an English dub. Unclear audio tags appear separately. Results reflect local files, even when they have no issues.
+- Scans check embedded subtitles and matching SRT, ASS, SSA and VTT files. Forced or signs-only tracks do not satisfy the dialogue requirement.
+
+**Upgrade** — Back up your database and keys before updating. Migration 0012_anime uses saved audio metadata for dub status. After saving Sub first, let the cached recheck finish and run a normal scan to check subtitles on older anime. Rolling back requires the matching pre-upgrade database.
+
 ## 0.5.0
 
 Back up the catalog and signing/encryption keys before upgrading. Start with
