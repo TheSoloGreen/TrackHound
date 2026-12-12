@@ -76,7 +76,7 @@ export interface Job {
   target_show_id?: number | null
   status: 'queued' | 'running' | 'completed' | 'completed_with_errors' | 'cancelled' | 'failed' | 'interrupted' | 'superseded'
   progress: { items?: { id: number; path: string; state: string; message?: string }[]; files_scanned?: number; files_total?: number; current_file?: string; errors?: string[]; warnings?: string[] }
-  result: { changes?: Record<string, number>; incremental?: boolean; locations?: string[]; message?: string; file_id?: number; backup_path?: string; reevaluated?: number; unchanged?: number; needs_scan?: number; policy_revision?: string }
+  result: { scheduled?: boolean; changes?: Record<string, number>; incremental?: boolean; locations?: string[]; message?: string; file_id?: number; backup_path?: string; reevaluated?: number; unchanged?: number; needs_scan?: number; policy_revision?: string }
   error: string | null
   cancel_requested: boolean
   created_at: string

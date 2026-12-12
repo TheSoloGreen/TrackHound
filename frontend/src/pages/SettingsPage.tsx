@@ -1,3 +1,4 @@
+import Schedules from '../components/Schedules'
 import { Managers } from '../components/Managers'
 import AuthenticationSettings from '../components/AuthenticationSettings'
 import { refreshLibrary } from '../api/cache'
@@ -141,7 +142,7 @@ export default function SettingsPage() {
     queryFn: async () => (await mediaApi.getCapabilities()).data,
   })
   const [params, setParams] = useSearchParams()
-  const sections = ['Folders', 'Preferences', 'Profiles', 'Integrations', 'Sign-in', 'Maintenance']
+  const sections = ['Folders', 'Preferences', 'Profiles', 'Schedules', 'Integrations', 'Sign-in', 'Maintenance']
   const selected = sections.find(name => name.toLowerCase() === params.get('section')) ?? sections[0]
   const [showPicker, setShowPicker] = useState(false)
   const [newLocation, setNewLocation] = useState({
@@ -346,6 +347,7 @@ export default function SettingsPage() {
         <AuthenticationSettings />
         <Link to="/account" className="secondary">Manage account and Plex <ChevronRight size={16} /></Link>
       </div>
+      {selected === 'Schedules' && <Schedules folders={locations ?? []} />}
       {selected === 'Integrations' && <Managers folders={locations ?? []} />}
       {selected === 'Profiles' && <Profiles locations={locations ?? []} />}
       {selected === 'Maintenance' && <div className="space-y-5">

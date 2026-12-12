@@ -19,7 +19,7 @@ export default function ScanChanges({ job }: { job: Job }) {
   })
   const totals = job.result.changes ?? data?.totals
   return <details className="text-sm space-y-2" onToggle={e => setOpen(e.currentTarget.open)}>
-    <summary className="cursor-pointer font-medium">Scan history{totals &&
+    <summary className="cursor-pointer font-medium">{job.result.scheduled && 'Scheduled · '}Scan history{totals &&
       ' · ' + totals.new_issues + ' new issues · ' + totals.resolved + ' resolved' +
       (totals.english_added ? ' · ' + totals.english_added + ' gained English audio' : '')}</summary>
     {job.result.locations && <p className="break-all">{job.result.incremental ? 'Incremental' : 'Full'} · {job.result.locations.join(', ')}</p>}

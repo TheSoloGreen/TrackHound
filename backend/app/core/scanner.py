@@ -284,7 +284,8 @@ class MediaScanner:
             is_anime, source = show.is_anime, "plex_genre"
 
         policy = self.policy(file_path, show.id if show else None)
-        can_auto_edit = not policy.profile and not (existing and any(
+        scheduled = current_job.get() and current_job.get().scheduled
+        can_auto_edit = not scheduled and not policy.profile and not (existing and any(
             r["status"] == "active" for r in existing.language_reviews or []))
         if (can_auto_edit and prepared.get("managed") and current_job.get() and not prepared["fixed"]
                 and not prepared.get("metadata_ambiguous") and not is_anime

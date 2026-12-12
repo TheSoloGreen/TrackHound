@@ -15,6 +15,7 @@ from fastapi import HTTPException
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 
+from app.core import schedules
 from app.core.job_context import JobExecution, current_job
 from app.models.database import async_session_maker
 from app.models.entities import EditRecord, Job, MediaFile, ScanLocation, Show, User
@@ -82,6 +83,8 @@ class JobManager:
         async with async_session_maker() as db:
             await db.execute(update(EditRecord).where(EditRecord.stage.in_(
                 ("writing", "replacing", "restoring"))).values(stage="interrupted"))
+            for job in await db.scalars(select(Job).where(Job.kind == "scan", Job.status == "running")):
+                await schedules.record(db, job.user_id, job.id, "interrupted", {}, utcnow())
             await db.execute(update(Job).where(Job.status == "running").values(
                 status="interrupted", active_key=None, finished_at=utcnow(),
                 error="The application stopped during this job. It was not retried. Rescan affected files before reviewing or retrying an edit; preserve any backup files."))
@@ -144,8 +147,18 @@ class JobManager:
             return job_id
 
     async def run(self):
+        next_tick = 0.0
         while not self.stopping:
             self.wake.clear()
+            if time.monotonic() >= next_tick:
+                next_tick = time.monotonic() + 15
+                try:
+                    await schedules.run_due(self, utcnow())
+                    await schedules.deliver_one(utcnow())
+                except Exception as exc:
+                    logger.warning("Scheduled work deferred (%s)", type(exc).__name__)
+            if self.stopping:
+                break
             try:
                 job_id = await self.claim()
                 if job_id:
@@ -163,7 +176,8 @@ class JobManager:
             job = await db.get(Job, job_id)
             if not job or job.status != "running":
                 return
-            execution = JobExecution(job.id, job.user_id, kind=job.kind, loop=asyncio.get_running_loop())
+            execution = JobExecution(job.id, job.user_id, kind=job.kind, loop=asyncio.get_running_loop(),
+                                     scheduled=bool(job.payload.get("scheduled")))
             self.execution = execution
             if job.cancel_requested:
                 execution.cancelled.set()
@@ -216,6 +230,7 @@ class JobManager:
                     if kind == "scan":
                         from app.core.scan_history import trim
                         await trim(db, user_id)
+                        await schedules.record(db, user_id, job_id, outcome, result, utcnow())
                     await self.prune_history(db, user_id)
                     await db.commit()
                 break
@@ -255,6 +270,7 @@ class JobManager:
         async with async_session_maker() as db:
             totals = await counts(db, current_job.get().job_id)
         return {"message": f"Scan {status.outcome}.", "files_scanned": status.files_scanned,
+                "scheduled": payload.get("scheduled", False), "errors": status.error_count,
                 "changes": totals, "incremental": payload["incremental"], "locations": paths}, status.outcome
 
     async def execute_media(self, user_id, kind, payload):

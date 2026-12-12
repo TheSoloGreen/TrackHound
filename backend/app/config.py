@@ -49,6 +49,10 @@ class Settings(BaseSettings):
     initial_admin_password_file: str = "./data/initial-admin-password"
 
     # Only the instance administrator can designate outbound service origins.
+    scan_webhook_url: str = ""
+    scan_webhook_token: str = ""
+    ntfy_url: str = ""
+    ntfy_token: str = ""
     sonarr_url: str = ""
     radarr_url: str = ""
 

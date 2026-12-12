@@ -393,3 +393,20 @@ class ManagedTitle(Base):
     external_id: Mapped[Optional[int]] = mapped_column(Integer)
     snapshot: Mapped[dict] = mapped_column(JSON)
     refreshed: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
+
+
+class ScanSchedule(Base):
+    __tablename__ = "scan_schedules"
+    location_id: Mapped[int] = mapped_column(ForeignKey("scan_locations.id", ondelete="CASCADE"), primary_key=True)
+    interval_hours: Mapped[int] = mapped_column(Integer)
+    incremental: Mapped[bool] = mapped_column(Boolean, default=True)
+    next_run: Mapped[datetime] = mapped_column(DateTime, index=True)
+
+
+class ScanAlert(Base):
+    __tablename__ = "scan_alerts"
+    job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), primary_key=True)
+    channel: Mapped[str] = mapped_column(String(8))
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    due: Mapped[datetime] = mapped_column(DateTime, index=True)
