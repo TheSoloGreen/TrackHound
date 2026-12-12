@@ -1,3 +1,4 @@
+import PlexMatch from '../components/PlexMatch'
 import { ProfileChoice } from '../components/Profiles'
 import { useParams, Link, useLocation, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -62,6 +63,7 @@ function FileRow({
             </span>}{file.episode_title || file.filename}
           </p>
           {file.episode_title && <p className="text-xs text-gray-500">{file.filename} · {file.episode_source === 'plex' ? 'Plex' : 'Filename'}</p>}
+          <PlexMatch match={file.plex_match} />
           {file.episode_review && <p className="text-sm text-orange-600">{file.episode_review}</p>}
           {file.issue_details && (
             <p className="text-sm text-red-600 dark:text-red-400 mt-1">

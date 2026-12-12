@@ -19,7 +19,8 @@ from app.models.entities import MediaFile, Show, Season, ScanLocation, AudioTrac
 from app.core.analyzer import ANALYSIS_VERSION, AudioAnalyzer, require_successful_analysis
 from app.core.artwork import artwork_reference
 from app.core.media_access import get_media_edit_capabilities
-from app.core.plex_connector import AmbiguousPlexMatch, PlexConnector
+from app.core.plex_connector import AmbiguousPlexMatch, PlexConnector, PlexShowMatch
+from app.core.plex_settings import configuration as plex_configuration
 from app.core.anime import SUB_EXTENSIONS, external_changed, record_subtitles, sidecar_tracks
 from app.core.preference_engine import PreferenceEngine, AudioPreferences
 from app.core.audio_fixer import set_default_track_by_index
@@ -60,12 +61,14 @@ def parse_movie_title(file_path: str, base_path: str) -> str:
 class MediaScanner:
     """Scan one user's library using a snapshot of their saved preferences."""
 
-    def __init__(self, extensions=None, plex_token=None, audio_preferences=None, anime_detection=None):
+    def __init__(self, extensions=None, plex_token=None, audio_preferences=None, anime_detection=None, *, plex_config=None):
         self.extensions = set(normalize_file_extensions(list(extensions))) if extensions is not None else DEFAULT_EXTENSIONS
         self._sidecars = {}
         self.analyzer = AudioAnalyzer()
         self.anime_detection = anime_detection or AnimeDetectionSettings()
-        self.plex_connector = PlexConnector(plex_token, anime_genres=self.anime_detection.anime_genres) if plex_token else None
+        self.plex_revision = None
+        self.plex_connector = PlexConnector(plex_token, anime_genres=self.anime_detection.anime_genres,
+                                            **(plex_config or {})) if plex_token else None
         self.plex_failed = False
         self.preference_engine = PreferenceEngine(audio_preferences)
         self.policies = None
@@ -149,6 +152,7 @@ class MediaScanner:
                         needs_subtitles = needs_subtitles or await db.scalar(select(Show.is_anime).where(
                             Show.id == existing.show_id, Show.user_id == user_id))
                 if (incremental and existing and not needs_subtitles and existing.analysis_version == ANALYSIS_VERSION
+                        and (not self.plex_revision or (existing.plex_match or {}).get("revision") == self.plex_revision)
                         and existing.last_modified == datetime.fromtimestamp(before.st_mtime) and existing.file_size == before.st_size
                         and (not existing.source_identity or existing.source_identity == file_identity(before))):
                     if managed:
@@ -205,11 +209,22 @@ class MediaScanner:
                 if base_type == "movie" else parse_show_info(file_path, base_path))
         metadata = None
         metadata_ambiguous = False
+        evidence = None
         if self.plex_connector:
             try:
                 lookup = self.plex_connector.sync_movie_metadata if base_type == "movie" else self.plex_connector.sync_show_metadata
                 metadata = await asyncio.to_thread(lookup, file_path=file_path, title_from_path=info["show"])
+                ambiguity = getattr(self.plex_connector, "last_ambiguity", None)
+                if metadata:
+                    evidence = dict(metadata.get("match", {}), status="matched")
+                elif isinstance(ambiguity, PlexShowMatch) and ambiguity.ambiguous:
+                    metadata_ambiguous = True
+                    evidence = dict(status="ambiguous", strategy=ambiguity.strategy, candidates=ambiguity.candidate_count)
+                    await scan_state_manager.append_warning(user_id, f"{file_path}: Ambiguous Plex movie. Check mapping and year.")
+                else:
+                    evidence = {"status": "unmatched"}
             except AmbiguousPlexMatch as error:
+                evidence = dict(status="ambiguous", strategy=error.match.strategy, candidates=error.match.candidate_count)
                 metadata_ambiguous = True
                 await scan_state_manager.append_warning(user_id, f"{file_path}: {error}")
             except Exception as error:
@@ -220,7 +235,11 @@ class MediaScanner:
 
         if base_type != "movie":
             info = prefer_plex(info, metadata)
-        return {"audio": audio, "info": info, "metadata": metadata, "metadata_ambiguous": metadata_ambiguous,
+        if evidence:
+            evidence["revision"] = self.plex_revision
+        elif self.plex_failed:
+            evidence = {"status": "unavailable"}
+        return {"audio": audio, "info": info, "plex_match": evidence, "metadata": metadata, "metadata_ambiguous": metadata_ambiguous,
                 "stat": after, "fixed": False}
 
     async def _process_file(self, file_path, base_path, media_type, user_id, db, prepared):
@@ -233,12 +252,18 @@ class MediaScanner:
             raise ValueError("File changed before persistence; retry the scan.")
         title = metadata.get("title") if metadata else info["show"]
         rating_key = metadata.get("plex_rating_key") if metadata else None
+        server_id = metadata.get("server_id") if metadata else None
         show = await db.scalar(select(Show).where(Show.id == existing.show_id, Show.user_id == user_id)) if existing and existing.show_id else None
-        if show and rating_key and show.plex_rating_key and show.plex_rating_key != rating_key:
+        if show and show.plex_rating_key and rating_key and (
+                show.plex_rating_key != rating_key or (show.plex_server_id and show.plex_server_id != server_id)):
             # A replaced file or historically merged remake must follow its own identity.
             show = None
+        if (show and show.plex_rating_key and self.plex_revision and not rating_key
+                and (prepared.get("plex_match") or {}).get("status") in ("unmatched", "ambiguous")):
+            # A changed library selection cannot re-authorize the old Plex identity.
+            show = None
         if not show and rating_key:
-            show = await db.scalar(select(Show).where(Show.plex_rating_key == rating_key, Show.user_id == user_id, Show.base_media_type == base_type).order_by(Show.id).limit(1))
+            show = await db.scalar(select(Show).where(Show.plex_server_id == server_id, Show.plex_rating_key == rating_key, Show.user_id == user_id, Show.base_media_type == base_type).order_by(Show.id).limit(1))
         if not show and title:
             candidates = (await db.scalars(select(Show).where(
                 Show.user_id == user_id, Show.title.in_([title, info["show"]]),
@@ -276,6 +301,7 @@ class MediaScanner:
             if metadata:
                 show.title = title
                 show.plex_rating_key = rating_key
+                show.plex_server_id = server_id
                 show.thumb_url = artwork_reference(metadata.get("thumb_url"))
             await db.flush()
 
@@ -301,6 +327,7 @@ class MediaScanner:
         else:
             db.add(media_file)
         media_file.filename = Path(file_path).name
+        media_file.plex_match = prepared.get("plex_match")
         media_file.show_id = show.id if show else None
         media_file.season_id = season.id if season else None
         media_file.episode_number = info.get("episode") if base_type != "movie" else None
@@ -385,7 +412,9 @@ async def run_scan(locations, location_media_types, user_id, incremental=True, u
         async with async_session_maker() as db:
             settings = await load_user_settings(db, user_id)
             preferences = AudioPreferences(**settings.audio_preferences.model_dump(exclude={"audio_track_keep_languages"}))
-            scanner = MediaScanner(settings.file_extensions, user_plex_token, preferences, settings.anime_detection)
+            config, revision = await plex_configuration(db, user_id) if user_plex_token else ({}, None)
+            scanner = MediaScanner(settings.file_extensions, user_plex_token, preferences, settings.anime_detection, plex_config=config)
+            scanner.plex_revision = revision
             scanner.plex_failed = bool(plex_warning)
             scanner.policies = await load_policies(db, user_id, settings)
             configured = (await db.scalars(select(ScanLocation).where(ScanLocation.user_id == user_id, ScanLocation.enabled == True))).all()

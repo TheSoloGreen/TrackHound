@@ -297,6 +297,7 @@ class MediaFileResponse(BaseModel):
     issues: list[IssueResponse] = Field(default_factory=list)
     issue_evaluation_version: Optional[int] = None
     dub_status: Optional[str] = None
+    plex_match: Optional[dict] = None
     language_reviews: list[dict] = Field(default_factory=list)
     profile_snapshot: dict | None = None
     subtitle_tracks: list[SubtitleTrack] | None = None

@@ -1,5 +1,5 @@
 import axios from 'axios'
-import type { BatchPlan, BatchSelection, FileFilters, SavedView, ProfileRules, ReviewProfile } from '../types'
+import type { PlexChoice, BatchPlan, BatchSelection, FileFilters, SavedView, ProfileRules, ReviewProfile } from '../types'
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || ''
 
@@ -122,6 +122,10 @@ export const mediaApi = {
 
 // Settings API
 export const settingsApi = {
+  plex: () => api.get<{ servers: {id: string; name: string}[]; selection: PlexChoice | null }>('/api/settings/plex'),
+  libraries: (server_id: string) => api.get<{key: string; title: string; type: string; roots: string[]}[]>(
+    '/api/settings/plex/libraries', { params: { server_id } }),
+  savePlex: (choice: PlexChoice) => api.put('/api/settings/plex', choice),
   getEvaluation: () => api.get('/api/settings/evaluation'),
   reevaluate: () => api.post('/api/settings/reevaluate'),
   get: () => api.get('/api/settings'),

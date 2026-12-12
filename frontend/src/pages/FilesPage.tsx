@@ -2,6 +2,7 @@ import { Fragment, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import StorageReview, { Reduction } from '../components/StorageReview'
 import { sizeLabel } from '../utils/size'
+import PlexMatch from '../components/PlexMatch'
 import BatchReview from '../components/BatchReview'
 import ReviewFilters, { extraFilters } from '../components/ReviewFilters'
 import { ProfileSummary } from '../components/Profiles'
@@ -445,6 +446,7 @@ export default function FilesPage() {
                           </div>
                           <details className="file-action">
                             <summary>File information</summary>
+                            <PlexMatch match={file.plex_match} />
                           <div>
                             <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Full Path:</span>
                             <p className="text-sm text-gray-500 dark:text-gray-400 break-all">{file.file_path}</p>

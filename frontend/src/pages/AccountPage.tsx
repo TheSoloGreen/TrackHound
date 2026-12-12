@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import PlexSelection from '../components/PlexSelection'
 import { useAuth } from '../hooks/useAuth'
 import { authApi } from '../api/client'
 import { apiError } from '../api/errors'
@@ -81,6 +82,7 @@ export default function AccountPage() {
       <h2 className="font-semibold">Optional Plex connection</h2>
       <p>{user?.plex_connected ? 'Plex is connected. You can sign in with either method.' : 'Connect Plex to use its metadata and sign in to this same library with Plex.'}</p>
       <button disabled={busy} onClick={connectPlex} className="rounded border px-4 py-2 disabled:opacity-50">{user?.plex_connected ? 'Reconnect Plex' : 'Connect Plex'}</button>
+      {user?.plex_connected && <PlexSelection />}
     </div>}
   </section>
 }

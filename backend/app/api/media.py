@@ -157,6 +157,7 @@ def _build_media_file_response(mf: MediaFile) -> MediaFileResponse:
         english_subtitles=mf.english_subtitles,
         subtitle_tracks=mf.subtitle_tracks,
         profile_snapshot=mf.profile_snapshot,
+        plex_match={k: v for k, v in mf.plex_match.items() if k != "revision"} if mf.plex_match else None,
         language_reviews=public_reviews(mf),
         issue_policy_revision=mf.issue_policy_revision,
         audio_tracks=_build_audio_track_responses(mf.audio_tracks, mf.duration_ms, mf.file_size),
@@ -463,8 +464,12 @@ async def get_show_artwork(
     if not current_user.plex_token:
         raise HTTPException(status_code=503, detail="Connect Plex to load artwork.")
     try:
+        from app.core.plex_settings import saved_choice
+        choice = await saved_choice(db, current_user.id)
+        if choice and choice.server_id != show.plex_server_id:
+            raise PlexArtworkError("Refresh metadata before loading artwork for this server.")
         token = decrypt_value(current_user.plex_token)
-        content, content_type = await asyncio.to_thread(artwork_connector(token).fetch_artwork, reference)
+        content, content_type = await asyncio.to_thread(artwork_connector(token, show.plex_server_id).fetch_artwork, reference)
     except (ValueError, PlexArtworkError):
         raise HTTPException(status_code=503, detail="Plex artwork is unavailable.") from None
     return Response(content=content, media_type=content_type,

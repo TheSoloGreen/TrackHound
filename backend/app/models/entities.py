@@ -105,6 +105,7 @@ class Show(Base):
     media_type: Mapped[str] = mapped_column(
         String(20), default="tv", nullable=False
     )  # tv, movie, anime
+    plex_server_id: Mapped[Optional[str]] = mapped_column(String(128))
     plex_key: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     plex_rating_key: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     is_anime: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -191,6 +192,7 @@ class MediaFile(Base):
     issue_details: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     issue_evaluation_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     dub_status: Mapped[Optional[str]] = mapped_column(String(16))
+    plex_match: Mapped[Optional[dict]] = mapped_column(JSON(none_as_null=True))
     content_sha256: Mapped[Optional[str]] = mapped_column(String(64))
     hash_identity: Mapped[Optional[list]] = mapped_column(JSON(none_as_null=True))
     source_identity: Mapped[Optional[list]] = mapped_column(JSON(none_as_null=True))

@@ -277,6 +277,12 @@ async def delete_scan_location(
 
     from app.models.entities import ProfileAssignment
     from app.api.profiles import refresh
+    from app.core.plex_settings import PREFERENCE, saved_choice
+    from app.api.settings import set_user_preference
+    choice = await saved_choice(db, current_user.id)
+    if choice and any(item.location_id == location_id for item in choice.mappings):
+        choice.mappings = [item for item in choice.mappings if item.location_id != location_id]
+        await set_user_preference(db, current_user.id, PREFERENCE, choice.model_dump_json())
     assigned = await db.scalar(select(ProfileAssignment.id).where(ProfileAssignment.location_id == location_id))
     await db.execute(
         delete(ScanLocation).where(

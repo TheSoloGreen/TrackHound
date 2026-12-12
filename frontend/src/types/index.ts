@@ -175,6 +175,7 @@ export interface MediaFile {
   english_subtitles?: 'embedded' | 'external' | 'missing' | 'unknown' | null
   analysis_version?: number | null
   issue_policy_revision?: string | null
+  plex_match?: { status: string; strategy?: string; candidates?: number; confidence?: string } | null
   language_reviews?: { index: number; language: string; status: string; verified_at: string; reviewer: number; language_raw: string | null }[]
   language_review_note?: string | null
   audio_tracks: AudioTrack[]
@@ -320,4 +321,10 @@ export type BatchPlan = {
     tracks: { index: number; language: string | null; language_raw: string | null; is_default: boolean;
       role: string; title?: string; codec?: string; channels?: number }[]
   }[]
+}
+
+export interface PlexChoice {
+  server_id: string
+  libraries: string[]
+  mappings: { root: string; location_id: number }[]
 }
