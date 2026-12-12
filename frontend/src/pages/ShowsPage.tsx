@@ -79,14 +79,13 @@ export default function ShowsPage() {
     <div className="space-y-6">
       {/* Header */}
       <div>
-        <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Library</h1>
-        <p className="text-gray-500 dark:text-gray-400 mt-1">
-          Browse your media library
-        </p>
+        <div className="flex items-baseline gap-3"><h1>Library</h1>
+          {data && <span className="text-gray-500">{data.total.toLocaleString()} titles</span>}
+        </div>
       </div>
 
       {/* Search and Filters */}
-      <div className="flex flex-col sm:flex-row gap-4">
+      <div className="flex flex-col sm:flex-row gap-2 text-sm">
         <div className="relative flex-1">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
           <input
@@ -105,7 +104,7 @@ export default function ShowsPage() {
           />
         </div>
         <div className="flex gap-2">
-          <select
+          <select aria-label="Media type"
             value={filters.media_type || ''}
             onChange={(e) => {
               updateSearchParams({
@@ -120,7 +119,7 @@ export default function ShowsPage() {
             <option value="tv">TV Shows</option>
             <option value="anime">Anime</option>
           </select>
-          <select
+          <select aria-label="Issue status"
             value={filters.has_issues === undefined ? '' : filters.has_issues.toString()}
             onChange={(e) => {
               updateSearchParams({
@@ -161,14 +160,14 @@ export default function ShowsPage() {
                 <Link
                   key={show.id}
                   to={`/library/${show.id}${location.search}`}
-                  className="flex items-center gap-4 p-4 hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors"
+                  className="flex items-center gap-3 sm:gap-4 p-3 sm:p-4 hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors"
                 >
                   {show.thumb_url ? (
                     <ShowArtwork id={show.id} alt={show.title} fallback={posterFallback} />
                   ) : posterFallback}
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2">
-                      <h3 className="font-semibold text-gray-900 dark:text-white truncate">
+                      <h3 className="font-semibold text-gray-900 dark:text-white [overflow-wrap:anywhere] line-clamp-2">
                         {show.title}
                       </h3>
                       <span className={`px-2 py-0.5 text-xs font-medium rounded ${badge.classes}`}>
@@ -213,7 +212,7 @@ export default function ShowsPage() {
           </span>
           <label className="text-sm text-gray-600 dark:text-gray-400">Jump to</label>
           <input
-            type="number"
+            aria-label="Page number" type="number"
             min={1}
             max={data.pages}
             value={page}

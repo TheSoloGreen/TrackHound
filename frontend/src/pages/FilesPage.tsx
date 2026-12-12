@@ -22,7 +22,7 @@ function AudioTrackBadge({ track }: { track: MediaFile['audio_tracks'][0] }) {
       title={`${track.codec || 'Unknown codec'} ${track.channel_layout || ''} ${track.bitrate ? `${Math.round(track.bitrate / 1000)}kbps` : ''} ${track.is_default ? '(default)' : ''}`}
     >
       {track.language?.toUpperCase() || 'UND'}
-      {track.is_default && <span className="text-[10px]">★</span>}
+      {track.is_default && <span className="text-[10px]" aria-label="Default audio">★</span>}
     </span>
   )
 }
@@ -55,7 +55,6 @@ export default function FilesPage() {
   const [defaultTrackSelections, setDefaultTrackSelections] = useState<Record<string, string>>({})
   const [actionError, setActionError] = useState<string | null>(null)
   const [queuedJob, setQueuedJob] = useState<number | null>(null)
-  const [isResetting, setIsResetting] = useState(false)
   const queryClient = useQueryClient()
   const debouncedSearch = useDebounce(search, 300)
 
@@ -130,7 +129,7 @@ export default function FilesPage() {
   const { data: removalPlan, isFetching: planLoading, error: planError } = useQuery<AudioTrackRemovalPlan>({
     queryKey: ['trackRemovalPlan', expandedFile, expandedMediaFile?.last_scanned, previewKeepIndices],
     queryFn: async () => (await mediaApi.getAudioTrackRemovalPlan(expandedFile!, previewKeepIndices)).data,
-    enabled: !!expandedMediaFile,
+    enabled: !!expandedMediaFile?.edit_capabilities?.remove_audio_tracks,
   })
 
 
@@ -160,26 +159,6 @@ export default function FilesPage() {
       window.URL.revokeObjectURL(url)
     } catch {
       setActionError('Failed to export files. Please try again.')
-    }
-  }
-
-  const handleResetScannedFiles = async () => {
-    const confirmed = window.confirm(
-      'Reset scanned files? This will delete scanned files, shows, and issue history. Scan locations will be kept.'
-    )
-    if (!confirmed) return
-
-    try {
-      setActionError(null)
-      setIsResetting(true)
-      await mediaApi.resetFiles()
-      setExpandedFile(null)
-      setPage(1)
-      await refreshMedia()
-    } catch {
-      setActionError('Failed to reset scanned files. Please try again.')
-    } finally {
-      setIsResetting(false)
     }
   }
 
@@ -242,44 +221,34 @@ export default function FilesPage() {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Files</h1>
-          <p className="text-gray-500 dark:text-gray-400 mt-1">
-            Browse all scanned media files
-          </p>
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-baseline gap-3">
+          <h1>Files</h1>
+          {data && <span className="text-gray-500">{data.total.toLocaleString()}</span>}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={() => handleExport('csv')}
-            className="flex items-center gap-2 px-4 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200 rounded-lg transition-colors"
-          >
-            <Download className="w-4 h-4" />
-            Export CSV
-          </button>
-          <button
-            onClick={() => handleExport('json')}
-            className="flex items-center gap-2 px-4 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200 rounded-lg transition-colors"
-          >
-            <Download className="w-4 h-4" />
-            Export JSON
-          </button>
-          <button
-            onClick={handleResetScannedFiles}
-            disabled={isResetting}
-            className="flex items-center gap-2 px-4 py-2 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white rounded-lg transition-colors"
-          >
-            <Trash2 className="w-4 h-4" />
-            {isResetting ? 'Resetting...' : 'Reset Scanned Files'}
-          </button>
-        </div>
+        <details className="relative" onBlur={event => {
+          if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
+        }} onKeyDown={event => {
+          if (event.key === 'Escape') {
+            event.currentTarget.open = false
+            event.currentTarget.querySelector('summary')?.focus()
+          }
+        }}>
+          <summary className="secondary list-none"><Download size={16} />Export<ChevronDown size={15} /></summary>
+          <div className="panel absolute top-full mt-2 right-0 z-10 p-1 shadow-lg w-44">
+            {(['csv','json'] as const).map(format => <button key={format} className="w-full text-left px-3 py-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700"
+              onClick={event => {
+                event.currentTarget.closest('details')!.open = false
+                void handleExport(format)
+              }}>Export {format.toUpperCase()}</button>)}
+          </div>
+        </details>
       </div>
 
       {safeReturn && <Link to={safeReturn} className="text-orange-600 underline">Back to title and season</Link>}
       {fileId && <p className="text-sm">Viewing file #{fileId}. <Link className="text-orange-600 underline" to="/files">Browse all files</Link></p>}
       {/* Search and Filters */}
-      <div className="flex flex-wrap gap-4">
+      <div className="file-filters flex flex-wrap gap-2 text-sm">
         <div className="relative flex-1 min-w-[200px]">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
           <input
@@ -327,7 +296,8 @@ export default function FilesPage() {
           className="rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-2">
           <option value="">All media types</option><option value="movie">Movies</option><option value="tv">TV shows</option><option value="anime">Anime</option>
         </select>
-        <button onClick={() => setParams({})} className="text-sm underline">Clear filters</button>
+        {(search || issueCategory || mediaType || hasIssues !== undefined) &&
+          <button onClick={() => update({ search: undefined, issue_category: undefined, media_type: undefined, has_issues: undefined, page: undefined })} className="text-sm text-orange-600 px-2">Clear filters</button>}
       </div>
 
       {/* Error message */}
@@ -344,7 +314,7 @@ export default function FilesPage() {
         </div>
       )}
 
-      <p className="text-xs text-gray-500 md:hidden">Scroll the table sideways to view all audio tracks and controls.</p>
+
       {/* Files Table */}
       {isLoading ? (
         <div className="flex items-center justify-center py-12">
@@ -352,30 +322,28 @@ export default function FilesPage() {
         </div>
       ) : (
         <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 overflow-x-auto">
-          <table className="w-full min-w-[600px]">
+          <table className="w-full files-table">
             <thead className="bg-gray-50 dark:bg-gray-700/50">
               <tr>
                 <th className="px-4 py-3 text-left text-sm font-medium text-gray-500 dark:text-gray-400">File</th>
                 <th className="px-4 py-3 text-left text-sm font-medium text-gray-500 dark:text-gray-400 hidden md:table-cell">Size</th>
                 <th className="px-4 py-3 text-left text-sm font-medium text-gray-500 dark:text-gray-400">Audio Tracks</th>
-                <th className="px-4 py-3 text-left text-sm font-medium text-gray-500 dark:text-gray-400 hidden lg:table-cell">Status</th>
+                <th className="px-4 py-3 text-left text-sm font-medium text-gray-500 dark:text-gray-400">Status</th>
                 <th className="relative w-10"><span className="sr-only">Details</span></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
               {data?.items.map((file) => (
                 <Fragment key={file.id}>
-                  <tr
-                    className={`hover:bg-gray-50 dark:hover:bg-gray-700/50 cursor-pointer ${
-                      file.has_issues ? 'bg-red-50/50 dark:bg-red-900/10' : ''
-                    }`}
+                  <tr onClick={() => setExpandedFile(expandedFile === file.id ? null : file.id)}
+                    className="hover:bg-gray-50 dark:hover:bg-gray-700/50 cursor-pointer"
                   >
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2">
                         <FileVideo className="w-5 h-5 text-gray-400 flex-shrink-0" />
                         <button type="button" aria-label={`Audio details for ${file.filename}`} aria-expanded={expandedFile === file.id}
-                          aria-controls={`file-details-${file.id}`} onClick={() => setExpandedFile(expandedFile === file.id ? null : file.id)}
-                          className="text-left text-sm text-gray-900 dark:text-white max-w-xs break-words underline decoration-dotted">
+                          aria-controls={`file-details-${file.id}`}
+                          className="text-left text-sm text-gray-900 dark:text-white max-w-sm min-w-0 [overflow-wrap:anywhere] font-medium">
                           {file.filename}
                         </button>
                       </div>
@@ -393,14 +361,14 @@ export default function FilesPage() {
                         )}
                       </div>
                     </td>
-                    <td className="px-4 py-3 hidden lg:table-cell">
+                    <td className="px-4 py-3">
                       {file.has_issues ? (
-                        <span className="flex items-center gap-1 text-sm text-red-600 dark:text-red-400">
+                        <span className="flex items-center gap-1 text-sm text-orange-700 dark:text-orange-400">
                           <AlertTriangle className="w-4 h-4" />
-                          Issues
+                          Review
                         </span>
                       ) : (
-                        <span className="text-sm text-green-600 dark:text-green-400">OK</span>
+                        <span className="text-sm text-gray-500">OK</span>
                       )}
                     </td>
                     <td className="px-4 py-3">
@@ -415,10 +383,6 @@ export default function FilesPage() {
                     <tr id={`file-details-${file.id}`} className="bg-gray-50 dark:bg-gray-700/30">
                       <td colSpan={5} className="px-4 py-4">
                         <div className="space-y-3">
-                          <div>
-                            <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Full Path:</span>
-                            <p className="text-sm text-gray-500 dark:text-gray-400 break-all">{file.file_path}</p>
-                          </div>
                           {file.issue_details && (
                             <div>
                               <span className="text-sm font-medium text-red-700 dark:text-red-400">Issues:</span>
@@ -427,6 +391,22 @@ export default function FilesPage() {
                               </ul> : <p className="text-sm text-red-600 dark:text-red-400">{file.issue_details}</p>}
                             </div>
                           )}
+                          <div>
+                            <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Audio tracks</span>
+                            <div className="mt-2 space-y-2">
+                              {file.audio_tracks.map((track) => (
+                                <div key={track.id} className="flex flex-wrap items-center gap-2 text-sm">
+                                  <span>#{track.track_index} · Tag: {track.language_raw || 'not tagged'}</span>
+                                  <AudioTrackBadge track={track} />
+                                  <span className="text-gray-600 dark:text-gray-400">
+                                    {track.codec} • {track.channel_layout || `${track.channels}ch`}
+                                    {track.bitrate && ` • ${Math.round(track.bitrate / 1000)}kbps`}
+                                    {track.title && ` • "${track.title}"`}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
                           <div className="flex flex-wrap items-center gap-2">
                             <button
                               onClick={(e) => {
@@ -439,6 +419,22 @@ export default function FilesPage() {
                               <RefreshCw className={`w-3.5 h-3.5 ${rescanFile.isPending && rescanFile.variables === file.id ? 'animate-spin' : ''}`} />
                               Rescan File
                             </button>
+                          </div>
+                          <details className="file-action">
+                            <summary>File information</summary>
+                          <div>
+                            <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Full Path:</span>
+                            <p className="text-sm text-gray-500 dark:text-gray-400 break-all">{file.file_path}</p>
+                          </div>
+                            <p className="text-sm">{formatFileSize(file.file_size)} · {file.container_format}</p>
+                          </details>
+                          <details className="file-action">
+                            <summary>{file.language_review_note ? 'View review note' : 'Add review note'}</summary>
+                          <LanguageReview key={file.id} file={file} />
+                          </details>
+                          {file.edit_capabilities?.set_default_audio && <details className="file-action">
+                            <summary>Change default audio</summary>
+                            <div className="flex flex-wrap gap-2 items-center">
                             <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Set default audio:</span>
                             <select aria-label={`Default audio track for ${file.filename}`}
                               value={defaultTrackSelections[`${file.id}:${file.last_scanned}`] ?? ''}
@@ -459,6 +455,9 @@ export default function FilesPage() {
                           {file.edit_capabilities?.default_audio_reason && (
                             <p className="text-xs text-gray-500 dark:text-gray-400">{file.edit_capabilities.default_audio_reason}</p>
                           )}
+                          </details>}
+                          {file.edit_capabilities?.remove_audio_tracks && <details className="file-action">
+                            <summary>Remove audio tracks</summary>
                           <div className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 p-3 space-y-3">
                             <div>
                               <span className="text-sm font-medium text-amber-800 dark:text-amber-300">Remove audio tracks:</span>
@@ -507,23 +506,11 @@ export default function FilesPage() {
                                 : 'Remove Unchecked Tracks'}
                             </button>
                           </div>
-                          <LanguageReview key={file.id} file={file} />
-                          <div>
-                            <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Audio Tracks:</span>
-                            <div className="mt-2 space-y-2">
-                              {file.audio_tracks.map((track) => (
-                                <div key={track.id} className="flex flex-wrap items-center gap-2 text-sm">
-                                  <span>#{track.track_index} · Raw language: {track.language_raw || 'not tagged'}</span>
-                                  <AudioTrackBadge track={track} />
-                                  <span className="text-gray-600 dark:text-gray-400">
-                                    {track.codec} • {track.channel_layout || `${track.channels}ch`}
-                                    {track.bitrate && ` • ${Math.round(track.bitrate / 1000)}kbps`}
-                                    {track.title && ` • "${track.title}"`}
-                                  </span>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
+                          </details>}
+                          {!file.edit_capabilities?.set_default_audio && file.edit_capabilities?.default_audio_reason &&
+                            <p className="text-sm text-gray-500">{file.edit_capabilities.default_audio_reason}</p>}
+                          {!file.edit_capabilities?.remove_audio_tracks && file.edit_capabilities?.track_removal_reason !== file.edit_capabilities?.default_audio_reason &&
+                            <p className="text-sm text-gray-500">{file.edit_capabilities?.track_removal_reason}</p>}
                         </div>
                       </td>
                     </tr>

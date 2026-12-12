@@ -23,7 +23,7 @@ export default function JobsPage() {
   })
   return <div className="space-y-6 text-gray-900 dark:text-gray-100">
     <h1 className="text-2xl font-bold">Jobs</h1>
-    <p className="text-sm text-gray-600 dark:text-gray-400">Work continues after you leave the page. The latest 200 finished jobs are retained alongside queued and running work. Interrupted jobs are never automatically retried.</p>
+    <p className="text-sm text-gray-600 dark:text-gray-400">Jobs run in the background. Interrupted jobs won’t restart automatically.</p>
     <details onToggle={event => setOpen(event.currentTarget.open)} className="rounded-xl border border-gray-300 dark:border-gray-700 p-4">
       <summary className="cursor-pointer font-semibold">Edit history and backup recovery</summary>
       {open && <EditHistory />}
@@ -52,10 +52,10 @@ export default function JobsPage() {
         onClick={() => cancel.mutate(job.id)}>Cancel job #{job.id}</button>}
       {job.status === 'running' && ['default_audio', 'remove_audio', 'restore'].includes(job.kind) && <p className="text-sm">Media edit in progress. Cancellation is disabled until the write and verification finish.</p>}
     </section>)}
-    <div className="flex gap-3">
+    {(offset > 0 || (data?.total ?? 0) > 50) && <div className="flex gap-3">
       <button disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 50))} className="disabled:opacity-40">Previous</button>
       <button disabled={!data || offset + 50 >= data.total} onClick={() => setOffset(offset + 50)} className="disabled:opacity-40">Next</button>
-    </div>
+    </div>}
   </div>
 }
 
@@ -77,10 +77,10 @@ function EditHistory() {
     {history.isError && <p role="alert">Could not load edit history.</p>}
     {history.data?.items.length === 0 && <p>No edits recorded on this page.</p>}
     {history.data?.items.map(edit => <EditRow key={edit.id} edit={edit} />)}
-    <div className="flex gap-4">
+    {(offset > 0 || history.data?.more) && <div className="flex gap-4">
       <button disabled={!offset} className="disabled:opacity-40" onClick={() => setOffset(offset - 25)}>Newer edits</button>
       <button disabled={!history.data?.more} className="disabled:opacity-40" onClick={() => setOffset(offset + 25)}>Older edits</button>
-    </div>
+    </div>}
   </div>
 }
 

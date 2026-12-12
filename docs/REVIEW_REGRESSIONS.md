@@ -148,7 +148,7 @@ Back up the catalog and keys, record the current image, and initially keep
 1. Confirm `/api/info` reports 0.4.0 and the expected merged revision. Open Jobs;
    old catalog records should be unchanged and the new queue initially empty.
 2. Start a scan of one small test location. The request should return promptly,
-   Dashboard should show queued/running status, and Jobs should retain progress.
+   Overview should show queued/running status, and Jobs should retain progress.
    Reload/navigate away/back; work continues. The finished scan summary survives
    a normal container restart. Existing library review notes remain intact.
 3. Queue a title rescan. Confirm the HTTP response is 202, progress/errors appear
@@ -179,7 +179,7 @@ Back up the catalog/keys first and keep media writes disabled. This checkpoint
 does not itself authorize a deployment, release tag, or production preference change.
 
 1. Verify version 0.5.0 and the intended merged revision in `/api/info`. On an
-   upgraded catalog, open Settings → Cached audio policy. Existing saved tracks
+   upgraded catalog, open Settings → Maintenance → Audio checks. Existing saved tracks
    should be pending reevaluation; historical empty analyses may need a scan.
 2. Queue cached reevaluation. Reload/navigate away and watch saved progress in
    Jobs. Confirm issue counts/filters/exports update after completion, while file
@@ -212,12 +212,12 @@ Use a disposable catalog with Plex enrichment and media writes disabled:
    own show; an unknown show folder must not pick the first filename match.
 2. Include duplicate title aliases/remakes and identical relative paths under
    different roots. Ambiguous identities must remain unresolved with a file-specific
-   warning in Dashboard and Jobs. A title/year may resolve unique title fallback;
+   warning in Overview and Jobs. A title/year may resolve unique title fallback;
    it must not override ambiguous stronger path evidence.
 3. Rescan a known Plex-classified anime while its identity is ambiguous. Its saved
    title/artwork/identity and applicable classification must not be replaced; other
    files should still enrich. Automatic edits must be skipped for that file.
-4. Compare Dashboard's last scan, completed scan summary, and Jobs in a non-UTC
+4. Compare Overview's last scan, completed scan summary, and Jobs in a non-UTC
    browser timezone. They must show the same completion instant.
 5. Rapidly type and paste searches into Library and Files. All characters must
    remain; filters/page reset and browser Back/Forward must still restore URL state.

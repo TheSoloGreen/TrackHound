@@ -1,16 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import {
-  Layers,
-  Film,
-  Tv,
-  AlertTriangle,
-  Play,
-  Square,
-  FileVideo,
-  Sparkles,
-} from 'lucide-react'
+import { Film, Tv, Square, Sparkles, ArrowRight, ChevronRight, ScanLine, FolderPlus, CheckCircle2 } from 'lucide-react'
 import { mediaApi, scanApi } from '../api/client'
-import type { DashboardStats, ScanStatus } from '../types'
+import type { DashboardStats, ScanStatus, ScanLocation } from '../types'
 import { useScanStatus } from '../hooks/useScanStatus'
 import ScanSummary from '../components/ScanSummary'
 import { useState } from 'react'
@@ -18,40 +9,25 @@ import { Link } from 'react-router-dom'
 import { apiError } from '../api/errors'
 import { formatServerDate } from '../utils/dates'
 
-function StatCard({
-  icon: Icon,
-  label,
-  value,
-  color = 'blue',
-  to,
-}: {
-  icon: React.ElementType
-  label: string
-  value: number | string
-  color?: 'blue' | 'green' | 'orange' | 'red' | 'purple'
-  to?: string
-}) {
-  const colors = {
-    blue: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400',
-    green: 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400',
-    orange: 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400',
-    red: 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400',
-    purple: 'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400',
-  }
-
-  return (
-    <div className="bg-white dark:bg-gray-800 rounded-xl p-6 shadow-sm border border-gray-200 dark:border-gray-700">
-      <div className="flex items-center gap-4">
-        <div className={`p-3 rounded-lg ${colors[color]}`}>
-          <Icon className="w-6 h-6" />
-        </div>
-        <div>
-          <p className="text-sm text-gray-500 dark:text-gray-400">{label}</p>
-          <p className="text-2xl font-bold text-gray-900 dark:text-white">{to ? <Link to={to} aria-label={`View ${label.toLowerCase()}`} className="underline decoration-dotted">{value}</Link> : value}</p>
-        </div>
-      </div>
-    </div>
-  )
+function Waveform() {
+  return <svg className="waveform" viewBox="0 0 560 210" aria-hidden="true">
+    <defs>
+      <linearGradient id="signal">
+        <stop stopColor="#ff7636" stopOpacity="0" />
+        <stop offset=".45" stopColor="#ff7233" />
+        <stop offset=".72" stopColor="#ffb163" />
+        <stop offset="1" stopColor="#ff6527" stopOpacity=".12" />
+      </linearGradient>
+    </defs>
+    <g fill="url(#signal)">
+      {Array.from({ length: 80 }, (_, i) => {
+        const peak = (x: number, width: number) => Math.exp(-(((i - x) / width) ** 2))
+        const level = 6 + (38 * peak(18, 6) + 71 * peak(38, 7) + 46 * peak(55, 5) + 19 * peak(71, 4))
+          * (0.3 + Math.abs(Math.sin(i * 16.67)) * 0.7)
+        return <rect key={i} x={i * 7} y={105 - level} width="4" height={level * 2} rx="2" />
+      })}
+    </g>
+  </svg>
 }
 
 export default function DashboardPage() {
@@ -114,47 +90,42 @@ export default function DashboardPage() {
     const value = Number(stats?.[key] ?? 0)
     const query = new URLSearchParams({ issue_category: category })
     if (type) query.set('media_type', type === 'movies' ? 'movie' : type)
-    return value > 0 ? <Link className="underline text-orange-700 dark:text-orange-400" to={`/files?${query}`} aria-label={`View ${category.replaceAll('_', ' ')} ${type || 'all media'} files`}>{value}</Link> : value
+    return value > 0 ? <Link className="issue-link" to={`/files?${query}`} aria-label={`${issueRows.find(row => row[1] === category)?.[0]}, ${type || 'all media'}, ${value} files`}>{value.toLocaleString()}</Link> : value
   }
 
+  const total = stats?.total_files ?? 0
+  const flagged = stats?.total_files_with_issues ?? 0
+  const empty = stats?.total_files === 0
+  const { data: locations } = useQuery<ScanLocation[]>({
+    queryKey: ['scanLocations'], enabled: empty,
+    queryFn: async () => (await scanApi.getLocations()).data,
+  })
+  const needsFolder = empty && locations && !locations.some(folder => folder.enabled)
+  const groups = [
+    { label: 'Movies', type: 'movie', count: stats?.movie_count, icon: Film, color: '#ff924b' },
+    { label: 'TV shows', type: 'tv', count: stats?.tv_count, icon: Tv, color: '#65c6be' },
+    { label: 'Anime', type: 'anime', count: stats?.anime_count, icon: Sparkles, color: '#aa96ee' },
+  ]
+  const finished = !scanStatus?.files_removed && scanStatus?.outcome === 'completed' && !scanStatus.error_count && !scanStatus.warning_count
   return (
-    <div className="space-y-8">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Dashboard</h1>
-          <p className="text-gray-500 dark:text-gray-400 mt-1">
-            Overview of your media library audio tracks
-          </p>
+          <h1>Overview</h1>
+          {stats?.last_scan && <p className="text-sm text-gray-500 mt-1">Last scan: {formatServerDate(stats.last_scan)}</p>}
         </div>
-        <div className="flex gap-2 items-center">
-          {!isScanning && <label className="text-sm text-gray-700 dark:text-gray-300">
-            <input type="checkbox" checked={!incremental} onChange={(event) => setIncremental(!event.target.checked)} className="mr-2" />
-            Full scan
-          </label>}
-          {isScanning ? (
-            <button
-              onClick={() => cancelScan.mutate()}
-              disabled={cancelScan.isPending}
-              className="flex items-center gap-2 px-4 py-2 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white rounded-lg transition-colors"
-            >
-              <Square className="w-4 h-4" />
-              Cancel Scan
+        {isScanning ? <button onClick={() => cancelScan.mutate()} disabled={cancelScan.isPending}
+          className="secondary text-red-500"><Square size={16} />Cancel Scan</button> : needsFolder ? null :
+          <div className="flex gap-3 items-center">
+            <label title="Check every file, including unchanged files" className="flex items-center gap-2 text-sm text-gray-600 dark:text-gray-300">
+              <input className="size-4" type="checkbox" checked={!incremental} onChange={e => setIncremental(!e.target.checked)} />Full scan
+            </label>
+            <button className="secondary" onClick={() => startScan.mutate()} disabled={startScan.isPending}>
+              <ScanLine size={17} />Start Scan
             </button>
-          ) : (
-            <button
-              onClick={() => startScan.mutate()}
-              disabled={startScan.isPending}
-              className="flex items-center gap-2 px-4 py-2 bg-orange-500 hover:bg-orange-600 disabled:opacity-50 text-white rounded-lg transition-colors"
-            >
-              <Play className="w-4 h-4" />
-              Start Scan
-            </button>
-          )}
-        </div>
+          </div>}
       </div>
-
-      <ScanSummary status={scanStatus} />
+      {finished && stats?.last_scan ? null : <ScanSummary status={scanStatus} />}
 
       {/* Error message */}
       {statsError && (
@@ -172,136 +143,64 @@ export default function DashboardPage() {
         </div>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard
-          icon={Layers}
-          to="/library"
-          label="Total Titles"
-          value={statsLoading ? '...' : stats?.total_titles || 0}
-          color="blue"
-        />
-        <StatCard
-          icon={FileVideo}
-          to="/files"
-          label="Total Files"
-          value={statsLoading ? '...' : stats?.total_files || 0}
-          color="green"
-        />
-        <StatCard
-          icon={AlertTriangle}
-          to="/files?has_issues=true"
-          label="Files with Issues"
-          value={statsLoading ? '...' : stats?.total_files_with_issues || 0}
-          color="red"
-        />
-        <StatCard
-          icon={Sparkles}
-          to="/library?media_type=anime"
-          label="Anime Titles"
-          value={statsLoading ? '...' : stats?.anime_count || 0}
-          color="purple"
-        />
-      </div>
-
-      {/* Content Breakdown */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Library Breakdown */}
-        <div className="bg-white dark:bg-gray-800 rounded-xl p-6 shadow-sm border border-gray-200 dark:border-gray-700">
-          <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">
-            Library Breakdown
+      {statsLoading && <p role="status">Loading library…</p>}
+      {stats && <section className="panel overview-hero">
+        <Waveform />
+        <div className="relative">
+          <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight">
+            {empty ? (needsFolder ? 'Start with a media folder' : isScanning ? 'Scanning your folders' : 'No files scanned yet') : flagged ?
+              <>{flagged.toLocaleString()} {flagged === 1 ? 'file needs' : 'files need'} review</> :
+              <span className="flex items-center gap-2"><CheckCircle2 className="text-teal-400" />No audio issues found</span>}
           </h2>
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Film className="w-4 h-4 text-blue-500" />
-                <span className="text-gray-600 dark:text-gray-400">Movies</span>
-              </div>
-              <span className="font-semibold text-gray-900 dark:text-white">
-                {stats?.movie_count || 0}
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Tv className="w-4 h-4 text-emerald-500" />
-                <span className="text-gray-600 dark:text-gray-400">TV Shows</span>
-              </div>
-              <span className="font-semibold text-gray-900 dark:text-white">
-                {stats?.tv_count || 0}
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-purple-500" />
-                <span className="text-gray-600 dark:text-gray-400">Anime</span>
-              </div>
-              <span className="font-semibold text-gray-900 dark:text-white">
-                {stats?.anime_count || 0}
-              </span>
-            </div>
-            <div className="h-4 flex rounded-full overflow-hidden bg-gray-200 dark:bg-gray-700">
-              {stats && stats.total_titles > 0 && (
-                <>
-                  <div
-                    className="bg-blue-500"
-                    style={{
-                      width: `${(stats.movie_count / stats.total_titles) * 100}%`,
-                    }}
-                  />
-                  <div
-                    className="bg-emerald-500"
-                    style={{
-                      width: `${(stats.tv_count / stats.total_titles) * 100}%`,
-                    }}
-                  />
-                  <div
-                    className="bg-purple-500"
-                    style={{
-                      width: `${(stats.anime_count / stats.total_titles) * 100}%`,
-                    }}
-                  />
-                </>
-              )}
-            </div>
-          </div>
+          <p className="mt-2 mb-5 text-sm sm:text-base text-gray-300">
+            {empty ? (needsFolder ? 'Add or enable a folder in Settings to get started.' : isScanning ? 'You can leave this page while the scan runs.' : 'Start a scan to check the audio in your media folders.') :
+              <><Link className="hover:underline" to="/files">{total.toLocaleString()} files</Link> across <Link className="hover:underline" to="/library">{stats.total_titles?.toLocaleString()} titles</Link></>}
+          </p>
+          {!(empty && isScanning) && <Link className="primary" to={empty ? '/settings' : flagged ? '/files?has_issues=true' : '/library'}>
+            {empty ? <><FolderPlus size={17} />Manage folders</> : <>{flagged ? 'Review issues' : 'Browse library'}<ArrowRight size={17} /></>}
+          </Link>}
         </div>
+      </section>}
 
-        {/* Audio Issues */}
-        <div className="bg-white dark:bg-gray-800 rounded-xl p-6 shadow-sm border border-gray-200 dark:border-gray-700">
-          <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">
-            Audio Issues Summary by Media Type
-          </h2>
-          <p className="text-xs text-gray-500 mb-3">Categories overlap: one file can appear in multiple rows. Unknown language tags need review and do not prove the spoken language is missing.</p>
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="text-left text-gray-500 dark:text-gray-400 border-b border-gray-200 dark:border-gray-700">
-                  <th className="py-2 pr-2">Issue</th>
-                  <th className="py-2 px-2">Movies</th>
-                  <th className="py-2 px-2">TV</th>
-                  <th className="py-2 px-2">Anime</th>
-                  <th className="py-2 pl-2 text-right">Total</th>
-                </tr>
-              </thead>
-              <tbody className="text-gray-700 dark:text-gray-300">
+      {stats && !empty && <div className="grid gap-5 lg:grid-cols-[1.55fr_1fr]">
+        <section className="panel p-6">
+          <h2 className="text-lg font-semibold">Audio issues</h2>
+          <table className="issue-table w-full text-sm mt-3">
+            <thead><tr>
+              <th scope="col">Issue</th>
+              <th scope="col">Movies</th>
+              <th scope="col">TV</th>
+              <th scope="col">Anime</th>
+              <th scope="col">Total</th>
+            </tr></thead>
+            <tbody>
                 {issueRows.map(([label, category]) => <tr key={category} className="border-b border-gray-100 dark:border-gray-700/60">
-                  <th scope="row" className="py-2 pr-2 text-left font-normal">{label}</th>
+                  <th scope="row" className="font-normal">{label}</th>
                   <td className="py-2 px-2">{issueCount(category, 'movies')}</td>
                   <td className="py-2 px-2">{issueCount(category, 'tv')}</td>
                   <td className="py-2 px-2">{issueCount(category, 'anime')}</td>
                   <td className="py-2 pl-2 text-right font-semibold">{issueCount(category)}</td>
                 </tr>)}
-              </tbody>
-            </table>
+            </tbody>
+          </table>
+          <p className="mt-4 text-xs text-gray-500">A file can have several issues. Language checks use tags, not spoken audio.</p>
+        </section>
+        <section className="panel p-6">
+          <div className="flex items-center justify-between">
+            <h2 className="text-lg font-semibold">Library</h2>
+            <Link to="/library" className="text-sm text-gray-500 hover:underline">{stats.total_titles?.toLocaleString()} titles</Link>
           </div>
-        </div>
-      </div>
-
-      {/* Last Scan Info */}
-      {stats?.last_scan && (
-        <div className="text-sm text-gray-500 dark:text-gray-400 text-center">
-          Last scan: {formatServerDate(stats.last_scan)}
-        </div>
-      )}
+          <div className="flex rounded-full overflow-hidden h-2 mt-6 mb-4 gap-0.5" aria-hidden="true">
+            {groups.map(g => !!g.count && <div key={g.type} style={{ flex: g.count, background: g.color }} />)}
+          </div>
+          {groups.map(({ type, label, count, color, icon: Icon }) =>
+            <Link key={type} to={'/library?media_type=' + type} className="flex items-center gap-3 py-4 text-sm hover:underline">
+              <Icon size={18} style={{color}} />{label}
+              <span className="ml-auto font-semibold">{count?.toLocaleString() ?? 0}</span>
+              <ChevronRight className="text-gray-500" size={15} />
+            </Link>)}
+        </section>
+      </div>}
     </div>
   )
 }

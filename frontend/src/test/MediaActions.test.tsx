@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { expect, it, vi } from 'vitest'
 import { mediaApi } from '../api/client'
 import ShowDetailPage from '../pages/ShowDetailPage'
+import { ResetCatalog } from '../pages/SettingsPage'
 import FilesPage from '../pages/FilesPage'
 import { makeClient, mediaFile, renderWithClient } from './helpers'
 import type { ShowDetail } from '../types'
@@ -58,6 +59,7 @@ it('uses the saved removal plan and sends an explicit manual override with an ex
   keys.forEach((key) => client.setQueryData(key, { before: true }))
   renderWithClient(<MemoryRouter><FilesPage /></MemoryRouter>, client)
   await user.click(await screen.findByText('movie.mkv'))
+  await user.click(screen.getByText('Remove audio tracks'))
   const english = screen.getByRole('checkbox', { name: 'Keep #1 EN' })
   const japanese = screen.getByRole('checkbox', { name: 'Keep #2 JA' })
   const undefinedLanguage = screen.getByRole('checkbox', { name: 'Keep #3 UND' })
@@ -86,6 +88,7 @@ it('selects an exact English track and confirms its role before changing default
   const edit = vi.spyOn(mediaApi, 'updateDefaultAudio').mockResolvedValue({ data: {} } as never)
   const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
   renderWithClient(<MemoryRouter initialEntries={['/files?expanded=1']}><FilesPage /></MemoryRouter>)
+  await user.click(await screen.findByText('Change default audio'))
   await user.selectOptions(await screen.findByRole('combobox', { name: 'Default audio track for movie.mkv' }), '2')
   await user.click(screen.getByRole('button', { name: 'Set selected track as default' }))
   expect(confirm.mock.calls[0][0]).toContain('track #2')
@@ -101,6 +104,7 @@ it('shows removal policy warnings, allows cancellation, and binds acknowledgment
   const remove = vi.spyOn(mediaApi, 'removeAudioTracks').mockResolvedValue({ data: {} } as never)
   const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
   renderWithClient(<MemoryRouter initialEntries={['/files?expanded=1']}><FilesPage /></MemoryRouter>)
+  await user.click(await screen.findByText('Remove audio tracks'))
   expect(await screen.findByRole('alert')).toHaveTextContent('Missing Japanese')
   await user.click(screen.getByRole('button', { name: 'Remove Unchecked Tracks' }))
   expect(remove).not.toHaveBeenCalled()
@@ -118,7 +122,7 @@ it('refreshes detail and location counts after a library reset', async () => {
   vi.spyOn(window, 'confirm').mockReturnValue(true)
   const keys = [['stats'], ['shows'], ['show', '1'], ['season', '1', 1], ['file', 1], ['scanLocations']]
   keys.forEach((key) => client.setQueryData(key, { before: true }))
-  renderWithClient(<MemoryRouter><FilesPage /></MemoryRouter>, client)
+  renderWithClient(<ResetCatalog />, client)
   await userEvent.click(await screen.findByRole('button', { name: /Reset Scanned Files/i }))
   await waitFor(() => expect(reset).toHaveBeenCalledTimes(1))
   await waitFor(() => expect(client.getQueryState(['scanLocations'])?.isInvalidated).toBe(true))

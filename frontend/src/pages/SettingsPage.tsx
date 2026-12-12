@@ -1,5 +1,6 @@
 import AuthenticationSettings from '../components/AuthenticationSettings'
-import { Link } from 'react-router-dom'
+import { refreshLibrary } from '../api/cache'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useState } from 'react'
 import { apiError } from '../api/errors'
 import PreferencesForm from '../components/PreferencesForm'
@@ -137,6 +138,9 @@ export default function SettingsPage() {
     queryKey: ['mediaCapabilities'],
     queryFn: async () => (await mediaApi.getCapabilities()).data,
   })
+  const [params, setParams] = useSearchParams()
+  const sections = ['Folders', 'Preferences', 'Sign-in', 'Maintenance']
+  const selected = sections.find(name => name.toLowerCase() === params.get('section')) ?? sections[0]
   const [showPicker, setShowPicker] = useState(false)
   const [newLocation, setNewLocation] = useState({
     path: '',
@@ -212,20 +216,15 @@ export default function SettingsPage() {
   }
 
   return (
-    <div className="space-y-8">
-      {/* Header */}
-      <div>
-        <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Settings</h1>
-        <Link to="/account" className="text-orange-600 underline">Manage username, password, and Plex connection</Link>
-        <p className="text-gray-500 dark:text-gray-400 mt-1">
-          Configure scan locations and audio preferences
-        </p>
-      </div>
-
-      <AuthenticationSettings />
-
-      {/* Scan Locations */}
-      <section className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 p-6">
+    <div className="space-y-6">
+      <h1>Settings</h1>
+      <div className="settings-grid">
+      <nav aria-label="Settings sections">
+        {sections.map(name => <button key={name} aria-current={selected === name ? 'page' : undefined}
+          onClick={() => setParams({section: name.toLowerCase()})}>{name}</button>)}
+      </nav>
+      <div className="min-w-0">
+      <section hidden={selected !== 'Folders'} className="panel p-6">
         <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
           <FolderOpen className="w-5 h-5" />
           Scan Locations
@@ -246,7 +245,7 @@ export default function SettingsPage() {
             return (
               <div
                 key={loc.id}
-                className="flex items-center gap-4 p-3 bg-gray-50 dark:bg-gray-700/50 rounded-lg"
+                className="flex flex-wrap items-center gap-2 sm:gap-4 p-3 bg-gray-50 dark:bg-gray-700/50 rounded-lg"
               >
                 <input
                   type="checkbox"
@@ -337,9 +336,37 @@ export default function SettingsPage() {
         )}
       </section>
 
-      <PolicyEvaluation />
-      {settings ? <PreferencesForm initialSettings={settings} editCapabilities={editCapabilities} />
-        : <p role="alert">Could not load preferences. Refresh the page to try again.</p>}
+      <div hidden={selected !== 'Preferences'}>
+        {settings ? <PreferencesForm initialSettings={settings} editCapabilities={editCapabilities} />
+          : <p role="alert">Could not load preferences. Refresh the page to try again.</p>}
+      </div>
+      <div hidden={selected !== 'Sign-in'} className="space-y-4">
+        <AuthenticationSettings />
+        <Link to="/account" className="secondary">Manage account and Plex <ChevronRight size={16} /></Link>
+      </div>
+      {selected === 'Maintenance' && <div className="space-y-5">
+        <PolicyEvaluation />
+        <ResetCatalog />
+      </div>}
+      </div>
+      </div>
     </div>
   )
+}
+
+export function ResetCatalog() {
+  const client = useQueryClient()
+  const reset = useMutation({
+    mutationFn: () => mediaApi.resetFiles(),
+    onSuccess: () => Promise.all([refreshLibrary(client), client.invalidateQueries({ queryKey: ['audioEvaluation'] })]),
+  })
+  return <section className="panel space-y-3 p-6">
+    <h2 className="font-semibold text-lg">Reset catalog</h2>
+    <p className="text-sm text-gray-500">Clears titles, scanned files, notes and issues from TrackHound. Your media files and scan folders stay in place.</p>
+    <button disabled={reset.isPending} className="secondary text-red-600 dark:text-red-400" onClick={() => {
+      if (window.confirm('Reset scanned files? This will delete scanned files, shows, and issue history. Scan locations will be kept.')) reset.mutate()
+    }}>{reset.isPending ? 'Resetting…' : 'Reset Scanned Files'}</button>
+    {reset.isError && <p role="alert">{apiError(reset.error, 'Failed to reset scanned files. Please try again.')}</p>}
+    {reset.isSuccess && <p role="status">Catalog cleared. Start a scan to rebuild it.</p>}
+  </section>
 }

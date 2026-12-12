@@ -96,8 +96,8 @@ boundary. Cancellation/interruption preserves earlier committed batches and can
 be retried from Settings. Changing only automatic-edit/keep-language options or
 file extensions does not unnecessarily reevaluate issue flags.
 
-Settings → Cached audio policy reports current, pending, and missing-analysis
-counts for the active account. **Reevaluate cached audio** queues a manual retry
+Settings → Maintenance → Audio checks reports current, pending, and missing-analysis
+counts for the active account. **Recheck saved results** queues a manual retry
 or applies the evaluator to upgraded legacy cached tracks. Jobs records policy
 revision, counts, and outcomes. The HTTP endpoints are
 `GET /api/settings/evaluation` and `POST /api/settings/reevaluate` (202).

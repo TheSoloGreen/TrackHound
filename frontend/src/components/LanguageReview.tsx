@@ -15,7 +15,7 @@ export default function LanguageReview({ file }: { file: MediaFile }) {
   })
   return <form onSubmit={(event) => { event.preventDefault(); save.mutate() }} className="space-y-2 border-t border-gray-300 dark:border-gray-600 pt-3">
     <label htmlFor={`language-review-${file.id}`} className="block text-sm font-medium">Your language review note</label>
-    <p className="text-xs text-gray-500 dark:text-gray-400">Record what you verified by listening. This catalog note survives rescans; it does not change media tags or dismiss detected issues. Clear and save to remove it.</p>
+    <p className="text-xs text-gray-500 dark:text-gray-400">Notes survive rescans and leave media tags and issue flags unchanged. Clear and save to remove a note.</p>
     <textarea id={`language-review-${file.id}`} value={note} maxLength={2000} disabled={save.isPending}
       onChange={(event) => setNote(event.target.value)} rows={2}
       className="block w-full rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 p-2 text-sm" />

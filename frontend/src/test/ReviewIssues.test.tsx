@@ -116,9 +116,37 @@ it('presents structured validation messages rather than a generic error', () => 
 it('saves a user language note separately from track metadata', async () => {
   const save = vi.spyOn(mediaApi, 'updateLanguageReview').mockResolvedValue({ data: {} } as never)
   renderWithClient(<MemoryRouter initialEntries={['/files?expanded=1']}><FilesPage /></MemoryRouter>)
+  await userEvent.click(await screen.findByText('Add review note'))
   const input = await screen.findByRole('textbox', { name: 'Your language review note' })
   await userEvent.type(input, 'Verified by listening: English')
   await userEvent.click(screen.getByRole('button', { name: 'Save review note' }))
   await waitFor(() => expect(save).toHaveBeenCalledWith(1, 'Verified by listening: English'))
   expect(await screen.findByText('Review note saved.')).toBeVisible()
+})
+
+
+it('keeps preference drafts across sections and protects catalog reset', async () => {
+  setupSettings()
+  const user = userEvent.setup()
+  const reset = vi.spyOn(mediaApi, 'resetFiles')
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+  renderWithClient(<MemoryRouter><SettingsPage /></MemoryRouter>)
+  await user.click(await screen.findByRole('button', { name: 'Preferences' }))
+  const english = screen.getByRole('checkbox', { name: /Require English audio/ })
+  await user.click(english)
+  expect(english).not.toBeChecked()
+  await user.click(screen.getByRole('button', { name: 'Maintenance' }))
+  await user.click(screen.getByRole('button', { name: 'Reset Scanned Files' }))
+  expect(confirm).toHaveBeenCalledOnce()
+  expect(reset).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Preferences' }))
+  expect(screen.getByRole('checkbox', { name: /Require English audio/ })).not.toBeChecked()
+})
+
+it('opens file details from the row and keeps reset out of file actions', async () => {
+  renderWithClient(<MemoryRouter><FilesPage /></MemoryRouter>)
+  await userEvent.click(await screen.findByText('OK'))
+  expect(screen.getByRole('button', { name: 'Audio details for movie.mkv' })).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.queryByText('Reset Scanned Files')).not.toBeInTheDocument()
+  expect(screen.getByText('Remove Unchecked Tracks')).not.toBeVisible()
 })

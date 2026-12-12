@@ -23,7 +23,7 @@ it('renders the same completion time in Dashboard, scan summary, and Jobs', asyn
   const date = formatServerDate(timestamp)
   vi.spyOn(mediaApi, 'getStats').mockResolvedValue({ data: { last_scan: timestamp } } as never)
   vi.spyOn(scanApi, 'getStatus').mockResolvedValue({ data: { ...runningScan,
-    is_running: false, outcome: 'completed', finished_at: timestamp } } as never)
+    is_running: false, outcome: 'completed', warning_count: 1, warnings: ['Test warning'], finished_at: timestamp } } as never)
   vi.spyOn(jobsApi, 'list').mockResolvedValue({ data: { items: [{ id: 1, kind: 'scan', status: 'completed',
     created_at: timestamp, finished_at: timestamp, progress: {}, result: {} }], total: 1 } } as never)
   renderWithClient(<MemoryRouter><DashboardPage /><JobsPage /></MemoryRouter>)

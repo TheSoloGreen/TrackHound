@@ -53,9 +53,9 @@ function FileRow({
           : 'border-gray-200 bg-gray-50 dark:border-gray-700 dark:bg-gray-700/50'
       }`}
     >
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex flex-col sm:flex-row items-start justify-between gap-3">
         <div className="min-w-0">
-          <p className="font-medium text-gray-900 dark:text-white truncate">
+          <p className="font-medium text-gray-900 dark:text-white [overflow-wrap:anywhere]">
             {showEpisodeNumber && file.episode_number ? `E${file.episode_number} ` : ''}{file.filename}
           </p>
           {file.issue_details && (
@@ -207,8 +207,8 @@ export default function ShowDetailPage() {
         >
           <ArrowLeft className="w-5 h-5 text-gray-500" />
         </Link>
-        <div className="flex-1">
-          <div className="flex items-center gap-3">
+        <div className="flex-1 min-w-0 [overflow-wrap:anywhere]">
+          <div className="flex flex-wrap items-center gap-3">
             <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
               {show.title}
             </h1>

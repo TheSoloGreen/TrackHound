@@ -59,7 +59,7 @@ export default function PreferencesForm({ initialSettings, editCapabilities }: {
     : null
 
   return (
-    <form onSubmit={handleSave} className="space-y-8" aria-label="Preferences">
+    <form onSubmit={handleSave} className="space-y-4" aria-label="Preferences">
       {/* Audio Preferences */}
       <section className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 p-6">
         <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">
@@ -86,9 +86,7 @@ export default function PreferencesForm({ initialSettings, editCapabilities }: {
               <span className="font-medium text-gray-900 dark:text-white">
                 Require English audio for non-anime
               </span>
-              <p className="text-sm text-gray-500 dark:text-gray-400">
-                Flag files missing English audio track
-              </p>
+
             </div>
           </label>
 
@@ -111,9 +109,7 @@ export default function PreferencesForm({ initialSettings, editCapabilities }: {
               <span className="font-medium text-gray-900 dark:text-white">
                 Require Japanese audio for anime
               </span>
-              <p className="text-sm text-gray-500 dark:text-gray-400">
-                Flag anime files missing Japanese audio track
-              </p>
+
             </div>
           </label>
 
@@ -332,7 +328,7 @@ export default function PreferencesForm({ initialSettings, editCapabilities }: {
           />
         </div>
       </section>
-      <div className="flex flex-wrap items-center gap-4">
+      <div className="panel p-4 sticky bottom-20 md:bottom-3 shadow-lg flex flex-wrap items-center gap-3">
         <button type="submit" disabled={!dirty || save.isPending}
           className="px-4 py-2 bg-orange-500 hover:bg-orange-600 disabled:opacity-50 text-white rounded-lg">
           {save.isPending ? 'Saving…' : 'Save preferences'}
@@ -340,7 +336,7 @@ export default function PreferencesForm({ initialSettings, editCapabilities }: {
         <p role="status" className="text-sm text-gray-600 dark:text-gray-400">
           {save.isPending ? 'Saving preferences…' : dirty ? 'Unsaved changes' : save.isSuccess ? 'Preferences saved' : 'No unsaved changes'}
         </p>
-        <p className="text-sm text-gray-600 dark:text-gray-400">Changed audio rules automatically queue a cached reevaluation without reading or editing media. Detection/extension changes apply on subsequent scans.</p>
+        <p className="text-sm text-gray-600 dark:text-gray-400">Audio rules update saved results. Detection and file types apply on the next scan.</p>
       </div>
       {save.isError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">
         Could not save preferences. {typeof errorDetail === 'string' ? errorDetail : 'Please try again.'} Your edits have been kept.

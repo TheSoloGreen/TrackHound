@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Tv, Loader2 } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 import { useAuth } from '../hooks/useAuth'
 import { authApi } from '../api/client'
 import { isAxiosError } from 'axios'
@@ -129,9 +129,7 @@ export default function LoginPage() {
       <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl p-8 w-full max-w-md">
         {/* Logo */}
         <div className="flex flex-col items-center mb-8">
-          <div className="w-16 h-16 bg-orange-500 rounded-2xl flex items-center justify-center mb-4">
-            <Tv className="w-10 h-10 text-white" />
-          </div>
+          <img src="/hound.svg" alt="" width="56" height="56" className="mb-4" />
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
             TrackHound
           </h1>

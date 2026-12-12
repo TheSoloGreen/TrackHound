@@ -62,7 +62,7 @@ export default function AccountPage() {
 
   const required = user?.must_change_password || !user?.has_local_password
   const inputClass = 'block w-full mt-1 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-2'
-  return <section className="max-w-xl space-y-5">
+  return <section className="max-w-xl mx-auto panel space-y-5 p-6">
 <h1 className="text-2xl font-bold">Account</h1>
     {authRequired === false && <p>Login is currently disabled. Saving credentials here does not enable it; choose Require login in Settings when you want it.</p>}
     {authRequired !== false && user?.must_change_password && <p role="alert">Change your initial password before using TrackHound. You can also rename the admin account.</p>}
@@ -75,7 +75,7 @@ export default function AccountPage() {
       <label className="block">New password<input className={inputClass} type="password" autoComplete="new-password" required={required} minLength={12} maxLength={128} value={newPassword} onChange={e => setNewPassword(e.target.value)} disabled={busy} /></label>
       <label className="block">Confirm new password<input className={inputClass} type="password" autoComplete="new-password" required={required || !!newPassword} value={confirmation} onChange={e => setConfirmation(e.target.value)} disabled={busy} /></label>
       <p className="text-sm text-gray-500">Use at least 12 characters. {required ? '' : 'Leave the new password blank to keep your current password.'}</p>
-      <button disabled={busy} className="rounded bg-orange-600 px-4 py-2 text-white disabled:opacity-50">{busy ? 'Please wait…' : 'Save account'}</button>
+      <button disabled={busy} className="primary disabled:opacity-50">{busy ? 'Please wait…' : 'Save account'}</button>
     </form>
     {(authRequired === false || !user?.must_change_password) && <div className="border-t pt-4 space-y-2">
       <h2 className="font-semibold">Optional Plex connection</h2>

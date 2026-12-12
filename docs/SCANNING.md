@@ -52,7 +52,7 @@ overridden by a weaker title guess. An incomplete Plex episode inventory is not
 used to establish uniqueness.
 
 Ambiguous TV matches are left unresolved and reported with the local file path,
-matching strategy, and number of candidate titles in Dashboard/Jobs warnings.
+matching strategy, and number of candidate titles in Overview/Jobs warnings.
 Local audio analysis continues and other files can still receive Plex metadata.
 Existing identity/artwork are not replaced, and existing Plex-based anime
 classification is retained unless another classification rule overrides it.

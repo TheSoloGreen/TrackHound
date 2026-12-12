@@ -57,6 +57,15 @@ docker compose up -d --build
 # Access at http://localhost:8383
 ```
 
+### Finding your way around
+
+Start in **Settings → Folders**, add a scan location, then open **Overview**
+and select **Start Scan**. Use **Review issues** to see flagged files.
+Select a file to check its tracks or add a note. **Settings → Preferences**
+controls audio rules, anime detection and file types. **Settings → Maintenance**
+provides manual audio checks and catalog reset. TrackHound starts in dark mode.
+Use the sun or moon in the header to save a theme on this device.
+
 ### Authentication and shared access
 
 Authentication defaults to **None**. Open TrackHound to go directly to the shared
@@ -67,7 +76,7 @@ multi-user upgrades the first local account is used for shared access (or a new
 local account is created if there is no local account). Other catalogs are not
 merged or reassigned.
 
-In **Settings → Authentication**, choose **Require login** and set the username
+In **Settings → Sign-in → Authentication**, choose **Require login** and set the username
 and password you want to use. Passwords require 12–128 characters. Saving enables
 login immediately and takes you to the sign-in page, where local credentials and
 Plex are both available. Once enabled, only the instance owner can change the
