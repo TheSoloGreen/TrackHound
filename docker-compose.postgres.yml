@@ -2,6 +2,9 @@ services:
   trackhound:
     build: .
     container_name: trackhound-pro
+    labels:
+      net.unraid.docker.icon: "https://raw.githubusercontent.com/TheSoloGreen/TrackHound/master/frontend/public/trackhound.png"
+      net.unraid.docker.webui: "http://[IP]:[PORT:8000]/"
     ports:
       - "8080:8000"
     volumes:

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Container version="2">
+  <Name>TrackHound</Name>
+  <Repository>ghcr.io/thesologreen/trackhound:latest</Repository>
+  <Registry>https://github.com/TheSoloGreen/TrackHound/pkgs/container/trackhound</Registry>
+  <Network>bridge</Network>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/TheSoloGreen/TrackHound/issues</Support>
+  <Project>https://github.com/TheSoloGreen/TrackHound</Project>
+  <Overview>Scan movies and shows for missing audio, subtitles and English dubs. Media is mounted read-only. Use a trusted network. Login is disabled by default.</Overview>
+  <Category>MediaApp:Video Tools:</Category>
+  <WebUI>http://[IP]:[PORT:8000]/</WebUI>
+  <Icon>https://raw.githubusercontent.com/TheSoloGreen/TrackHound/master/frontend/public/trackhound.png</Icon>
+  <TemplateURL>https://raw.githubusercontent.com/TheSoloGreen/TrackHound/master/unraid/trackhound.xml</TemplateURL>
+  <Requires>Generate two different keys with openssl rand -hex 32. Save both for upgrades. The data directory must be writable by UID and GID 1000.</Requires>
+  <Config Name="WebUI" Target="8000" Default="8383" Mode="tcp" Description="Host port" Type="Port" Display="always" Required="true" Mask="false">8383</Config>
+  <Config Name="App data" Target="/app/data" Default="/mnt/user/appdata/trackhound" Mode="rw" Description="Persistent catalog and backups" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/trackhound</Config>
+  <Config Name="Media" Target="/media/library" Default="" Mode="ro" Description="Select the folder to scan" Type="Path" Display="always" Required="true" Mask="false"></Config>
+  <Config Name="Browser origin" Target="CORS_ORIGINS" Default="" Mode="" Description="Exact browser origin, for example http://tower:8383" Type="Variable" Display="always" Required="true" Mask="false"></Config>
+  <Config Name="Session key" Target="SECRET_KEY" Default="" Mode="" Description="Generate with openssl rand -hex 32" Type="Variable" Display="always" Required="true" Mask="true"></Config>
+  <Config Name="Encryption key" Target="ENCRYPTION_KEY" Default="" Mode="" Description="Generate a separate key with openssl rand -hex 32" Type="Variable" Display="always" Required="true" Mask="true"></Config>
+</Container>

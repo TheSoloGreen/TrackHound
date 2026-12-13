@@ -27,7 +27,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     <header className="app-header">
       <div className="shell flex items-center justify-between gap-3 h-16 md:h-[72px]">
         <Link to="/" className="flex items-center gap-2.5 text-xl font-bold tracking-tight">
-          <img src="/hound.svg" width="34" height="34" alt="" />TrackHound
+          <img src="/trackhound.png" width="34" height="34" alt="" />TrackHound
         </Link>
         <nav aria-label="Main" className="main-nav">
           {navItems.map(({to, label, icon: Icon}) =>

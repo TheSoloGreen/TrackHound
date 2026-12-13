@@ -1,6 +1,8 @@
 """Release gates and immutable digest promotion without real registry writes."""
 
 import json
+import struct
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -100,3 +102,26 @@ def test_detects_a_bad_promotion_digest():
 
 def test_repo_versions_and_current_release_notes_are_aligned():
     assert validate_versions(Path(__file__).resolve().parents[2]) == VERSION
+
+
+def test_unraid_template_and_published_icons():
+    root = Path(__file__).resolve().parents[2]
+    template = ET.parse(root / "unraid/trackhound.xml").getroot()
+    icon = template.findtext("Icon")
+    webui = template.findtext("WebUI")
+    assert icon == "https://raw.githubusercontent.com/TheSoloGreen/TrackHound/master/frontend/public/trackhound.png"
+    assert webui == "http://[IP]:[PORT:8000]/"
+    configs = {item.get("Target"): item for item in template.findall("Config")}
+    assert configs["8000"].get("Type") == "Port"
+    assert configs["/media/library"].get("Mode") == "ro"
+    for key in ("SECRET_KEY", "ENCRYPTION_KEY"):
+        assert configs[key].get("Mask") == configs[key].get("Required") == "true"
+        assert not configs[key].text and not configs[key].get("Default")
+    for name in ("Dockerfile", "docker-compose.yml", "docker-compose.postgres.yml"):
+        contents = (root / name).read_text(encoding="utf-8")
+        assert icon in contents and webui in contents
+    for filename, size in (("trackhound.png", 512), ("favicon.png", 32)):
+        data = (root / "frontend/public" / filename).read_bytes()
+        assert data.startswith(bytes.fromhex("89504e470d0a1a0a"))
+        assert struct.unpack(">II", data[16:24]) == (size, size)
+        assert data[25] == 6  # RGBA
