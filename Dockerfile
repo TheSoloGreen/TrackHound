@@ -46,6 +46,8 @@ USER appuser
 ARG BUILD_REVISION=development
 ENV BUILD_REVISION=${BUILD_REVISION}
 LABEL org.opencontainers.image.revision=${BUILD_REVISION}
+LABEL net.unraid.docker.icon="https://raw.githubusercontent.com/TheSoloGreen/TrackHound/master/frontend/public/trackhound.png"
+LABEL net.unraid.docker.webui="http://[IP]:[PORT:8000]/"
 ENV PYTHONUNBUFFERED=1 ENVIRONMENT=production MEDIA_WRITES_ENABLED=false
 
 EXPOSE 8000

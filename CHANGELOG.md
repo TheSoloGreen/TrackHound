@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1
+
+TrackHound now uses a hound with an audio waveform in its ear across the navigation header, sign-in page, browser tab, README and Unraid template. The Docker image and both Compose files include the Unraid icon and WebUI labels.
+
+Recreate the container with `ghcr.io/thesologreen/trackhound:1.1.1`, keeping your keys, data and mounts. If Unraid still shows the old icon, set **Icon URL** to [the PNG](https://raw.githubusercontent.com/TheSoloGreen/TrackHound/master/frontend/public/trackhound.png) in Advanced View. See the [Unraid instructions](https://github.com/TheSoloGreen/TrackHound/blob/v1.1.1/README.md#docker-deployment-unraid). No migration or rescan is needed from v1.1.0.
+
 ## 1.1.0
 
 ### Review your library

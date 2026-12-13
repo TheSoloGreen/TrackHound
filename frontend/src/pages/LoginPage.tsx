@@ -129,7 +129,7 @@ export default function LoginPage() {
       <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl p-8 w-full max-w-md">
         {/* Logo */}
         <div className="flex flex-col items-center mb-8">
-          <img src="/hound.svg" alt="" width="56" height="56" className="mb-4" />
+          <img src="/trackhound.png" alt="" width="56" height="56" className="mb-4" />
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
             TrackHound
           </h1>
