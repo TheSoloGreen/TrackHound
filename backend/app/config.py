@@ -49,7 +49,7 @@ class Settings(BaseSettings):
     # Initial local account (only used when no local credentials exist).
     initial_admin_password_file: str = "./data/initial-admin-password"
 
-    # Only the instance administrator can designate outbound service origins.
+    # Notification destinations and legacy manager defaults. The owner can save servers in Settings.
     scan_webhook_url: str = ""
     scan_webhook_token: str = ""
     ntfy_url: str = ""

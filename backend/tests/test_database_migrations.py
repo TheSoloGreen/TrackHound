@@ -87,7 +87,7 @@ async def seed_legacy(engine, version):
 
 async def assert_upgraded(engine):
     async with engine.connect() as connection:
-        assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == "0024_replacements"
+        assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == "0025_manager_settings"
         diffs = await connection.run_sync(lambda sync: compare_metadata(MigrationContext.configure(sync), Base.metadata))
         assert diffs == []
         if connection.dialect.name == "sqlite":
@@ -328,3 +328,24 @@ def test_sqlite_backup_includes_wal_and_never_overwrites(tmp_path):
         assert backup.read_bytes() == before
     with sqlite3.connect(backup) as restored:
         assert restored.execute("SELECT value FROM sample").fetchone()[0] == "committed in WAL"
+
+
+@pytest.mark.asyncio
+async def test_upgrade_preserves_manager_key_and_consent(database):
+    await seed_legacy(database, "current")
+    await upgrade_database(database, "0024_replacements")
+    async with database.begin() as conn:
+        await conn.execute(text(
+            "INSERT INTO manager_connections (id,user_id,location_id,service,endpoint_digest,credential,root) "
+            "SELECT 31,user_id,id,'sonarr','digest','enc::sample','/anime' FROM scan_locations LIMIT 1"))
+        await conn.execute(text(
+            "INSERT INTO replacement_plans (connection_id,generation,folder,include_dubs,after_id,next_run) "
+            "VALUES (31,'existing','/media/anime',false,0,CURRENT_TIMESTAMP)"))
+    await upgrade_database(database)
+    await upgrade_database(database)
+    await assert_upgraded(database)
+    async with database.connect() as conn:
+        record = (await conn.execute(text(
+            "SELECT credential,endpoint_digest,root,server_url,allow_requests,generation "
+            "FROM manager_connections JOIN replacement_plans ON manager_connections.id=connection_id"))).one()
+        assert tuple(record) == ("enc::sample", "digest", "/anime", None, None, "existing")

@@ -16,7 +16,7 @@ from app.core.audio_roles import audio_role
 from app.core.encryption import decrypt_value
 from app.core.issue_filters import issue_predicate
 from app.core.job_context import current_job
-from app.core.managers import Manager, binding, endpoint
+from app.core.managers import Manager, binding, connection_url, requests_allowed
 from app.core.profiles import load_policies
 from app.core.recovery import identity
 from app.core.replacement_provider import Skip, find_release, inspect_target, queued, target_title
@@ -49,13 +49,15 @@ async def owner(db, uid):
 
 
 async def context(db, uid, conn_id):
-    if not get_settings().replacement_requests_enabled or not await owner(db, uid):
+    if not await owner(db, uid):
         raise HTTPException(403, "Replacement requests require owner access and server opt-in.")
     row = (await db.execute(select(ManagerConnection, ScanLocation.path)
         .join(ScanLocation, ScanLocation.id == ManagerConnection.location_id)
         .where(ManagerConnection.user_id == uid, ManagerConnection.id == conn_id,
                ScanLocation.user_id == uid, ScanLocation.enabled.is_(True)))).first()
-    if not row or not endpoint(row[0].service) or binding(endpoint(row[0].service)) != row[0].endpoint_digest:
+    if row and not requests_allowed(row[0]):
+        raise HTTPException(403, "Automatic requests are disabled for this server.")
+    if not row or not connection_url(row[0]) or binding(connection_url(row[0])) != row[0].endpoint_digest:
         raise HTTPException(409, "Manager connection or folder changed. Reconnect before enabling requests.")
     return row
 
@@ -168,12 +170,12 @@ async def preview(db, conn, folder, dubs, now, offset):
 
 
 async def run_due(manager, now):
-    if not get_settings().replacement_requests_enabled:
-        return
     from app.core import jobs
     async with manager.coordination, jobs.async_session_maker() as db:
         due = (await db.execute(select(ReplacementPlan, ManagerConnection.user_id)
-            .join(ManagerConnection).where(ReplacementPlan.next_run <= now)
+            .join(ManagerConnection).where(ReplacementPlan.next_run <= now,
+                or_(ManagerConnection.allow_requests.is_(True),
+                    ManagerConnection.server_url.is_(None) & get_settings().replacement_requests_enabled))
             .order_by(ReplacementPlan.next_run).limit(1))).first()
         if not due:
             return
@@ -363,7 +365,7 @@ async def execute(uid, payload):
             label = conn.service.capitalize()
             attempt, waiting = await reserve(db, plan, conn, now)
             label += " · " + Path(attempt.source["path"]).name + " · missing " + ", ".join(attempt.source["missing"]).upper()
-            client = Manager(conn.service, endpoint(conn.service), decrypt_value(conn.credential))
+            client = Manager(conn.service, connection_url(conn), decrypt_value(conn.credential))
             await client.verify()
             if waiting:
                 message = await verify_import(db, uid, plan, conn, client, attempt, now)

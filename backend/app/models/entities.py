@@ -375,10 +375,14 @@ class ScanOutcome(Base):
 
 class ManagerConnection(Base):
     __tablename__ = "manager_connections"
-    __table_args__ = (UniqueConstraint("user_id", "service", name="uq_manager_owner_service"),)
+    __table_args__ = (UniqueConstraint("user_id", "service", "location_id", name="uq_manager_folder"),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     service: Mapped[str] = mapped_column(String(8))
+    # Null for legacy environment-bound connections.
+    server_url: Mapped[Optional[str]] = mapped_column(Text)
+    server_name: Mapped[Optional[str]] = mapped_column(String(80))
+    allow_requests: Mapped[Optional[bool]] = mapped_column(Boolean)
     endpoint_digest: Mapped[str] = mapped_column(String(64))
     credential: Mapped[str] = mapped_column(Text)
     root: Mapped[str] = mapped_column(Text)

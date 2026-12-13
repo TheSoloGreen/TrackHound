@@ -141,7 +141,7 @@ before updating; preserve existing valid encryption keys.
 
 Use **Account** to connect Plex and select a server. Choose the libraries to include, then match their roots to enabled TrackHound scan folders when paths differ. If multiple servers are available, choose one to enable enrichment. Local scanning continues when Plex is unavailable.
 
-For Sonarr and Radarr, configure the base address on the server and recreate the container. Under **Settings → Integrations**, enter the API key, the library root as seen by the manager, and the corresponding TrackHound folder. A title can then match by path, show quality and refresh its saved details. Manager access defaults to read-only. The optional [automatic replacement workflow](docs/OPERATIONS.md#automatic-audio-replacements) requires separate server and library approval.
+In **Settings → Integrations**, the owner can add one Sonarr and one Radarr server. Enter the hostname, port and API key, select HTTPS if needed, then choose **Test connection**. Pair each manager root with the enabled TrackHound folder containing the same files. Save to connect without restarting the container. TrackHound uses each title’s existing quality profile. [Automatic replacements](docs/OPERATIONS.md#automatic-audio-replacements) require separate server and folder approval.
 
 ### Development Setup
 
@@ -252,8 +252,8 @@ writes disabled until you have backups and have tested disposable copies. See
 | `ENVIRONMENT` | `production`, `development`, or `test`; Docker uses `production` | `development` outside Docker |
 | `SECRET_KEY` | Unique JWT signing key, at least 32 characters in production | Required in production |
 | `ENCRYPTION_KEY` | Encrypts Plex tokens and manager keys. Retain across upgrades and restores | Required in production |
-| `REPLACEMENT_REQUESTS_ENABLED` | Allow the owner to preview and enable manager requests per mapped library | `false` |
-| `SONARR_URL`, `RADARR_URL` | Optional manager base URLs without credentials or `/api/v3` | Unset |
+| `REPLACEMENT_REQUESTS_ENABLED` | Legacy environment-based connections only. For servers saved in Settings, use the server and folder controls there | `false` |
+| `SONARR_URL`, `RADARR_URL` | Optional legacy defaults. Owner-saved server settings take precedence | Unset |
 | `SCAN_WEBHOOK_URL`, `SCAN_WEBHOOK_TOKEN` | Fixed webhook URL and optional bearer credential | Unset |
 | `NTFY_URL`, `NTFY_TOKEN` | Full topic URL and optional bearer credential | Unset |
 | `CATALOG_BACKUP_DIR` | Dedicated persistent catalog backup folder outside media | `./data/backups` under the app directory |

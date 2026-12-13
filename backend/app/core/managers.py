@@ -3,6 +3,8 @@ import asyncio
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+import ipaddress
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -24,6 +26,37 @@ def endpoint(service):
     except ValueError:
         return None
     return configured
+
+
+def connection_url(conn):
+    return conn.server_url or endpoint(conn.service)
+
+
+def requests_allowed(conn):
+    if conn.server_url:
+        return bool(conn.allow_requests)
+    return get_settings().replacement_requests_enabled
+
+
+def server_address(host, port, ssl, prefix):
+    host = host.strip().lower()
+    try:
+        address = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        if (not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", host) or ".." in host
+                or host == "localhost" or host.endswith(".localhost")
+                or re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)(?:[.](?:0x[0-9a-f]+|[0-9]+))*", host)):
+            raise HTTPException(400, "Enter a hostname or IP without a scheme, path or port.") from None
+    else:
+        ip = getattr(address, "ipv4_mapped", None) or address
+        if ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast or "%" in host:
+            raise HTTPException(400, "Use the manager's network address or Docker service name.")
+        host = f"[{address}]" if address.version == 6 else str(address)
+    path = prefix.strip().strip("/")
+    if path and (not re.fullmatch(r"[a-zA-Z0-9._~-]+(?:/[a-zA-Z0-9._~-]+)*", path)
+                 or any(part in (".", "..") for part in path.split("/")) or path.lower().endswith("api/v3")):
+        raise HTTPException(400, "Enter only the URL base, for example /sonarr. Omit /api/v3.")
+    return ("https" if ssl else "http") + f"://{host}:{port}" + ("/" + path if path else "")
 
 
 def binding(base):
@@ -63,6 +96,21 @@ class Manager:
         status = await self.get("system/status")
         if not isinstance(status, dict) or str(status.get("appName", "")).lower() != self.service:
             raise HTTPException(502, "The configured service did not identify itself as the expected manager.")
+
+    async def roots(self):
+        await self.verify()
+        rows = await self.get("rootfolder")
+        if not isinstance(rows, list):
+            raise HTTPException(502, "The manager returned an invalid folder list.")
+        roots = []
+        for row in rows:
+            try:
+                root = absolute_path(row["path"])
+            except (TypeError, AttributeError, KeyError, ValueError):
+                continue
+            if root not in roots:
+                roots.append(root)
+        return roots
 
     async def title(self, link, root, folder, paths):
         television = self.service == "sonarr"

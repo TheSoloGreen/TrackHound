@@ -1,21 +1,21 @@
-import { useState } from 'react'
+import { useState, useRef, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { settingsApi } from '../api/client'
+import { settingsApi, type ManagerMapping, type ManagerServer } from '../api/client'
 import { apiError } from '../api/errors'
 import { formatServerDate } from '../utils/dates'
 import type { ScanLocation } from '../types'
 
-type Manager = {
+type Mapping = ManagerMapping & { automated: boolean; include_dubs: boolean }
+type Manager = Partial<Omit<ManagerServer, 'api_key'>> & {
+  name: string
+  can_edit: boolean
+  mappings: Mapping[]
   service: 'sonarr' | 'radarr'
   available: boolean
   changed: boolean
   connected: boolean
-  root: string
-  location_id: number | null
   replacement_access: boolean
-  automated: boolean
-  include_dubs: boolean
 }
 type Context = {
   service: Manager['service']
@@ -42,48 +42,161 @@ export function Managers({ folders }: { folders: ScanLocation[] }) {
 }
 
 function ManagerForm({ item, folders }: { item: Manager; folders: ScanLocation[] }) {
+  const [editing, setEditing] = useState(false)
+  const client = useQueryClient()
+  const label = serviceName[item.service]
+  const refresh = async () => {
+    await Promise.all(['managers', 'managedTitle'].map(key => client.invalidateQueries({ queryKey: [key] })))
+  }
+  const remove = useMutation({ mutationFn: () => settingsApi.disconnectManager(item.service), onSuccess: refresh })
+  const mappings = item.mappings
+  const status = item.changed ? 'Reconnect' : item.connected ? 'Connected' : 'Off'
+  return <article className="rounded-xl border border-[var(--line)] p-4 space-y-3">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="min-w-0">
+        <h3 className="font-semibold">{label} · {status}</h3>
+        {item.connected && <p className="text-sm text-[var(--muted)] break-all">
+          {item.name !== label && item.name + ' · '}{item.host && item.host + ':' + item.port + item.url_base}
+        </p>}
+      </div>
+      {item.can_edit && <button className="secondary" disabled={remove.isPending} onClick={() => setEditing(true)}>
+        {item.connected ? 'Edit' : 'Add ' + label}
+      </button>}
+    </div>
+    {editing && <ServerEditor item={item} folders={folders.filter(f => f.enabled)}
+      close={() => setEditing(false)} refresh={refresh} />}
+    {item.connected && mappings.map(mapping => <div key={mapping.location_id} className="text-sm">
+      <p className="break-all">{mapping.root} → {folders.find(f => f.id === mapping.location_id)?.path || 'Folder unavailable'}</p>
+      {(mapping.automated || (item.replacement_access && !item.changed)) && <details>
+        <summary className="cursor-pointer mt-2 text-[var(--accent)]">Automatic requests · {mapping.automated ? 'On' : 'Off'}</summary>
+        <ReplacementOptions key={String(mapping.automated) + mapping.root + item.host + item.port + item.url_base} item={{ ...item, ...mapping }} />
+      </details>}
+    </div>)}
+    {!item.can_edit && <p className="text-sm">The instance owner manages server addresses.</p>}
+    {item.connected && <button className="text-sm underline" disabled={remove.isPending} onClick={() => {
+      if (window.confirm('Disconnect ' + label + ' and remove its mappings, request history and saved manager details? Media stays unchanged.')) remove.mutate()
+    }}>Disconnect</button>}
+    {remove.error && <p role="alert">{apiError(remove.error, 'Could not disconnect.')}</p>}
+  </article>
+}
+
+function ServerEditor({ item, folders, close, refresh }: {
+  item: Manager; folders: ScanLocation[]; close: () => void; refresh: () => Promise<void>
+}) {
+  const label = serviceName[item.service]
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const el = dialog.current!
+    el.showModal()
+    return () => el.close()
+  }, [])
+  const [name, setName] = useState(item.name || label)
+  const [server, setServer] = useState<ManagerServer>({ host: item.host || '',
+    port: item.port ?? (item.service === 'sonarr' ? 8989 : 7878), ssl: !!item.ssl, url_base: item.url_base || '' })
+  const [allow, setAllow] = useState(item.replacement_access)
+  const empty = { root: '', location_id: 0 }
+  const [pairs, setPairs] = useState<ManagerMapping[]>(item.mappings.length
+    ? item.mappings.map(({root, location_id}) => ({root, location_id})) : [empty])
+  const [roots, setRoots] = useState<string[] | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const client = useQueryClient()
-  async function change(form?: HTMLFormElement) {
+  const reuse = item.connected && !item.changed && item.host === server.host && item.port === server.port
+    && item.ssl === server.ssl && item.url_base === server.url_base
+  function update(patch: Partial<ManagerServer>) {
+    setServer({...server, ...patch})
+    setRoots(null)
+    setError('')
+  }
+  function pair(index: number, patch: Partial<ManagerMapping>) {
+    setPairs(pairs.map((p,i) => i === index ? {...p,...patch} : p))
+  }
+  async function submit(save: boolean) {
+    if (busy) return
     setBusy(true)
     setError('')
+    const config = { ...server, host: server.host.trim(), api_key: server.api_key?.trim() || undefined }
     try {
-      if (form) {
-        const values = new FormData(form)
-        form.reset()
-        await settingsApi.connectManager(item.service, {api_key: String(values.get('key')).trim(),
-          root: String(values.get('root')).trim(), location_id: Number(values.get('folder'))})
-      } else {
-        await settingsApi.disconnectManager(item.service)
+      if (!save) {
+        const {data} = await settingsApi.testManager(item.service, config)
+        setRoots(data.roots)
+        if (data.roots.length === 1 && !pairs[0].root) pair(0, {root: data.roots[0]})
+        return
       }
-      await client.invalidateQueries({ queryKey: ['managers'] })
-      await client.invalidateQueries({ queryKey: ['managedTitle'] })
-    } catch (ex) { setError(apiError(ex, 'Could not update the connection.')) }
-    finally { setBusy(false) }
+      const removed = item.mappings.some(m => !pairs.some(p => m.root === p.root && m.location_id === p.location_id))
+      if (item.connected && (removed || !reuse) &&
+          !window.confirm('Changing the server or removing a folder clears affected manager history and stops its automatic requests. Continue?')) return
+      await settingsApi.saveManager(item.service, {...config, name: name.trim(), mappings: pairs, allow_requests: allow})
+      await refresh()
+      close()
+    } catch (ex) {
+      setError(apiError(ex, 'Could not connect. Check the address and API key.'))
+      setRoots(null)
+    } finally { setBusy(false) }
   }
-  return <details className="file-action">
-    <summary>{serviceName[item.service]} · {item.changed ? 'Reconnect' : item.automated ? 'Automatic requests' : item.connected ? 'Connected' : 'Off'}</summary>
-    {error && <p role="alert">{error}</p>}
-    {item.connected && <p className="mb-3 break-all">{item.root} → {folders.find(f => f.id === item.location_id)?.path || 'Folder unavailable'}</p>}
-    {item.connected && (item.automated || (item.replacement_access && !item.changed)) &&
-      <ReplacementOptions key={String(item.automated) + item.root + item.location_id} item={item} />}
-    {!item.available ? <p>Set {item.service.toUpperCase()}_URL on the TrackHound server to enable this connection.</p> :
-      <form autoComplete="off" className="space-y-3" key={item.root + item.location_id} onSubmit={e => { e.preventDefault(); void change(e.currentTarget) }}>
-        <div className="fields">
-          <label>{serviceName[item.service]} library root<input name="root" required placeholder={item.service === 'sonarr' ? '/tv' : '/movies'} defaultValue={item.root} /></label>
-          <label>TrackHound folder<select name="folder" required defaultValue={item.location_id || ''}>
-            <option value="">Choose a folder</option>
-            {folders.filter(f => f.enabled).map(f => <option key={f.id} value={f.id}>{f.label} · {f.path}</option>)}
-          </select></label>
-          <label>API key<input name="key" type="password" autoComplete="off" maxLength={256} required /></label>
-        </div>
-        <button className="secondary" disabled={busy}>{item.connected ? 'Test and replace connection' : 'Test and connect'}</button>
-      </form>}
-    {item.connected && <button className="mt-3 underline" disabled={busy} onClick={() => {
-      if (window.confirm('Disconnect ' + serviceName[item.service] + ' and clear saved manager details? Media files stay unchanged.')) void change()
-    }}>Disconnect</button>}
-  </details>
+  const ready = !!roots?.length && pairs.every(p => roots.includes(p.root) && folders.some(f => f.id === p.location_id))
+  return <dialog ref={dialog} className="manager-dialog" aria-labelledby="manager-title"
+    onCancel={e => { e.preventDefault(); if (!busy) close() }}>
+    <form autoComplete="off" onSubmit={e => { e.preventDefault(); void submit(!!roots?.length) }}>
+      <h3 id="manager-title" className="text-lg font-semibold">{item.connected ? 'Edit' : 'Add'} {label} server</h3>
+      <div className="manager-scroll">
+        <fieldset disabled={busy} className="min-w-0 space-y-3 py-3 text-sm">
+          <div className="fields">
+            <label>Server name<input required maxLength={80} value={name} onChange={e => setName(e.target.value)} /></label>
+          </div>
+          <div className="fields manager-host">
+            <label>Hostname or IP address<input required placeholder={item.service} value={server.host}
+              onChange={e => update({host:e.target.value})} /></label>
+            <label>Port<input required type="number" min="1" max="65535" value={server.port || ''}
+              onChange={e => update({port:Number(e.target.value)})} /></label>
+          </div>
+          <label className="flex items-center gap-2"><input type="checkbox" checked={server.ssl}
+            onChange={e => update({ssl:e.target.checked})} />Use HTTPS (SSL)</label>
+          <div className="fields">
+            <label>API key<input type="password" autoComplete="new-password" minLength={8} maxLength={256} required={!reuse}
+              placeholder={reuse ? 'Leave blank to keep saved key' : 'Required'} value={server.api_key || ''}
+              onChange={e => update({api_key:e.target.value})} /></label>
+            <label>URL base (optional)<input placeholder={'/' + item.service} value={server.url_base}
+              onChange={e => update({url_base:e.target.value})} /></label>
+          </div>
+          <p className="text-[var(--muted)]">Find the key in {label} → Settings → General → Security.</p>
+          {roots === null ? <p>Test the connection to load {label} folders.</p> :
+            !roots.length ? <p role="status">Connected. Add a root folder in {label}, then test again.</p> :
+            <div className="space-y-3 border-t border-[var(--line)] pt-4">
+              <p className="font-medium" role="status">Connected · Match folders containing the same files</p>
+              {!folders.length && <p>Add an enabled scan folder in Settings → Folders first.</p>}
+              {pairs.map((p,i) => <div key={i}>
+                <div className="fields">
+                  <label>{label} root<select required value={roots.includes(p.root) ? p.root : ''} onChange={e => pair(i,{root:e.target.value})}>
+                    <option value="">Choose a root</option>
+                    {roots.map(root => <option key={root} disabled={pairs.some((v,j) => j !== i && v.root === root)}>{root}</option>)}
+                  </select></label>
+                  <label>TrackHound folder<select required value={p.location_id || ''} onChange={e => pair(i,{location_id:Number(e.target.value)})}>
+                    <option value="">Choose a folder</option>
+                    {folders.map(f => <option key={f.id} value={f.id} disabled={pairs.some((v,j) => j !== i && v.location_id === f.id)}>{f.label} · {f.path}</option>)}
+                  </select></label>
+                </div>
+                {pairs.length > 1 && <button type="button" className="mt-1 underline" onClick={() => setPairs(pairs.filter((_,j) => i !== j))}>Remove mapping</button>}
+              </div>)}
+              {pairs.length < Math.min(roots.length, folders.length) && <button type="button" className="secondary"
+                onClick={() => setPairs([...pairs, empty])}>Add folder mapping</button>}
+              <label className="flex items-center gap-2"><input type="checkbox" checked={allow}
+                onChange={e => setAllow(e.target.checked)} />Allow automatic requests on this server</label>
+              <p className="text-[var(--muted)]">Each folder needs its own preview and approval. {label} keeps each title’s quality profile.</p>
+              {item.mappings.some(m => m.automated) && (!allow || server.api_key) && <p>Saving will stop current automatic requests. Downloads already submitted can still finish.</p>}
+            </div>}
+        </fieldset>
+      </div>
+      {error && <p role="alert" className="mb-3 text-sm text-[var(--accent)]">{error}</p>}
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {busy && <span role="status" className="text-sm mr-auto">Contacting {label}…</span>}
+        <button type="button" disabled={busy} onClick={close}>Cancel</button>
+        {roots?.length ? <button type="button" className="secondary" disabled={busy}
+          onClick={() => void submit(false)}>Test connection</button> :
+          <button type="submit" className="primary" disabled={busy}>Test connection</button>}
+        <button type="submit" className={roots?.length ? "primary" : "secondary"} disabled={busy || !ready || !name.trim()}>Save</button>
+      </div>
+    </form>
+  </dialog>
 }
 
 export function ManagedTitle({ id }: { id: number }) {
@@ -119,18 +232,18 @@ type Preview = {
   more: boolean
 }
 
-function ReplacementOptions({ item }: { item: Manager }) {
+function ReplacementOptions({ item }: { item: Manager & Mapping }) {
   const client = useQueryClient()
   const [dubs, setDubs] = useState(item.include_dubs)
   const [page, setPage] = useState(0)
   const preview = useMutation({
     mutationFn: async (offset: number): Promise<Preview> =>
-      (await settingsApi.previewReplacements(item.service, dubs, offset)).data,
+      (await settingsApi.previewReplacements(item.service, dubs, offset, item.location_id)).data,
     onSuccess: (_, offset) => setPage(offset),
   })
   const save = useMutation({
     mutationFn: async (enabled: boolean) => settingsApi.setReplacements(item.service,
-      { enabled, include_dubs: dubs, confirmation: preview.data?.confirmation }),
+      { enabled, include_dubs: dubs, confirmation: preview.data?.confirmation }, item.location_id),
     onSuccess: () => client.invalidateQueries({ queryKey: ['managers'] }),
   })
   const busy = preview.isPending || save.isPending
