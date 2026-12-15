@@ -46,18 +46,18 @@ def test_remove_unwanted_audio_tracks_uses_mkvmerge_track_ids_and_keeps_backup(t
     mkvmerge_probe = {
         "tracks": [
             {"id": 0, "type": "video"},
-            {"id": 1, "type": "audio"},
-            {"id": 2, "type": "audio"},
+            {"id": 1, "type": "audio", "properties": {"language": "jpn"}},
+            {"id": 2, "type": "audio", "properties": {"language": "eng"}},
             {"id": 3, "type": "subtitles"},
-            {"id": 4, "type": "audio"},
+            {"id": 4, "type": "audio", "properties": {"language": "und"}},
         ]
     }
 
-    def fake_run(command, check, capture_output, text, timeout):
+    def fake_run(command, check, capture_output, text, timeout, encoding=None):
         if command[:2] == ["mkvmerge", "-J"]:
             class Result:
                 stdout = __import__("json").dumps(mkvmerge_probe if command[2] == str(source) else {
-                    "tracks": [{"id": 0, "type": "video"}, {"id": 1, "type": "audio"}, {"id": 2, "type": "audio"},
+                    "tracks": [{"id": 0, "type": "video"}, mkvmerge_probe["tracks"][2], mkvmerge_probe["tracks"][4],
                                {"id": 3, "type": "subtitles"}]
                 })
             return Result()

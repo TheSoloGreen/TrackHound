@@ -54,7 +54,7 @@ export default function BatchReview({ filters, total, checked, select, done }: P
     {(preview.error || queue.error) && <p role="alert">{apiError(preview.error || queue.error, 'Could not prepare this batch. Review the selection and try again.')}</p>}
     {plan && <div className="space-y-3">
       <h3 className="font-semibold">{plan.ready} ready · {plan.skipped} skipped</h3>
-      {action === 'default' && <p>Default flags change in place. No backup is created. The original flags are recorded in Jobs.</p>}
+      {action === 'default' && <p>Originals kept as .bak files · {sizeLabel(plan.backup_bytes)}. Review backups in Jobs.</p>}
       {action === 'remove' && <p>Originals kept as .bak files · {sizeLabel(plan.backup_bytes)}. Default and unknown-language tracks are protected.</p>}
       {plan.volumes.map(v => <p className="break-all" key={v.folder}>Volume containing {v.folder} · {sizeLabel(v.required)} required · {sizeLabel(v.free)} free</p>)}
       {!plan.enough_space && <p role="alert">Insufficient free space for this batch. Choose fewer files.</p>}

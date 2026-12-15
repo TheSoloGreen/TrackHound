@@ -65,3 +65,19 @@ async def test_failed_file_is_durable_and_prevents_cleanup(queue, monkeypatch):
         assert (await db.scalar(select(MediaFile))).file_path == str(queue.source)
     page = (await queue.client.get(f"/api/jobs/{failed.id}/changes?state=failed")).json()
     assert page["items"][0]["path"].endswith("other.mkv")
+
+
+@pytest.mark.asyncio
+async def test_failed_rescan_revokes_previous_write_identity_until_success(queue, monkeypatch):
+    await run(queue)
+    queue.source.write_bytes(b"changed media for a failed scan")
+    with monkeypatch.context() as failed:
+        failed.setattr(scanner.AudioAnalyzer, "analyze", lambda *_: {"error": "failed"})
+        assert (await run(queue)).status == "completed_with_errors"
+    async with queue.sessions() as db:
+        file = await db.scalar(select(MediaFile))
+        assert file.analysis_version == scanner.FAILED_ANALYSIS
+    await run(queue)
+    async with queue.sessions() as db:
+        file = await db.scalar(select(MediaFile))
+        assert file.source_identity and file.analysis_version == scanner.ANALYSIS_VERSION

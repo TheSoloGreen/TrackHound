@@ -238,7 +238,7 @@ Media analysis reads metadata, not spoken content. Unknown language tags and
 title-inferred audio roles require human review. MKV editing additionally requires
 the server write gate, native tools, and a writable in-scope path. Removal backups
 can be reviewed under Jobs > Edit history and backup recovery. The journal
-records original default flags. In-place flag edits still need independent backups. Keep media
+records original default flags. Default edits keep the original in a .bak file. Keep media
 writes disabled until you have backups and have tested disposable copies. See
 [#66](https://github.com/TheSoloGreen/TrackHound/issues/66) and the
 [operations guide](docs/OPERATIONS.md) for the remaining recovery limits.
@@ -306,8 +306,8 @@ space for another copy of the media file.
 The UI reports why an edit is unavailable, and the API checks access again before
 writing. Track removal starts with your saved keep-language preferences and asks
 you to review the exact tracks. It preserves the original as `<filename>.mkv.bak`
-and refuses to overwrite an existing backup. Default-audio changes edit the MKV
-in place and do not create that backup. See [recovery and editing limits](docs/OPERATIONS.md).
+and refuses to overwrite an existing backup. Default-audio changes also keep a backup and
+verify a working copy before replacing the original. See [recovery and editing limits](docs/OPERATIONS.md).
 
 ### Before you change tracks
 

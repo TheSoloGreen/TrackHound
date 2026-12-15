@@ -32,7 +32,7 @@ Check `/api/info` or the footer to identify a running installation.
 
 With authentication set to **None**, every reachable browser uses the shared owner account. This includes settings, catalog data and any enabled edit capabilities. Restrict access to trusted clients. With **Require login**, APIs scope data to the current account. A Plex allowlist controls account access. All authorized users still share the container's media mounts and filesystem permissions. Keep the media mount read-only unless edits are intended.
 
-Only in-scope, writable MKVs with the required tools and an enabled server write gate qualify for physical editing. Default flags change in place. Track removal and language correction retain an adjacent original. Subtitles, storage estimates, manager links and catalog-only verification never edit media. Metadata cannot determine what is actually spoken. [Operations](OPERATIONS.md) covers key recovery, backups, exact edit constraints and rollback.
+Only in-scope, writable MKVs with the required tools and an enabled server write gate qualify for physical editing. Default changes, track removal and language correction verify a working copy and retain an adjacent original. Subtitles, storage estimates, manager links and catalog-only verification never edit media. Metadata cannot determine what is actually spoken. [Operations](OPERATIONS.md) covers key recovery, backups, exact edit constraints and rollback.
 
 ## Reproducing the checks
 

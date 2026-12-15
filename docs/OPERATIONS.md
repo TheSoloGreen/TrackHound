@@ -333,9 +333,12 @@ A restored file is reanalyzed. Check playback and job status before cleanup.
 4. Restart TrackHound and rescan the file. Check playback, audio selection, and
    subtitles before discarding either copy.
 
-Default-audio edits use `mkvpropedit` in place and do not create a `.bak` file.
-Keep a separate library backup if those changes need to be reversible. A timeout
-or process termination during an in-place edit can require inspection and rescan.
+Default-audio edits run `mkvpropedit` on a working copy, verify the resulting
+track inventory and keep the original as `.bak`. Review recovery options in Jobs.
+Allow space for one full copy plus 64 MiB per edit. Shares without hard links
+can require a second full copy during backup. Move existing backups to safe
+storage before another edit. Avoid linked media. Write or clear active language
+decisions before changing defaults or removing tracks.
 
 Use the default **one application worker and one container per media library**.
 The edit lock serializes operations within one process; it does not coordinate
@@ -345,7 +348,7 @@ and default-audio editing have 30-second and 60-second subprocess timeouts.
 
 The database and filesystem do not share an atomic transaction. A machine crash
 between replacement steps may leave the original at its `.bak` path. Filesystem
-errors, insufficient disk space, and interrupted in-place edits still require
+errors, insufficient disk space, and interrupted edits still require
 operator recovery. Do not treat a `.bak` file as a substitute for a separate backup.
 
 ## Managed catalog backups

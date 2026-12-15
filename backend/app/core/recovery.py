@@ -23,6 +23,38 @@ def identity(path):
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
 
 
+def preserve_exclusive(source, destination):
+    """Create a new link or an independent copy without overwriting an existing path."""
+    from app.core.audio_fixer import _check_remux_space
+    original = identity(source)
+    try:
+        os.link(source, destination)
+    except FileExistsError:
+        raise
+    except OSError:
+        _check_remux_space(destination.parent, original[2])
+        with destination.open("xb") as dest, source.open("rb") as stream:
+            created = os.fstat(dest.fileno())
+            try:
+                shutil.copyfileobj(stream, dest, length=1024 * 1024)
+                dest.flush()
+                os.fsync(dest.fileno())
+                if os.fstat(dest.fileno()).st_size != original[2] or identity(source) != original:
+                    raise OSError("Source changed during copy.")
+            except OSError:
+                # Keep interrupted copies for inspection if their identity is uncertain.
+                if os.name != "nt" and os.path.samestat(created, destination.lstat()):
+                    destination.unlink()
+                raise
+        if not os.path.samestat(created, destination.lstat()):
+            raise OSError("Destination changed during copy.")
+        shutil.copystat(source, destination)
+    else:
+        if identity(destination) != original:
+            raise OSError("Original changed during backup.")
+    return identity(destination)
+
+
 def checkpoint(stage, record_id=None, *, path=None, kind=None, **evidence):
     """Called by native edit threads. Never proceed before a durable commit."""
     job = current_job.get()
@@ -64,13 +96,13 @@ def validate_restore(entry):
     evidence = entry.evidence
     if not get_settings().media_writes_enabled:
         raise HTTPException(403, "Media editing is disabled by the server administrator.")
-    if (entry.kind not in ("remove_audio", "language_tag") or entry.stage not in ("completed", "interrupted", "review")
+    if (entry.kind not in ("remove_audio", "language_tag", "default_audio") or entry.stage not in ("completed", "interrupted", "review")
             or evidence.get("backup") != str(backup) or not evidence.get("output")):
         raise HTTPException(409, "This edit has no eligible backup.")
     try:
         if (source.suffix.lower() != ".mkv" or source.resolve(strict=False) != source
                 or not source.is_relative_to(media_access.MEDIA_ROOT)
-                or identity(backup) != evidence["original"] or not os.access(source.parent, os.W_OK | os.X_OK)):
+                or identity(backup) != evidence.get("backup_identity", evidence["original"]) or not os.access(source.parent, os.W_OK | os.X_OK)):
             raise ValueError
         try:
             actual = identity(source)
@@ -105,24 +137,14 @@ def restore(entry, reviewed):
             if validate_restore(entry) != reviewed:
                 raise HTTPException(409, "The target changed before replacement.")
             if reviewed:
-                try:
-                    os.link(source, saved)
-                except FileExistsError:
-                    raise
-                except OSError:
-                    # SMB shares and restricted hosts may not support hard links.
-                    _check_remux_space(source.parent, reviewed[2])
-                    with saved.open("xb") as destination, source.open("rb") as stream:
-                        shutil.copyfileobj(stream, destination, length=1024 * 1024)
-                        destination.flush()
-                        os.fsync(destination.fileno())
+                preserve_exclusive(source, saved)
                 if saved.stat().st_size != reviewed[2] or validate_restore(entry) != reviewed:
                     raise HTTPException(409, "The file changed during restore. Inspect the retained copy.")
                 copy.replace(source)
             elif os.name == "nt":
                 copy.rename(source)  # Windows rename fails on existing destinations
             else:
-                os.link(copy, source)  # never clobber a newly appeared path
+                preserve_exclusive(copy, source)
             checkpoint("restored", entry.id)
     except (OSError, AudioTrackRemovalError, ValueError) as exc:
         logging.getLogger(__name__).exception("Unable to restore edit %s", entry.id)

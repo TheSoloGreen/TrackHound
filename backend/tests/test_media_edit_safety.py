@@ -21,7 +21,9 @@ from app.models.schemas import AudioTrackRemovalRequest, UpdateDefaultAudioReque
 
 
 @pytest_asyncio.fixture
-async def scanned_file(tmp_path):
+async def scanned_file(tmp_path, monkeypatch):
+    from app.core.recovery import identity
+    monkeypatch.setattr(media, "verify_inventory", lambda *_: None)
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -32,7 +34,7 @@ async def scanned_file(tmp_path):
         db.add(user)
         await db.flush()
         mf = MediaFile(user_id=user.id, file_path=str(source), filename=source.name,
-                       file_size=source.stat().st_size, last_modified=datetime.fromtimestamp(source.stat().st_mtime),
+                       source_identity=identity(source), file_size=source.stat().st_size, last_modified=datetime.fromtimestamp(source.stat().st_mtime),
                        container_format="Matroska", duration_ms=1000, has_issues=False)
         db.add(mf)
         await db.flush()
@@ -137,7 +139,8 @@ async def test_removal_accepts_current_selection_and_refreshes_metadata(scanned_
     monkeypatch.setattr(media_access.shutil, "which", lambda _: "/tool")
     plan = await media.plan_media_file_audio_tracks(mf.id, user, db)
 
-    def remove(path, tracks, *, keep_track_indices, keep_backup):
+    def remove(path, tracks, *, keep_track_indices, keep_backup, expected_identity):
+        assert expected_identity == mf.source_identity
         assert keep_track_indices == plan.keep_track_indices == [0, 2]
         assert keep_backup
         source.with_suffix(".mkv.bak").write_bytes(source.read_bytes())
@@ -212,3 +215,36 @@ def test_scanner_does_not_discover_in_progress_remux_outputs(tmp_path):
     (tmp_path / "movie.mkv").write_bytes(b"test")
     (tmp_path / ".trackhound-temporary.mkv").write_bytes(b"test")
     assert MediaScanner().discover_files(str(tmp_path)) == [str(tmp_path / "movie.mkv")]
+
+
+@pytest.mark.asyncio
+async def test_swapped_file_during_scan_cannot_inherit_probed_tracks(scanned_file, monkeypatch):
+    db, user, mf, source = scanned_file
+    scanner = MediaScanner()
+    before = source.stat()
+    def replace_file(path, audio, anime, **kwargs):
+        other = source.with_suffix(".new")
+        other.write_bytes(source.read_bytes())
+        other.replace(source)
+        return audio
+    monkeypatch.setattr(scanner, "_auto_fix_default_track", replace_file)
+    prepared = dict(stat=before, audio={"audio_tracks": [{"index": 0, "language": "en"}]}, fixed=False)
+    with pytest.raises(ValueError, match="changed during auto-edit"):
+        scanner._guarded_auto_edit(str(source), prepared, False)
+    assert prepared["stat"] == before and not prepared["fixed"]
+
+
+@pytest.mark.asyncio
+async def test_reviews_and_linked_files_block_audio_edits(scanned_file, monkeypatch):
+    db, user, mf, source = scanned_file
+    monkeypatch.setattr(get_settings(), "media_writes_enabled", True)
+    monkeypatch.setattr(media_access, "MEDIA_ROOT", source.parent)
+    monkeypatch.setattr(media_access.shutil, "which", lambda *_: "tool")
+    mf.language_reviews = [{"status": "active"}]
+    for operation in ("default", "remove"):
+        with pytest.raises(HTTPException, match="verified language"):
+            media._require_editable_current_file(mf, operation)
+    mf.language_reviews = []
+    source.with_suffix(".link").hardlink_to(source)
+    with pytest.raises(HTTPException, match="Linked media"):
+        media._require_editable_current_file(mf, "default")

@@ -10,13 +10,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from sqlalchemy import select, func, delete, or_
+from sqlalchemy import update, select, func, delete, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import OperationalError
 
 from app.models.database import async_session_maker
 from app.models.entities import MediaFile, Show, Season, ScanLocation, AudioTrack, EditRecord
-from app.core.analyzer import ANALYSIS_VERSION, AudioAnalyzer, require_successful_analysis
+from app.core.analyzer import FAILED_ANALYSIS, ANALYSIS_VERSION, AudioAnalyzer, require_successful_analysis
 from app.core.artwork import artwork_reference
 from app.core.media_access import get_media_edit_capabilities
 from app.core.plex_connector import AmbiguousPlexMatch, PlexConnector, PlexShowMatch
@@ -83,7 +83,8 @@ class MediaScanner:
             return None
         return select_main_track(audio_tracks, "en", self.preference_engine.preferences.preferred_codecs)
 
-    def _auto_fix_default_track(self, file_path: str, audio_info: dict, is_anime: bool) -> dict:
+    def _auto_fix_default_track(self, file_path: str, audio_info: dict, is_anime: bool, *,
+                                expected_identity=None, verified_output=None) -> dict:
         """Try to set the English track as default for non-anime files when enabled."""
         if not self.preference_engine.preferences.auto_fix_english_default_non_anime:
             return audio_info
@@ -99,7 +100,8 @@ class MediaScanner:
         if english_index is None:
             return audio_info
 
-        if set_default_track_by_index(file_path, audio_tracks, english_index):
+        if set_default_track_by_index(file_path, audio_tracks, english_index,
+                                      expected_identity=expected_identity, verified_output=verified_output):
             logger.info("Auto-fixed default audio track to English: %s", file_path)
         else:
             logger.warning("Auto-fix skipped or failed for file: %s", file_path)
@@ -107,6 +109,18 @@ class MediaScanner:
         # waits for the bounded post-edit analysis so cached flags stay current.
         with finish_write_verification():
             return self.analyzer.analyze(file_path)
+
+    def _guarded_auto_edit(self, file_path, prepared, is_anime):
+        expected = file_identity(prepared["stat"])
+        if file_identity(os.stat(file_path)) != expected:
+            raise ValueError("Source changed before auto-edit. Rescan first.")
+        output = []
+        audio = self._auto_fix_default_track(
+            file_path, prepared["audio"], is_anime, expected_identity=expected, verified_output=output)
+        after = os.stat(file_path)
+        if file_identity(after) != (output or expected):
+            raise ValueError("Source changed during auto-edit. Rescan first.")
+        prepared.update(audio=require_successful_analysis(audio), stat=after, fixed=True)
 
     def discover_files(self, location: str) -> list[str]:
         """Fail the location on unreadable directories instead of returning a partial list."""
@@ -159,7 +173,7 @@ class MediaScanner:
                 if (incremental and existing and not needs_subtitles and existing.analysis_version == ANALYSIS_VERSION
                         and (not self.plex_revision or (existing.plex_match or {}).get("revision") == self.plex_revision)
                         and existing.last_modified == datetime.fromtimestamp(before.st_mtime) and existing.file_size == before.st_size
-                        and (not existing.source_identity or existing.source_identity == file_identity(before))):
+                        and existing.source_identity == file_identity(before)):
                     if managed:
                         scan_history.record(db, file_path, 'skipped')
                         await db.commit()
@@ -179,8 +193,7 @@ class MediaScanner:
                     # Journal writes use a separate durable transaction. Release
                     # the scan snapshot first, then re-read catalog state.
                     await db.rollback()
-                    audio = await asyncio.to_thread(self._auto_fix_default_track, file_path, prepared["audio"], False)
-                    prepared.update(audio=require_successful_analysis(audio), stat=await asyncio.to_thread(os.stat, file_path), fixed=True)
+                    await asyncio.to_thread(self._guarded_auto_edit, file_path, prepared, False)
                     async with db.begin_nested():
                         result = await self._process_file(file_path, base_path, media_type, user_id, db, prepared)
                 if managed:
@@ -198,6 +211,10 @@ class MediaScanner:
                 logger.error("Error processing file %s: %s", file_path, error)
                 message = "Database remained busy after retries; retry this file when other writes finish." if transient else str(error)
                 if managed and not await scan_state_manager.is_cancel_requested(user_id):
+                    # Keep prior results visible but revoke all write evidence until a fresh probe.
+                    await db.execute(update(MediaFile).where(
+                        MediaFile.user_id == user_id, MediaFile.file_path == file_path
+                    ).values(analysis_version=FAILED_ANALYSIS))
                     scan_history.record(db, file_path, "failed")
                     await db.commit()
                 await scan_state_manager.append_error(user_id, f"{file_path}: {message}")
@@ -207,7 +224,7 @@ class MediaScanner:
         before = await asyncio.to_thread(os.stat, file_path)
         audio = require_successful_analysis(await asyncio.to_thread(self.analyzer.analyze, file_path))
         after = await asyncio.to_thread(os.stat, file_path)
-        if (before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns):
+        if file_identity(before) != file_identity(after):
             raise ValueError("File changed during analysis; retry the scan when external writes finish.")
         base_type = "movie" if media_type == "movie" else "tv"
         info = ({"show": parse_movie_title(file_path, base_path), "season": None, "episode": None}
@@ -253,12 +270,13 @@ class MediaScanner:
         base_type = "movie" if media_type == "movie" else "tv"
         current = await asyncio.to_thread(os.stat, file_path)
         previous = prepared["stat"]
-        if (current.st_ino, current.st_size, current.st_mtime_ns) != (previous.st_ino, previous.st_size, previous.st_mtime_ns):
+        if file_identity(current) != file_identity(previous):
             raise ValueError("File changed before persistence; retry the scan.")
         title = metadata.get("title") if metadata else info["show"]
         rating_key = metadata.get("plex_rating_key") if metadata else None
         server_id = metadata.get("server_id") if metadata else None
         show = await db.scalar(select(Show).where(Show.id == existing.show_id, Show.user_id == user_id)) if existing and existing.show_id else None
+        previous_show = show
         if show and show.plex_rating_key and rating_key and (
                 show.plex_rating_key != rating_key or (show.plex_server_id and show.plex_server_id != server_id)):
             # A replaced file or historically merged remake must follow its own identity.
@@ -290,7 +308,14 @@ class MediaScanner:
 
         policy = self.policy(file_path, show.id if show else None)
         scheduled = current_job.get() and current_job.get().scheduled
-        can_auto_edit = not scheduled and not policy.profile and not (existing and any(
+        match_status = (prepared.get("plex_match") or {}).get("status")
+        uncertain = (self.plex_failed or prepared.get("metadata_ambiguous")
+                     or match_status not in (None, "matched")
+                     or (self.plex_revision and not rating_key)
+                     or (previous_show and (previous_show is not show
+                         or (previous_show.plex_rating_key and previous_show.plex_rating_key != rating_key)))
+                     or (existing and existing.analysis_version == FAILED_ANALYSIS))
+        can_auto_edit = not uncertain and not scheduled and not policy.profile and not (existing and any(
             r["status"] == "active" for r in existing.language_reviews or []))
         if (can_auto_edit and prepared.get("managed") and current_job.get() and not prepared["fixed"]
                 and not prepared.get("metadata_ambiguous") and not is_anime
@@ -315,9 +340,11 @@ class MediaScanner:
             # Cache the resulting probe before any retriable database persistence.
             # Never repeat a physical edit when a later flush or commit is busy.
             if can_auto_edit and not prepared.get("metadata_ambiguous"):
-                audio = require_successful_analysis(await asyncio.to_thread(self._auto_fix_default_track, file_path, audio, is_anime))
-            prepared.update(audio=audio, stat=await asyncio.to_thread(os.stat, file_path), fixed=True)
-        after = prepared["stat"]
+                await asyncio.to_thread(self._guarded_auto_edit, file_path, prepared, is_anime)
+            prepared["fixed"] = True
+        audio, after = prepared["audio"], prepared["stat"]
+        if file_identity(await asyncio.to_thread(os.stat, file_path)) != file_identity(after):
+            raise ValueError("Source changed before catalog update. Retry the scan.")
         season = None
         if show and base_type != "movie" and info.get("season") is not None:
             season = await db.scalar(select(Season).where(Season.show_id == show.id, Season.season_number == info["season"]).order_by(Season.id).limit(1))

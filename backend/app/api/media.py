@@ -55,7 +55,7 @@ router.include_router(storage_router)
 router.include_router(batch_router)
 router.include_router(language_router)
 
-from app.core.analyzer import ANALYSIS_VERSION, AudioAnalyzer, AudioAnalysisError, require_successful_analysis
+from app.core.analyzer import FAILED_ANALYSIS, ANALYSIS_VERSION, AudioAnalyzer, AudioAnalysisError, require_successful_analysis
 from app.core.media_access import get_media_edit_capabilities
 from app.core.classification import classify_show
 from app.core.anime import record_subtitles, sidecar_tracks
@@ -63,9 +63,10 @@ from app.core.audio_roles import audio_role, select_main_track
 from app.core.issue_catalog import apply_evaluation, legacy_issues
 from app.core.audio_policy import policy_revision, removal_warnings, suggested_indices
 from app.core.profiles import load_policies
-from app.core.verification import public_reviews, reconcile_tracks, track_evidence as _audio_track_to_dict
+from app.core.verification import file_identity, public_reviews, reconcile_tracks, track_evidence as _audio_track_to_dict
 from app.core.audio_fixer import (
     AudioTrackRemovalError,
+    verify_inventory,
     build_keep_audio_track_indices,
     remove_unwanted_audio_tracks,
     set_default_track_by_index,
@@ -133,6 +134,11 @@ def _build_audio_track_responses(audio_tracks: list, duration=None, size=0) -> l
 
 def _build_media_file_response(mf: MediaFile) -> MediaFileResponse:
     """Build MediaFileResponse from ORM object."""
+    capabilities = get_media_edit_capabilities(mf.file_path)
+    if mf.analysis_version == FAILED_ANALYSIS:
+        reason = "Scan failed. Rescan before editing."
+        capabilities = MediaEditCapabilities(set_default_audio=False, remove_audio_tracks=False,
+                                             default_audio_reason=reason, track_removal_reason=reason)
     return MediaFileResponse(
         id=mf.id,
         file_path=mf.file_path,
@@ -162,7 +168,7 @@ def _build_media_file_response(mf: MediaFile) -> MediaFileResponse:
         language_reviews=public_reviews(mf),
         issue_policy_revision=mf.issue_policy_revision,
         audio_tracks=_build_audio_track_responses(mf.audio_tracks, mf.duration_ms, mf.file_size),
-        edit_capabilities=get_media_edit_capabilities(mf.file_path),
+        edit_capabilities=capabilities,
     )
 
 
@@ -180,9 +186,12 @@ async def _refresh_media_file_analysis(db: AsyncSession, mf: MediaFile, current_
             await asyncio.to_thread(analyzer.analyze, mf.file_path)
         )
         after = await asyncio.to_thread(Path(mf.file_path).stat)
-        if (before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns):
+        if file_identity(before) != file_identity(after):
             raise AudioAnalysisError("File changed during analysis. Please rescan it again.")
     except (AudioAnalysisError, OSError) as exc:
+        if release_snapshot:
+            mf.analysis_version = FAILED_ANALYSIS
+            await db.commit()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Analysis could not be refreshed; previous metadata was preserved. {exc}",
@@ -244,7 +253,11 @@ def _require_editable_current_file(mf: MediaFile, operation: Literal["default", 
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=reason)
     try:
         stat = Path(mf.file_path).stat()
-        if mf.source_identity and mf.source_identity != [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns]:
+        if stat.st_nlink != 1 or Path(mf.file_path).resolve(strict=True) != Path(mf.file_path):
+            raise HTTPException(409, "Linked media needs manual review.")
+        if any(r["status"] == "active" for r in mf.language_reviews or []):
+            raise HTTPException(409, "Write or clear verified language decisions before changing audio.")
+        if mf.analysis_version == FAILED_ANALYSIS or mf.source_identity != file_identity(stat):
             raise HTTPException(status_code=409, detail="The file has changed since its last scan. Rescan before editing.")
     except OSError as exc:
         raise HTTPException(status_code=409, detail="The media file is unavailable. Rescan before editing.") from exc
@@ -780,10 +793,11 @@ async def update_media_file_default_audio(
     if target is None or target not in {track["index"] for track in track_dicts}:
         raise HTTPException(status_code=400, detail="No suitable main audio track matches. Review and select an exact track.")
     await db.commit()
-    if not await asyncio.to_thread(set_default_track_by_index, mf.file_path, track_dicts, target):
+    if not await asyncio.to_thread(set_default_track_by_index, mf.file_path, track_dicts, target,
+                                   expected_identity=mf.source_identity):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="The default audio change could not be applied or verified. Flags may have changed; rescan the file before editing again.",
+            detail="Default audio could not be verified. Check for a .bak, free space and supplementary audio flags. Rescan before retrying.",
         )
 
     try:
@@ -798,6 +812,7 @@ async def update_media_file_default_audio(
         raise HTTPException(status_code=409, detail="Default flags changed, but refreshed analysis did not confirm the selected track. Rescan before editing again.")
     return UpdateDefaultAudioResponse(
         message=f"Default audio updated to track #{target}.",
+        backup_path=mf.file_path + ".bak",
         media_file=_build_media_file_response(mf),
     )
 
@@ -827,6 +842,12 @@ async def plan_media_file_audio_tracks(
         keep_track_indices = suggested_indices(engine, tracks, is_anime)
     elif set(keep_track_indices) - {track["index"] for track in tracks}:
         raise HTTPException(status_code=400, detail="The selection contains unknown audio tracks. Refresh the file.")
+    if keep_track_indices and get_media_edit_capabilities(mf.file_path).remove_audio_tracks:
+        await asyncio.to_thread(_require_editable_current_file, mf, "remove")
+        try:
+            await asyncio.to_thread(verify_inventory, mf.file_path, tracks, keep_track_indices)
+        except AudioTrackRemovalError as exc:
+            raise HTTPException(409, str(exc)) from exc
     return AudioTrackRemovalPlan(
         file_id=mf.id,
         last_scanned=mf.last_scanned,
@@ -861,6 +882,8 @@ async def remove_media_file_audio_tracks(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media file not found")
 
     await asyncio.to_thread(_require_editable_current_file, mf, "remove")
+    if not request.keep_backup:
+        raise HTTPException(409, "Track removal requires an original backup.")
     track_dicts = [_audio_track_to_dict(track) for track in mf.audio_tracks]
     if not track_dicts:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No audio tracks found")
@@ -897,7 +920,7 @@ async def remove_media_file_audio_tracks(
             mf.file_path,
             track_dicts,
             keep_track_indices=keep_track_indices,
-            keep_backup=request.keep_backup,
+            keep_backup=request.keep_backup, expected_identity=mf.source_identity,
         )
     except AudioTrackRemovalError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

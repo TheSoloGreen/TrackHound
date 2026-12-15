@@ -21,6 +21,7 @@ from app.core.profiles import load_policies
 from app.core.recovery import identity
 from app.core.review import FileCriteria
 from app.core.storage import estimate
+from app.core.audio_fixer import verify_inventory, AudioTrackRemovalError
 from app.core.verification import track_evidence
 from app.models.entities import MediaFile, User
 from app.models.schemas import AudioTrackRemovalRequest, UpdateDefaultAudioRequest
@@ -91,8 +92,11 @@ def inspect(file, policy, selection):
             row["target"] = target
             if [t["index"] for t in tracks if t["is_default"]] == [target]:
                 return skip("Already the only default.")
-            if path.stat().st_nlink > 1:
-                return skip("A hard-linked file needs individual review.")
+            verify_inventory(str(path), tracks, [target])
+            row["backup"] = str(path) + ".bak"
+            if os.path.lexists(row["backup"]):
+                return skip("A recovery backup already exists.")
+            row["required_bytes"] = file.file_size + OVERHEAD
             return row
         # No batch can discard unresolved or untagged audio, including tracks
         # inferred from a title, even if the user removed UND from their policy.
@@ -105,6 +109,7 @@ def inspect(file, policy, selection):
             return skip("No safe tracks to remove.")
         if not any(t["index"] in keep and audio_role(t) == "main" for t in tracks):
             return skip("No main audio would remain. Review individually.")
+        verify_inventory(str(path), tracks, keep)
         sizes = [estimate(file.duration_ms, t["bitrate"], file.file_size)
                  for t in tracks if t["index"] not in keep]
         row["estimated_bytes"] = sum(sizes) if all(sizes) and sum(sizes) <= file.file_size else None
@@ -116,6 +121,8 @@ def inspect(file, policy, selection):
             return skip("A recovery backup already exists.")
         row["required_bytes"] = file.file_size + OVERHEAD
         return row
+    except AudioTrackRemovalError as exc:
+        return skip(str(exc))
     except HTTPException as exc:
         return skip(str(exc.detail))
     except (OSError, ValueError, RuntimeError):

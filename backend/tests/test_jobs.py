@@ -316,7 +316,8 @@ async def test_edit_rechecks_write_gate_at_execution_and_keeps_stale_selection(q
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(any(shutil.which(tool) is None for tool in ("ffmpeg", "mkvmerge", "mkvpropedit")), reason="requires native media tools")
-async def test_real_queued_edits_verify_flags_and_preserve_backup(queue, monkeypatch):
+@pytest.mark.parametrize("restore_default", [False, True])
+async def test_real_queued_edits_verify_flags_and_preserve_backup(queue, monkeypatch, restore_default):
     monkeypatch.setattr(scanner.AudioAnalyzer, "analyze", REAL_ANALYZE)
     monkeypatch.setattr(media_access, "MEDIA_ROOT", queue.source.parent)
     monkeypatch.setattr(get_settings(), "media_writes_enabled", True)
@@ -330,12 +331,32 @@ async def test_real_queued_edits_verify_flags_and_preserve_backup(queue, monkeyp
     async with queue.sessions() as db:
         mf = await db.scalar(select(MediaFile))
         file_id, stamp = mf.id, mf.last_scanned.isoformat()
+    first_original = queue.source.read_bytes()
+    if restore_default:
+        def unsupported(*args):
+            raise OSError("share does not support links")
+        monkeypatch.setattr("os.link", unsupported)
     response = await queue.client.post(f"/api/media/files/{file_id}/default-audio",
         json={"track_index": 1, "expected_last_scanned": stamp})
     assert response.status_code == 202
     assert (await execute_next(queue)).status == "completed"
     tracks = REAL_ANALYZE(scanner.AudioAnalyzer(), str(queue.source))["audio_tracks"]
     assert [track["index"] for track in tracks if track["is_default"]] == [1]
+    default_backup = queue.source.with_suffix(".mkv.bak")
+    assert default_backup.read_bytes() == first_original
+    if restore_default:
+        history = (await queue.client.get("/api/jobs/edits/history")).json()["items"]
+        edit = history[0]
+        assert edit["kind"] == "default_audio" and edit["backup"] == str(default_backup)
+        url = f"/api/jobs/edits/{edit['id']}"
+        review = (await queue.client.get(url + "/review")).json()
+        request = {"confirm": True, "key": review["key"]}
+        assert (await queue.client.post(url + "/restore", json=request)).status_code == 202
+        restored = await execute_next(queue)
+        assert restored.status == "completed", restored.error
+        assert queue.source.read_bytes() == default_backup.read_bytes() == first_original
+        return
+    default_backup.rename(queue.source.with_suffix(".first.bak"))
     original = queue.source.read_bytes()
     async with queue.sessions() as db:
         stamp = (await db.get(MediaFile, file_id)).last_scanned.isoformat()

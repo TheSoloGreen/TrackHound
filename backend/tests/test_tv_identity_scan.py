@@ -23,7 +23,7 @@ async def test_ambiguous_file_warns_skips_autofix_and_does_not_disable_other_mat
                        show(2, "Twin", 2020, "/two/Twin/Season 01/E01.mkv"),
                        show(3, "Zebra canonical", 2021, str(other)))
     monkeypatch.setattr(scanner, "PlexConnector", lambda *_, **__: client)
-    autofix = Mock(side_effect=lambda path, audio, is_anime: audio)
+    autofix = Mock(side_effect=lambda path, audio, is_anime, **kwargs: audio)
     monkeypatch.setattr(scanner.MediaScanner, "_auto_fix_default_track", staticmethod(autofix))
     status = await run(library, token="synthetic")
     assert status.outcome == "completed_with_errors" and status.error_count == 0
@@ -101,3 +101,23 @@ async def test_ambiguity_warning_survives_job_and_scan_state_reset(queue, monkey
     assert str(source) in status["warnings"][0]
     saved = (await queue.client.get(f"/api/jobs/{job.id}")).json()
     assert saved["progress"]["warnings"] == status["warnings"]
+
+
+@pytest.mark.asyncio
+async def test_lost_plex_match_never_allows_auto_edit_after_manual_anime_override(library, monkeypatch):
+    source = write_media(library.root)
+    client = connector(show(1, "Show", 2000, str(source)))
+    monkeypatch.setattr(scanner, "PlexConnector", lambda *_, **__: client)
+    await run(library, token="synthetic")
+    show_id = (await files(library))[0].show_id
+    async with library.sessions() as db:
+        title = await db.get(Show, show_id)
+        assert title.plex_rating_key == "1"
+        title.is_anime, title.anime_source = True, "manual"
+        await db.commit()
+    monkeypatch.setattr(client, "sync_show_metadata", lambda **kwargs: None)
+    autofix = Mock(side_effect=AssertionError("Lost Plex evidence must block writes"))
+    monkeypatch.setattr(scanner.MediaScanner, "_auto_fix_default_track", autofix)
+    for _ in range(2):
+        assert (await run(library, token="synthetic")).error_count == 0
+    autofix.assert_not_called()

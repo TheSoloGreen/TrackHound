@@ -117,13 +117,14 @@ export default function DashboardPage() {
     { label: 'TV shows', type: 'tv', count: stats?.tv_count, icon: Tv, color: '#65c6be' },
     { label: 'Anime', type: 'anime', count: stats?.anime_count, icon: Sparkles, color: '#aa96ee' },
   ]
+  const lastScan = scanStatus?.finished_at || stats?.last_scan
   const finished = !scanStatus?.files_removed && scanStatus?.outcome === 'completed' && !scanStatus.error_count && !scanStatus.warning_count
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1>Overview</h1>
-          {stats?.last_scan && <p className="text-sm text-gray-500 mt-1">Last scan: {formatServerDate(stats.last_scan)}</p>}
+          {lastScan && <p className="text-sm text-gray-500 mt-1">Last scan: {formatServerDate(lastScan)}</p>}
         </div>
         {isScanning ? <button onClick={() => cancelScan.mutate()} disabled={cancelScan.isPending}
           className="secondary text-red-500"><Square size={16} />Cancel Scan</button> : needsFolder ? null :

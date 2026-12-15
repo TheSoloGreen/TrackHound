@@ -11,10 +11,10 @@ import tempfile
 from fastapi import HTTPException
 
 from app.core.analyzer import normalize_language
-from app.core.audio_fixer import (_probe_mkv, _edit_lock, _check_remux_space,
+from app.core.audio_fixer import (_probe_mkv, publish_verified, _edit_lock, _check_remux_space,
                                   AudioTrackRemovalError, DEFAULT_EDIT_TIMEOUT_SECONDS)
 from app.core.media_access import get_media_edit_capabilities
-from app.core.recovery import checkpoint, identity
+from app.core.recovery import checkpoint
 from app.core.verification import require_unchanged
 
 
@@ -25,9 +25,11 @@ def preview(file, track):
         raise HTTPException(403, caps.default_audio_reason or caps.track_removal_reason)
     if not track.verified_language:
         raise HTTPException(409, "Verify the spoken language in the catalog first.")
+    if any(r["status"] == "active" and r["index"] != track.track_index for r in file.language_reviews or []):
+        raise HTTPException(409, "Writing this tag would invalidate another verified track. Review those decisions first.")
     original = require_unchanged(file)
     try:
-        if source.resolve(strict=True) != source:
+        if source.resolve(strict=True) != source or source.stat().st_nlink != 1:
             raise HTTPException(409, "Review the real media path before editing.")
         if os.path.lexists(str(source) + ".bak"):
             raise HTTPException(409, "Preserve the existing .bak before editing again.")
@@ -71,39 +73,16 @@ def write_verified_tag(file, track, key):
                            capture_output=True, timeout=DEFAULT_EDIT_TIMEOUT_SECONDS)
             after = _probe_mkv(str(work))
             if (len(after.audio) != len(before.audio) or after.other_tracks != before.other_tracks
+                    or after.channels != before.channels or after.roles != before.roles
                     or after.chapters != before.chapters or before.defaults != after.defaults
                     or normalize_language(after.audio[index][2]) != plan["language"]
                     or any(a != b if i != index else a[:2] + a[3:] != b[:2] + b[3:]
                            for i, (a, b) in enumerate(zip(before.audio, after.audio)))):
                 raise HTTPException(409, "Tag verification failed. The original is unchanged.")
-            checkpoint("replacing", record, output=identity(work))
             if (require_unchanged(file) != original or not get_media_edit_capabilities(str(source)).remove_audio_tracks
                     or source.resolve(strict=True) != source):
                 raise HTTPException(409, "The source changed during verification.")
-            # Keep the same recovery identity on SMB and other filesystems
-            # without hard links. A crash at either rename leaves the journal
-            # and the original in place for reviewed recovery.
-            try:
-                os.link(source, backup)
-            except FileExistsError:
-                raise
-            except OSError:
-                if os.name == "nt":
-                    source.rename(backup)  # exclusive on Windows
-                else:
-                    with backup.open("xb"):
-                        pass
-                    if require_unchanged(file) != original:
-                        raise HTTPException(409, "Source changed. Inspect the reserved backup.")
-                    source.replace(backup)
-                if identity(backup) != original or os.path.lexists(source):
-                    raise HTTPException(409, "Inspect the preserved backup before further edits.")
-                work.rename(source)
-            else:
-                if identity(backup) != original or require_unchanged(file) != original:
-                    raise HTTPException(409, "Media changed. Preserve the backup and inspect the source.")
-                work.replace(source)
-            checkpoint("completed", record)
+            publish_verified(source, work, backup, original, record)
     except (AudioTrackRemovalError, subprocess.SubprocessError, OSError, ValueError) as exc:
         raise HTTPException(409, "Tag write failed. Check free space, folder permissions and edit history. Preserve any .bak.") from exc
     finally:
