@@ -33,7 +33,8 @@ def preserve_exclusive(source, destination):
         raise
     except OSError:
         _check_remux_space(destination.parent, original[2])
-        with destination.open("xb") as dest, source.open("rb") as stream:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(destination, flags, 0o600), "wb") as dest, source.open("rb") as stream:
             created = os.fstat(dest.fileno())
             try:
                 shutil.copyfileobj(stream, dest, length=1024 * 1024)
@@ -41,6 +42,8 @@ def preserve_exclusive(source, destination):
                 os.fsync(dest.fileno())
                 if os.fstat(dest.fileno()).st_size != original[2] or identity(source) != original:
                     raise OSError("Source changed during copy.")
+                if hasattr(os, "fchmod"):
+                    os.fchmod(dest.fileno(), os.fstat(stream.fileno()).st_mode & 0o777)
             except OSError:
                 # Keep interrupted copies for inspection if their identity is uncertain.
                 if os.name != "nt" and os.path.samestat(created, destination.lstat()):
@@ -48,7 +51,6 @@ def preserve_exclusive(source, destination):
                 raise
         if not os.path.samestat(created, destination.lstat()):
             raise OSError("Destination changed during copy.")
-        shutil.copystat(source, destination)
     else:
         if identity(destination) != original:
             raise OSError("Original changed during backup.")

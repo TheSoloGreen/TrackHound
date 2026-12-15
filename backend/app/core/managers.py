@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 import ipaddress
 import re
+import socket
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -38,6 +39,33 @@ def requests_allowed(conn):
     return get_settings().replacement_requests_enabled
 
 
+def allowed_address(address):
+    ip = getattr(address, "ipv4_mapped", None) or address
+    return not (ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast
+                or "%" in str(address))
+
+
+class ManagerTransport(httpx.AsyncHTTPTransport):
+    """Validate all DNS results and connect to a checked IP with the original Host and TLS name."""
+
+    async def handle_async_request(self, request):
+        host = request.url.host
+        answers = await asyncio.get_running_loop().getaddrinfo(
+            host, request.url.port or (443 if request.url.scheme == "https" else 80),
+            type=socket.SOCK_STREAM)
+        addresses = [ipaddress.ip_address(answer[4][0]) for answer in answers]
+        if not addresses or not all(map(allowed_address, addresses)):
+            raise ValueError("Invalid manager destination")
+        request.extensions["sni_hostname"] = host
+        for index, address in enumerate(addresses):
+            request.url = request.url.copy_with(host=str(address))
+            try:
+                return await super().handle_async_request(request)
+            except httpx.ConnectError:
+                if index == len(addresses) - 1:
+                    raise
+
+
 def server_address(host, port, ssl, prefix):
     host = host.strip().lower()
     try:
@@ -48,8 +76,7 @@ def server_address(host, port, ssl, prefix):
                 or re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)(?:[.](?:0x[0-9a-f]+|[0-9]+))*", host)):
             raise HTTPException(400, "Enter a hostname or IP without a scheme, path or port.") from None
     else:
-        ip = getattr(address, "ipv4_mapped", None) or address
-        if ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast or "%" in host:
+        if not allowed_address(address):
             raise HTTPException(400, "Use the manager's network address or Docker service name.")
         host = f"[{address}]" if address.version == 6 else str(address)
     path = prefix.strip().strip("/")
@@ -79,7 +106,8 @@ class Manager:
     async def _request(self, method, route, params, body=None):
         try:
             async with asyncio.timeout(45), httpx.AsyncClient(timeout=40 if route == "release" else 10, trust_env=False,
-                    follow_redirects=False, headers={"X-Api-Key": self.key, "Accept": "application/json"}) as client:
+                    transport=ManagerTransport(trust_env=False), follow_redirects=False,
+                    headers={"X-Api-Key": self.key, "Accept": "application/json"}) as client:
                 async with client.stream(method, self.base + "/api/v3/" + route, params=params, json=body) as response:
                     if response.status_code != 200:
                         raise ValueError

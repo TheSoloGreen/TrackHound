@@ -267,7 +267,8 @@ def verify_inventory(file_path, tracks, retained):
         _, _, language, title = inventory.audio[i]
         raw = track.get("language_raw")
         if (("title" in track and (track["title"] or "") != (title or ""))
-                or (raw and normalize_language(raw) != normalize_language(language))
+                or ("language_raw" in track and normalize_language(raw) != normalize_language(language))
+                or ("is_default" in track and inventory.defaults and track["is_default"] != inventory.defaults[i])
                 or (inventory.channels and inventory.channels[i] and track.get("channels")
                     and int(track["channels"]) != inventory.channels[i])):
             raise AudioTrackRemovalError("Audio metadata differs from the scan. Review the file.")
@@ -395,6 +396,8 @@ def _remove_unwanted_audio_tracks(
         output = _probe_mkv(str(temporary_output))
         if (
             output.audio != [inventory.audio[i] for i in kept_indices]
+            or (inventory.defaults and any(inventory.defaults[i] for i in kept_indices)
+                and output.defaults != tuple(inventory.defaults[i] for i in kept_indices))
             or output.roles != tuple(inventory.roles[i] for i in kept_indices if inventory.roles)
             or output.channels != tuple(inventory.channels[i] for i in kept_indices if inventory.channels)
             or output.other_tracks != inventory.other_tracks

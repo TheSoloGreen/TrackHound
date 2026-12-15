@@ -128,3 +128,24 @@ it('refreshes detail and location counts after a library reset', async () => {
   await waitFor(() => expect(client.getQueryState(['scanLocations'])?.isInvalidated).toBe(true))
   keys.forEach((key) => expect(client.getQueryState(key)?.isInvalidated).toBe(true))
 })
+
+
+it('lets the user correct a rejected track selection before removal', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(mediaApi, 'getFiles').mockResolvedValue({ data: { items: [mediaFile], pages: 1, total: 1 } } as never)
+  const plan = { data: { file_id: 1, last_scanned: mediaFile.last_scanned, keep_track_indices: [1, 2] } }
+  vi.spyOn(mediaApi, 'getAudioTrackRemovalPlan').mockResolvedValueOnce(plan as never)
+    .mockRejectedValueOnce({ isAxiosError: true, response: { data: { detail: 'Keep main dialogue.' } } })
+    .mockResolvedValue(plan as never)
+  renderWithClient(<MemoryRouter><FilesPage /></MemoryRouter>)
+  await user.click(await screen.findByText('movie.mkv'))
+  await user.click(screen.getByText('Remove audio tracks'))
+  const english = screen.getByRole('checkbox', { name: 'Keep #1 EN' })
+  await waitFor(() => expect(english).toBeChecked())
+  await user.click(english)
+  expect(await screen.findByText('Keep main dialogue.')).toBeVisible()
+  const submit = screen.getByRole('button', { name: 'Remove Unchecked Tracks' })
+  expect(submit).toBeDisabled()
+  await user.click(english)
+  await waitFor(() => expect(submit).toBeEnabled())
+})

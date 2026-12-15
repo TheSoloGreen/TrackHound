@@ -190,6 +190,12 @@ def test_copy_fallback_never_clobbers_a_new_restore_target(tmp_path, monkeypatch
     def unsupported(*args):
         raise OSError("no hard links on this share")
     monkeypatch.setattr(recovery.os, "link", unsupported)
+    copy = recovery.shutil.copyfileobj
+    def check_mode(stream, dest, **kwargs):
+        if recovery.os.name == "posix":
+            assert destination.stat().st_mode & 0o077 == 0
+        copy(stream, dest, **kwargs)
+    monkeypatch.setattr(recovery.shutil, "copyfileobj", check_mode)
     recovery.preserve_exclusive(source, destination)
     assert destination.read_bytes() == source.read_bytes()
     assert not destination.samefile(source)
@@ -197,3 +203,21 @@ def test_copy_fallback_never_clobbers_a_new_restore_target(tmp_path, monkeypatch
     with pytest.raises(FileExistsError):
         recovery.preserve_exclusive(source, destination)
     assert destination.read_bytes() == b"new external file"
+
+
+@pytest.mark.parametrize("cached", [dict(language_raw=None), dict(is_default=False)])
+def test_native_metadata_disagreement_blocks_selection(monkeypatch, cached):
+    probe = audio_fixer._Inventory([0], [("audio", "AAC", "eng", None)], [], [], (True,))
+    monkeypatch.setattr(audio_fixer, "_probe_mkv", lambda *_: probe)
+    with pytest.raises(audio_fixer.AudioTrackRemovalError, match="differs"):
+        audio_fixer.verify_inventory("fixture.mkv", [dict(index=0, **cached)], [0])
+
+
+def test_remux_cannot_drop_retained_default(remux):
+    from dataclasses import replace
+    source, backup, _ = remux
+    probes = [replace(inventory(2), defaults=(True, False)), replace(inventory(1), defaults=(False,))]
+    with patch.object(audio_fixer, "_probe_mkv", side_effect=probes):
+        with pytest.raises(audio_fixer.AudioTrackRemovalError, match="verification"):
+            audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+    assert source.read_bytes() == b"original" and not backup.exists()

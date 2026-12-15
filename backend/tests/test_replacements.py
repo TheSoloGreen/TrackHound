@@ -85,8 +85,7 @@ async def setup(q, monkeypatch, service="radarr", languages=("fr",), anime=False
         else:
             raise AssertionError(route)
         return httpx.Response(200, json=data)
-    client = httpx.AsyncClient
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(handler), **kw))
+    monkeypatch.setattr("app.core.managers.ManagerTransport", lambda **kw: httpx.MockTransport(handler))
     response = await q.client.put(s.url, json=dict(api_key="syntheticsecret", root="/library", location_id=q.location.id))
     assert response.status_code == 200, response.text
     return s

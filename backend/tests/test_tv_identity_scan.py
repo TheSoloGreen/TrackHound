@@ -106,6 +106,9 @@ async def test_ambiguity_warning_survives_job_and_scan_state_reset(queue, monkey
 @pytest.mark.asyncio
 async def test_lost_plex_match_never_allows_auto_edit_after_manual_anime_override(library, monkeypatch):
     source = write_media(library.root)
+    async def configured(*args):
+        return {}, "configured"
+    monkeypatch.setattr(scanner, "plex_configuration", configured)
     client = connector(show(1, "Show", 2000, str(source)))
     monkeypatch.setattr(scanner, "PlexConnector", lambda *_, **__: client)
     await run(library, token="synthetic")
@@ -118,6 +121,8 @@ async def test_lost_plex_match_never_allows_auto_edit_after_manual_anime_overrid
     monkeypatch.setattr(client, "sync_show_metadata", lambda **kwargs: None)
     autofix = Mock(side_effect=AssertionError("Lost Plex evidence must block writes"))
     monkeypatch.setattr(scanner.MediaScanner, "_auto_fix_default_track", autofix)
+    assert (await run(library, token="synthetic")).error_count == 0
+    assert (await files(library))[0].show_id != show_id
     for _ in range(2):
-        assert (await run(library, token="synthetic")).error_count == 0
+        assert (await run(library)).error_count == 0
     autofix.assert_not_called()

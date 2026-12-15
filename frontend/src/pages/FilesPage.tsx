@@ -168,6 +168,7 @@ export default function FilesPage() {
     queryKey: ['trackRemovalPlan', expandedFile, expandedMediaFile?.last_scanned, previewKeepIndices],
     queryFn: async () => (await mediaApi.getAudioTrackRemovalPlan(expandedFile!, previewKeepIndices)).data,
     enabled: !!expandedMediaFile?.edit_capabilities?.remove_audio_tracks,
+    retry: false,
   })
 
 
@@ -522,7 +523,7 @@ export default function FilesPage() {
                                 <ul className="list-disc pl-5">{removalPlan.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
                               </div>}
                               <p className="text-xs text-amber-700 dark:text-amber-400 mt-1" role="status">
-                                {file.edit_capabilities?.track_removal_reason || (planError ? 'Unable to load saved track preferences. Try reopening this file.' : planLoading ? 'Loading saved track preferences...' : '')}
+                                {file.edit_capabilities?.track_removal_reason || (planError ? apiError(planError, 'Unable to verify the selection. Check the tracks and try again.') : planLoading ? 'Loading saved track preferences...' : '')}
                               </p>
                             </div>
                             <div className="flex flex-wrap gap-2">
@@ -536,7 +537,7 @@ export default function FilesPage() {
                                     <input
                                       type="checkbox"
                                       checked={selected}
-                                      disabled={planLoading || !!planError || removeAudioTracks.isPending || !file.edit_capabilities?.remove_audio_tracks}
+                                      disabled={planLoading || removeAudioTracks.isPending || !file.edit_capabilities?.remove_audio_tracks}
                                       onChange={() => toggleKeepTrack(file, track.track_index)}
                                       className="w-3.5 h-3.5 text-orange-500 rounded"
                                     />

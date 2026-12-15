@@ -308,6 +308,10 @@ class MediaScanner:
 
         policy = self.policy(file_path, show.id if show else None)
         scheduled = current_job.get() and current_job.get().scheduled
+        prior_match = existing.plex_match if existing else None
+        if not prepared.get("plex_match") and prior_match:
+            # Disabling Plex cannot turn a lost match into permission for local auto-edits.
+            prepared["plex_match"] = {"status": "unavailable"}
         match_status = (prepared.get("plex_match") or {}).get("status")
         uncertain = (self.plex_failed or prepared.get("metadata_ambiguous")
                      or match_status not in (None, "matched")

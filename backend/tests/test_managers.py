@@ -45,9 +45,7 @@ def mock_api(monkeypatch, service, requests):
                 data = [dict(id=3, seriesId=42, movieId=42, relativePath="episode.mkv",
                              quality={"quality": {"name": "WEB-1080p"}})]
         return httpx.Response(200, json=data)
-    client = httpx.AsyncClient
-    monkeypatch.setattr(provider.httpx, "AsyncClient",
-                        lambda **kwargs: client(transport=httpx.MockTransport(route), **kwargs))
+    monkeypatch.setattr(provider, "ManagerTransport", lambda **kw: httpx.MockTransport(route))
 
 
 @pytest.mark.parametrize("service", ["sonarr", "radarr"])
@@ -108,8 +106,7 @@ async def test_manager_redirect_does_not_forward_credentials(queue, monkeypatch)
         requests.append(request)
         return httpx.Response(302, headers={"location": "https://other.invalid"}, text=KEY)
     monkeypatch.setattr(get_settings(), "sonarr_url", "http://first.invalid")
-    client = httpx.AsyncClient
-    monkeypatch.setattr(provider.httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(redirect), **kw))
+    monkeypatch.setattr(provider, "ManagerTransport", lambda **kw: httpx.MockTransport(redirect))
     queue.app.include_router(managers.router, prefix="/api/settings")
     response = await queue.client.put(URL + "/sonarr",
         json=dict(api_key=KEY, root="/library", location_id=queue.location.id))
@@ -198,3 +195,27 @@ async def test_settings_managed_server_and_independent_folder_consent(queue, mon
     assert (await queue.client.get(automation, params=params)).status_code == 403
     assert (await queue.client.delete(base)).status_code == 200
     assert not any(m["connected"] for m in (await queue.client.get(URL)).json())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocked", ["127.0.0.1", "::1", "169.254.1.1", "::ffff:127.0.0.1", None])
+async def test_manager_pins_checked_address_and_preserves_tls_name(monkeypatch, blocked):
+    import asyncio
+    from fastapi import HTTPException
+    calls = []
+    async def answers(host, port, **kwargs):
+        ips = ["10.1.2.3"] + ([blocked] if blocked else [])
+        return [(None, None, None, None, (ip, port)) for ip in ips]
+    async def send(self, request):
+        calls.append((request.url.host, request.headers["host"], request.extensions["sni_hostname"]))
+        return httpx.Response(200, json={"ok": True})
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", answers)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    client = provider.Manager("sonarr", "https://sonarr:8989", KEY)
+    if blocked:
+        with pytest.raises(HTTPException):
+            await client.get("system/status")
+        assert not calls
+    else:
+        assert await client.get("system/status") == {"ok": True}
+        assert calls == [("10.1.2.3", "sonarr:8989", "sonarr")]

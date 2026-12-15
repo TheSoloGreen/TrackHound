@@ -1,4 +1,4 @@
-# TrackHound 1.1.1 implementation and architecture
+# TrackHound 1.2.0 implementation and architecture
 
 The [review roadmap #88](https://github.com/TheSoloGreen/TrackHound/issues/88) lists the acceptance criteria.
 Use the [release notes](../CHANGELOG.md#110) for upgrades and the [workflow runs](https://github.com/TheSoloGreen/TrackHound/actions) for build results.
