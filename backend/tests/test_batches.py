@@ -64,10 +64,13 @@ async def test_batch_keeps_untagged_audio_reserves_space_and_records_recovery(qu
     assert (await execute_next(queue)).status == "completed"
     selection = dict(filters={}, action="default", language="en")
     plan = (await queue.client.post(PLAN, json=selection)).json()
-    assert plan["items"][0]["target"] == 0 and not plan["backup_bytes"]
+    assert plan["items"][0]["target"] == 0 and plan["backup_bytes"] == queue.source.stat().st_size
     assert (await queue.client.post(QUEUE, json=approval(selection, plan))).status_code == 202
     result = await execute_next(queue)
     assert result.status == "completed", result.progress
+    default_backup = queue.source.with_suffix(".mkv.bak")
+    assert default_backup.exists()
+    default_backup.rename(queue.source.with_suffix(".first.bak"))
     original = queue.source.read_bytes()
     selection = dict(filters={}, action="remove", ids=[plan["items"][0]["id"]])
     plan = (await queue.client.post(PLAN, json=selection)).json()

@@ -485,6 +485,8 @@ class UpdateDefaultAudioRequest(BaseModel):
 class UpdateDefaultAudioResponse(BaseModel):
     """Response after applying a default audio update."""
 
+    backup_path: Optional[str] = None
+
     message: str
     media_file: MediaFileResponse
 

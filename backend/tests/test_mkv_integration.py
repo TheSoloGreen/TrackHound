@@ -37,7 +37,11 @@ def test_real_mkv_edit_retains_video_subtitles_and_original_backup(tmp_path):
     assert analysis["subtitle_tracks"][0]["format"]
     tracks = require_successful_analysis(analyzer.analyze(str(source)))["audio_tracks"]
     assert [track["language"] for track in tracks] == ["en", "ja"]
+    prior = source.read_bytes()
     assert set_default_track_by_language(str(source), tracks, "ja")
+    backup = source.with_suffix(".mkv.bak")
+    assert backup.read_bytes() == prior
+    backup.rename(tmp_path / "first-original.bak")
     updated = require_successful_analysis(analyzer.analyze(str(source)))["audio_tracks"]
     assert [track["language"] for track in updated if track["is_default"]] == ["ja"]
     original = source.read_bytes()
@@ -69,3 +73,25 @@ def test_real_default_edit_avoids_commentary_and_resolves_multiple_flags(tmp_pat
     updated = require_successful_analysis(analyzer.analyze(str(source)))["audio_tracks"]
     assert [track["index"] for track in updated if track["is_default"]] == [1]
     assert not PreferenceEngine().evaluate(updated)
+
+
+@pytest.mark.skipif(any(shutil.which(tool) is None for tool in ("ffmpeg", "mkvmerge", "mkvpropedit")), reason="native tools")
+@pytest.mark.parametrize("flag", ["flag-commentary", "flag-visual-impaired"])
+def test_untitled_supplementary_english_never_replaces_dialogue(tmp_path, flag):
+    from app.core.audio_fixer import AudioTrackRemovalError, verify_inventory
+    source = tmp_path / "special.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono",
+                    "-map", "0:a", "-map", "0:a", "-t", "0.2", "-c:a", "pcm_s16le",
+                    "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=fra",
+                    str(source)], check=True, timeout=30)
+    subprocess.run(["mkvpropedit", str(source), "--edit", "track:a1", "--set", flag + "=1"],
+                   check=True, timeout=30)
+    original = source.read_bytes()
+    tracks = [{"index": 0, "language": "en"}, {"index": 1, "language": "fr"}]
+    with pytest.raises(AudioTrackRemovalError, match="commentary"):
+        verify_inventory(str(source), tracks, [0])
+    assert not set_default_track_by_language(str(source), tracks, "en")
+    with pytest.raises(AudioTrackRemovalError, match="commentary"):
+        remove_unwanted_audio_tracks(str(source), tracks, [0])
+    assert source.read_bytes() == original
+    assert not source.with_suffix(".mkv.bak").exists()

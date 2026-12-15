@@ -6,7 +6,7 @@ TrackHound checks local movies and shows for audio and subtitle issues. See whic
 
 [Release notes](CHANGELOG.md) · [Scan rules](docs/SCANNING.md) · [Backup and recovery](docs/OPERATIONS.md) · [Architecture and issue status](docs/IMPLEMENTATION_PROGRESS.md)
 
-**Upgrading an existing installation?** Follow the [post-upgrade checklist](docs/OPERATIONS.md#post-upgrade-checklist). Save the previous image, catalog and both keys first. Keep media mounted read-only during the upgrade. Check `/api/info` for `1.1.1` and the intended revision after recreating the container. A full scan fills in new episode, subtitle and file identity evidence.
+**Upgrading an existing installation?** Follow the [post-upgrade checklist](docs/OPERATIONS.md#post-upgrade-checklist). Save the previous image, catalog and both keys first. Keep media mounted read-only during the upgrade. Check `/api/info` for `1.2.0` and the intended revision after recreating the container. A full scan fills in new episode, subtitle and file identity evidence.
 
 ## What you can do
 
@@ -29,7 +29,7 @@ TrackHound checks local movies and shows for audio and subtitle issues. See whic
 
 ### Published image
 
-The stable image is `ghcr.io/thesologreen/trackhound:1.1.1`. For an existing installation, preserve `/app/data`, your keys, database settings, user permissions and media paths. See [upgrades and rollback](docs/OPERATIONS.md) before recreating it.
+The stable image is `ghcr.io/thesologreen/trackhound:1.2.0`. For an existing installation, preserve `/app/data`, your keys, database settings, user permissions and media paths. See [upgrades and rollback](docs/OPERATIONS.md) before recreating it.
 
 ### Build from source with Docker Compose
 
@@ -102,7 +102,7 @@ accounts. Local scanning works without a Plex connection.
 ### Confirming a container update
 
 The footer on every page, including Login, displays the running server's version
-and build revision, for example `TrackHound v1.1.1 · abc123def456`. Hover over the
+and build revision, for example `TrackHound v1.2.0 · abc123def456`. Hover over the
 label for the full revision. `/api/info` returns the same values without caching;
 `/api/health` also includes them. Published images embed the Git commit of the
 merged build, so successive builds are distinguishable even within one release.
@@ -141,7 +141,7 @@ before updating; preserve existing valid encryption keys.
 
 Use **Account** to connect Plex and select a server. Choose the libraries to include, then match their roots to enabled TrackHound scan folders when paths differ. If multiple servers are available, choose one to enable enrichment. Local scanning continues when Plex is unavailable.
 
-For Sonarr and Radarr, configure the base address on the server and recreate the container. Under **Settings → Integrations**, enter the API key, the library root as seen by the manager, and the corresponding TrackHound folder. A title can then match by path, show quality and refresh its saved details. Manager access defaults to read-only. The optional [automatic replacement workflow](docs/OPERATIONS.md#automatic-audio-replacements) requires separate server and library approval.
+In **Settings → Integrations**, the owner can add one Sonarr and one Radarr server. Enter the hostname, port and API key, select HTTPS if needed, then choose **Test connection**. Pair each manager root with the enabled TrackHound folder containing the same files. Save to connect without restarting the container. TrackHound uses each title’s existing quality profile. [Automatic replacements](docs/OPERATIONS.md#automatic-audio-replacements) require separate server and folder approval.
 
 ### Development Setup
 
@@ -238,7 +238,7 @@ Media analysis reads metadata, not spoken content. Unknown language tags and
 title-inferred audio roles require human review. MKV editing additionally requires
 the server write gate, native tools, and a writable in-scope path. Removal backups
 can be reviewed under Jobs > Edit history and backup recovery. The journal
-records original default flags. In-place flag edits still need independent backups. Keep media
+records original default flags. Default edits keep the original in a .bak file. Keep media
 writes disabled until you have backups and have tested disposable copies. See
 [#66](https://github.com/TheSoloGreen/TrackHound/issues/66) and the
 [operations guide](docs/OPERATIONS.md) for the remaining recovery limits.
@@ -252,8 +252,8 @@ writes disabled until you have backups and have tested disposable copies. See
 | `ENVIRONMENT` | `production`, `development`, or `test`; Docker uses `production` | `development` outside Docker |
 | `SECRET_KEY` | Unique JWT signing key, at least 32 characters in production | Required in production |
 | `ENCRYPTION_KEY` | Encrypts Plex tokens and manager keys. Retain across upgrades and restores | Required in production |
-| `REPLACEMENT_REQUESTS_ENABLED` | Allow the owner to preview and enable manager requests per mapped library | `false` |
-| `SONARR_URL`, `RADARR_URL` | Optional manager base URLs without credentials or `/api/v3` | Unset |
+| `REPLACEMENT_REQUESTS_ENABLED` | Legacy environment-based connections only. For servers saved in Settings, use the server and folder controls there | `false` |
+| `SONARR_URL`, `RADARR_URL` | Optional legacy defaults. Owner-saved server settings take precedence | Unset |
 | `SCAN_WEBHOOK_URL`, `SCAN_WEBHOOK_TOKEN` | Fixed webhook URL and optional bearer credential | Unset |
 | `NTFY_URL`, `NTFY_TOKEN` | Full topic URL and optional bearer credential | Unset |
 | `CATALOG_BACKUP_DIR` | Dedicated persistent catalog backup folder outside media | `./data/backups` under the app directory |
@@ -306,8 +306,8 @@ space for another copy of the media file.
 The UI reports why an edit is unavailable, and the API checks access again before
 writing. Track removal starts with your saved keep-language preferences and asks
 you to review the exact tracks. It preserves the original as `<filename>.mkv.bak`
-and refuses to overwrite an existing backup. Default-audio changes edit the MKV
-in place and do not create that backup. See [recovery and editing limits](docs/OPERATIONS.md).
+and refuses to overwrite an existing backup. Default-audio changes also keep a backup and
+verify a working copy before replacing the original. See [recovery and editing limits](docs/OPERATIONS.md).
 
 ### Before you change tracks
 

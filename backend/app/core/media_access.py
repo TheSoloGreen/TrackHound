@@ -35,7 +35,7 @@ def get_media_edit_capabilities(file_path: str | None = None) -> MediaEditCapabi
             default_reason = default_reason or "The server's default-audio verification tool is unavailable."
             removal_reason = "The server's audio-track removal tool is unavailable."
         elif not parent_writable:
-            removal_reason = "The media directory is read-only or inaccessible."
+            default_reason = removal_reason = "The media directory is read-only or inaccessible."
 
     return MediaEditCapabilities(
         set_default_audio=default_reason is None,

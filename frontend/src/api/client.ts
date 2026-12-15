@@ -1,6 +1,9 @@
 import axios from 'axios'
 import type { PlexChoice, BatchPlan, BatchSelection, FileFilters, SavedView, ProfileRules, ReviewProfile } from '../types'
 
+export type ManagerServer = { host: string; port: number; ssl: boolean; url_base: string; api_key?: string }
+export type ManagerMapping = { root: string; location_id: number }
+
 const API_BASE_URL = import.meta.env.VITE_API_URL || ''
 
 export const api = axios.create({
@@ -131,11 +134,15 @@ export const settingsApi = {
   schedule: (id: number, interval_hours: number | null, incremental: boolean) =>
     api.put('/api/settings/schedules/' + id, {interval_hours, incremental}),
   notifications: (channel: string) => api.put('/api/settings/schedules/notifications', {channel}),
-  previewReplacements: (service: string, include_dubs: boolean, offset: number) =>
-    api.get('/api/settings/managers/' + service + '/replacements', { params: { include_dubs, offset } }),
-  setReplacements: (service: string, body: { enabled: boolean; include_dubs: boolean; confirmation?: string }) =>
-    api.put('/api/settings/managers/' + service + '/replacements', body),
+  previewReplacements: (service: string, include_dubs: boolean, offset: number, location_id?: number) =>
+    api.get('/api/settings/managers/' + service + '/replacements', { params: { include_dubs, offset, location_id } }),
+  setReplacements: (service: string, body: { enabled: boolean; include_dubs: boolean; confirmation?: string }, location_id?: number) =>
+    api.put('/api/settings/managers/' + service + '/replacements', body, { params: { location_id } }),
   managers: () => api.get('/api/settings/managers'),
+  testManager: (service: string, body: ManagerServer) =>
+    api.post<{ roots: string[] }>('/api/settings/managers/' + service + '/test', body),
+  saveManager: (service: string, body: ManagerServer & { name: string; mappings: ManagerMapping[]; allow_requests: boolean }) =>
+    api.put('/api/settings/managers/' + service + '/server', body),
   connectManager: (service: string, body: { root: string; location_id: number; api_key: string }) =>
     api.put('/api/settings/managers/' + service, body),
   disconnectManager: (service: string) => api.delete('/api/settings/managers/' + service),

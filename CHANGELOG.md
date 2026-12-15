@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.0
+
+- Configure one Sonarr and one Radarr server in Settings, test each connection and map multiple folders. Existing titles keep their quality profiles. Automatic requests require separate approval and can change media even with read-only mounts.
+- Default audio changes now verify a working copy before replacement and retain an adjacent `.bak`. Jobs supports reviewed restores. Allow room for two full copies on shares without hard links.
+- TrackHound checks native MKV flags, file identity and language evidence before audio edits. It blocks unsafe dialogue removal, linked files and edits that would invalidate active language decisions. Lost Plex matches prevent automatic edits.
+- Files marks failed scans and explains rejected selections. The dashboard uses the latest scan completion time.
+
+Before upgrading from v1.1.1, back up the catalog and both keys. The database migrates on startup. Recreate the container with `ghcr.io/thesologreen/trackhound:1.2.0` and your existing data and paths. Keep media read-only, leave automatic manager requests off and run a full scan before considering writes. See the [upgrade checklist](https://github.com/TheSoloGreen/TrackHound/blob/v1.2.0/docs/OPERATIONS.md#post-upgrade-checklist).
+
 ## 1.1.1
 
 TrackHound now uses a hound with an audio waveform in its ear across the navigation header, sign-in page, browser tab, README and Unraid template. The Docker image and both Compose files include the Unraid icon and WebUI labels.

@@ -3,6 +3,9 @@ import asyncio
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+import ipaddress
+import re
+import socket
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -26,6 +29,63 @@ def endpoint(service):
     return configured
 
 
+def connection_url(conn):
+    return conn.server_url or endpoint(conn.service)
+
+
+def requests_allowed(conn):
+    if conn.server_url:
+        return bool(conn.allow_requests)
+    return get_settings().replacement_requests_enabled
+
+
+def allowed_address(address):
+    ip = getattr(address, "ipv4_mapped", None) or address
+    return not (ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast
+                or "%" in str(address))
+
+
+class ManagerTransport(httpx.AsyncHTTPTransport):
+    """Validate all DNS results and connect to a checked IP with the original Host and TLS name."""
+
+    async def handle_async_request(self, request):
+        host = request.url.host
+        answers = await asyncio.get_running_loop().getaddrinfo(
+            host, request.url.port or (443 if request.url.scheme == "https" else 80),
+            type=socket.SOCK_STREAM)
+        addresses = [ipaddress.ip_address(answer[4][0]) for answer in answers]
+        if not addresses or not all(map(allowed_address, addresses)):
+            raise ValueError("Invalid manager destination")
+        request.extensions["sni_hostname"] = host
+        for index, address in enumerate(addresses):
+            request.url = request.url.copy_with(host=str(address))
+            try:
+                return await super().handle_async_request(request)
+            except httpx.ConnectError:
+                if index == len(addresses) - 1:
+                    raise
+
+
+def server_address(host, port, ssl, prefix):
+    host = host.strip().lower()
+    try:
+        address = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        if (not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", host) or ".." in host
+                or host == "localhost" or host.endswith(".localhost")
+                or re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)(?:[.](?:0x[0-9a-f]+|[0-9]+))*", host)):
+            raise HTTPException(400, "Enter a hostname or IP without a scheme, path or port.") from None
+    else:
+        if not allowed_address(address):
+            raise HTTPException(400, "Use the manager's network address or Docker service name.")
+        host = f"[{address}]" if address.version == 6 else str(address)
+    path = prefix.strip().strip("/")
+    if path and (not re.fullmatch(r"[a-zA-Z0-9._~-]+(?:/[a-zA-Z0-9._~-]+)*", path)
+                 or any(part in (".", "..") for part in path.split("/")) or path.lower().endswith("api/v3")):
+        raise HTTPException(400, "Enter only the URL base, for example /sonarr. Omit /api/v3.")
+    return ("https" if ssl else "http") + f"://{host}:{port}" + ("/" + path if path else "")
+
+
 def binding(base):
     return sha256(base.encode()).hexdigest()
 
@@ -46,7 +106,8 @@ class Manager:
     async def _request(self, method, route, params, body=None):
         try:
             async with asyncio.timeout(45), httpx.AsyncClient(timeout=40 if route == "release" else 10, trust_env=False,
-                    follow_redirects=False, headers={"X-Api-Key": self.key, "Accept": "application/json"}) as client:
+                    transport=ManagerTransport(trust_env=False), follow_redirects=False,
+                    headers={"X-Api-Key": self.key, "Accept": "application/json"}) as client:
                 async with client.stream(method, self.base + "/api/v3/" + route, params=params, json=body) as response:
                     if response.status_code != 200:
                         raise ValueError
@@ -63,6 +124,21 @@ class Manager:
         status = await self.get("system/status")
         if not isinstance(status, dict) or str(status.get("appName", "")).lower() != self.service:
             raise HTTPException(502, "The configured service did not identify itself as the expected manager.")
+
+    async def roots(self):
+        await self.verify()
+        rows = await self.get("rootfolder")
+        if not isinstance(rows, list):
+            raise HTTPException(502, "The manager returned an invalid folder list.")
+        roots = []
+        for row in rows:
+            try:
+                root = absolute_path(row["path"])
+            except (TypeError, AttributeError, KeyError, ValueError):
+                continue
+            if root not in roots:
+                roots.append(root)
+        return roots
 
     async def title(self, link, root, folder, paths):
         television = self.service == "sonarr"

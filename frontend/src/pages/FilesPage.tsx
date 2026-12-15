@@ -28,9 +28,14 @@ function ReviewReasons({ file }: { file: MediaFile }) {
       {issues.map(({ code, message, details }) => {
         const info: Record<string, unknown> = details
         const ids = Array.isArray(info.track_indices) ? info.track_indices : [info.track_index]
+        if (code === 'UNKNOWN_LANGUAGE' && ids.length && issues.some(issue => {
+          const other: Record<string, unknown> = issue.details
+          const indices = other.track_indices
+          return other.needs_language_review && Array.isArray(indices) && ids.every(id => indices.includes(id))
+        })) return null
         const numbers = ids.filter(Number.isInteger).map(n => '#' + n).join(', ')
         const reason = code === 'UNKNOWN_LANGUAGE' ? 'Missing or unrecognized language tag'
-          : code === 'WRONG_DEFAULT' && message.endsWith('expected English') ? 'English audio available but not default'
+          : code === 'WRONG_DEFAULT' && message.endsWith('expected English') ? 'Current default · English audio available on another track'
           : message
         return <li key={code}>{numbers && <strong>{numbers} · </strong>}{reason}</li>
       })}
@@ -163,6 +168,7 @@ export default function FilesPage() {
     queryKey: ['trackRemovalPlan', expandedFile, expandedMediaFile?.last_scanned, previewKeepIndices],
     queryFn: async () => (await mediaApi.getAudioTrackRemovalPlan(expandedFile!, previewKeepIndices)).data,
     enabled: !!expandedMediaFile?.edit_capabilities?.remove_audio_tracks,
+    retry: false,
   })
 
 
@@ -229,7 +235,7 @@ export default function FilesPage() {
     if (selection === undefined || selection === '') return
     const track = file.audio_tracks.find((track) => track.track_index === Number(selection))
     if (!track) return
-    if (!window.confirm(`Set track #${track.track_index} as the only default in ${file.filename}?\n${(track.language || track.language_raw || 'UND').toUpperCase()} · ${roleLabel(track.role)}${track.title ? ` · ${track.title}` : ''}`)) return
+    if (!window.confirm(`Set track #${track.track_index} as the only default in ${file.filename}?\n${(track.language || track.language_raw || 'UND').toUpperCase()} · ${roleLabel(track.role)}${track.title ? ` · ${track.title}` : ''}\nThe original will be kept as a .bak file. Move any existing backup first.`)) return
     updateDefaultAudio.mutate({ file, trackIndex: track.track_index })
   }
 
@@ -402,7 +408,8 @@ export default function FilesPage() {
                       </div>
                     </td>
                     <td className="px-4 py-3">
-                      {file.has_issues ? <ReviewReasons file={file} /> : <span className="text-sm text-gray-500">OK</span>}
+                      {file.analysis_version === -1 ? <strong className="text-sm text-orange-400">Scan failed · Rescan before editing</strong>
+                        : file.has_issues ? <ReviewReasons file={file} /> : <span className="text-sm text-gray-500">OK</span>}
                     </td>
                     <td className="px-4 py-3">
                       {expandedFile === file.id ? (
@@ -516,7 +523,7 @@ export default function FilesPage() {
                                 <ul className="list-disc pl-5">{removalPlan.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
                               </div>}
                               <p className="text-xs text-amber-700 dark:text-amber-400 mt-1" role="status">
-                                {file.edit_capabilities?.track_removal_reason || (planError ? 'Unable to load saved track preferences. Try reopening this file.' : planLoading ? 'Loading saved track preferences...' : '')}
+                                {file.edit_capabilities?.track_removal_reason || (planError ? apiError(planError, 'Unable to verify the selection. Check the tracks and try again.') : planLoading ? 'Loading saved track preferences...' : '')}
                               </p>
                             </div>
                             <div className="flex flex-wrap gap-2">
@@ -530,7 +537,7 @@ export default function FilesPage() {
                                     <input
                                       type="checkbox"
                                       checked={selected}
-                                      disabled={planLoading || !!planError || removeAudioTracks.isPending || !file.edit_capabilities?.remove_audio_tracks}
+                                      disabled={planLoading || removeAudioTracks.isPending || !file.edit_capabilities?.remove_audio_tracks}
                                       onChange={() => toggleKeepTrack(file, track.track_index)}
                                       className="w-3.5 h-3.5 text-orange-500 rounded"
                                     />

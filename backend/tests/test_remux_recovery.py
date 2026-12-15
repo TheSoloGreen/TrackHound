@@ -15,7 +15,7 @@ TRACKS = [{"index": 0, "language": "en"}, {"index": 1, "language": "ja"}]
 
 def inventory(count):
     return audio_fixer._Inventory(
-        list(range(count)), [("audio", i) for i in range(count)],
+        list(range(count)), [("audio", i, None, None) for i in range(count)],
         [("video", "AVC"), ("subtitles", "eng")], [3],
     )
 
@@ -49,7 +49,7 @@ def test_existing_backup_is_never_overwritten(remux):
     command.assert_not_called()
 
 
-def test_failed_final_rename_restores_original_path(remux, monkeypatch):
+def test_failed_final_rename_never_moves_original(remux, monkeypatch):
     source, backup, _ = remux
     replace = Path.replace
 
@@ -59,16 +59,18 @@ def test_failed_final_rename_restores_original_path(remux, monkeypatch):
         return replace(path, target)
 
     monkeypatch.setattr(Path, "replace", fail_install)
-    with pytest.raises(audio_fixer.AudioTrackRemovalError, match="restored"):
+    with pytest.raises(audio_fixer.AudioTrackRemovalError, match="backup"):
         audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
     assert source.read_bytes() == b"original"
-    assert not backup.exists()
+    assert backup.read_bytes() == b"original"
     assert not list(source.parent.glob(".trackhound-*.mkv"))
 
 
-def test_failed_restoration_preserves_backup_and_reports_recovery_path(remux, monkeypatch):
+def test_failed_install_on_share_preserves_independent_backup(remux, monkeypatch):
     source, backup, _ = remux
     replace = Path.replace
+
+    monkeypatch.setattr(audio_fixer.os, "link", lambda *_: (_ for _ in ()).throw(OSError()))
 
     def fail_install_and_restore(path, target):
         if path.name.startswith(".trackhound-") or path == backup:
@@ -79,7 +81,8 @@ def test_failed_restoration_preserves_backup_and_reports_recovery_path(remux, mo
     with pytest.raises(audio_fixer.AudioTrackRemovalError, match=re.escape(str(backup))):
         audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
     assert backup.read_bytes() == b"original"
-    assert not source.exists()
+    assert source.read_bytes() == backup.read_bytes()
+    assert not source.samefile(backup)
 
 
 def test_remux_timeout_leaves_original_and_cleans_temporary_output(remux):
@@ -177,3 +180,44 @@ def test_incomplete_output_is_discarded(remux, loss, keep_backup):
     assert source.read_bytes() == b"original"
     assert not backup.exists()
     assert not list(source.parent.glob(".trackhound-*"))
+
+
+def test_copy_fallback_never_clobbers_a_new_restore_target(tmp_path, monkeypatch):
+    from app.core import recovery
+    source = tmp_path / "verified.tmp"
+    source.write_bytes(b"restored content")
+    destination = tmp_path / "movie.mkv"
+    def unsupported(*args):
+        raise OSError("no hard links on this share")
+    monkeypatch.setattr(recovery.os, "link", unsupported)
+    copy = recovery.shutil.copyfileobj
+    def check_mode(stream, dest, **kwargs):
+        if recovery.os.name == "posix":
+            assert destination.stat().st_mode & 0o077 == 0
+        copy(stream, dest, **kwargs)
+    monkeypatch.setattr(recovery.shutil, "copyfileobj", check_mode)
+    recovery.preserve_exclusive(source, destination)
+    assert destination.read_bytes() == source.read_bytes()
+    assert not destination.samefile(source)
+    destination.write_bytes(b"new external file")
+    with pytest.raises(FileExistsError):
+        recovery.preserve_exclusive(source, destination)
+    assert destination.read_bytes() == b"new external file"
+
+
+@pytest.mark.parametrize("cached", [dict(language_raw=None), dict(is_default=False)])
+def test_native_metadata_disagreement_blocks_selection(monkeypatch, cached):
+    probe = audio_fixer._Inventory([0], [("audio", "AAC", "eng", None)], [], [], (True,))
+    monkeypatch.setattr(audio_fixer, "_probe_mkv", lambda *_: probe)
+    with pytest.raises(audio_fixer.AudioTrackRemovalError, match="differs"):
+        audio_fixer.verify_inventory("fixture.mkv", [dict(index=0, **cached)], [0])
+
+
+def test_remux_cannot_drop_retained_default(remux):
+    from dataclasses import replace
+    source, backup, _ = remux
+    probes = [replace(inventory(2), defaults=(True, False)), replace(inventory(1), defaults=(False,))]
+    with patch.object(audio_fixer, "_probe_mkv", side_effect=probes):
+        with pytest.raises(audio_fixer.AudioTrackRemovalError, match="verification"):
+            audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+    assert source.read_bytes() == b"original" and not backup.exists()

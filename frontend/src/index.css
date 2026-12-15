@@ -167,3 +167,26 @@ main :is(p,li,summary) { overflow-wrap: anywhere; }
   .file-filters > button { grid-column: span 2; }
   .file-filters select[aria-label="Anime tracks"] { grid-column: span 2; }
 }
+
+.manager-dialog {
+  width: min(560px, 94vw);
+  max-height: 92dvh;
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  color: inherit;
+  background: var(--surface);
+  box-shadow: 0 25px 80px #0005;
+  overflow-y: auto;
+}
+.manager-dialog form {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(92dvh - 2px);
+  padding: 18px clamp(16px, 4vw, 24px) 14px;
+}
+.manager-scroll { min-height: 0; overflow-y: auto; padding-inline: 3px; }
+.manager-dialog form > div:last-child { padding-top: 12px; border-top: 1px solid var(--line); }
+.manager-dialog::backdrop { background: #080a10ad; }
+.manager-host { grid-template-columns: minmax(0, 1fr) 92px; }

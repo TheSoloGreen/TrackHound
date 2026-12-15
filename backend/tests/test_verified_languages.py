@@ -99,3 +99,15 @@ def test_legacy_codes_are_valid_metadata_but_word_like_codes_do_not_drive_title_
                            "ice": "is", "isl": "is", "may": "ms"}.items():
         assert normalize_language(code) == expected
     assert infer_language_from_title("The ice may melt") is None
+
+
+def test_tag_preview_refuses_to_invalidate_another_verified_track(monkeypatch):
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from app.core import language_edit
+
+    caps = SimpleNamespace(set_default_audio=True, remove_audio_tracks=True)
+    monkeypatch.setattr(language_edit, "get_media_edit_capabilities", lambda *_: caps)
+    file = SimpleNamespace(file_path="fixture.mkv", language_reviews=[dict(status="active", index=1)])
+    with pytest.raises(HTTPException, match="another verified track"):
+        language_edit.preview(file, SimpleNamespace(track_index=0, verified_language="en"))

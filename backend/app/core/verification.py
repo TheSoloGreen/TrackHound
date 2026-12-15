@@ -5,6 +5,7 @@ import json
 
 from fastapi import HTTPException
 
+from app.core.analyzer import FAILED_ANALYSIS
 from app.core.recovery import identity
 
 
@@ -17,7 +18,7 @@ def require_unchanged(file):
         current = identity(file.file_path)
     except (ValueError, OSError) as exc:
         raise HTTPException(409, "Cannot verify this file. Rescan it before reviewing language.") from exc
-    if current != file.source_identity:
+    if file.analysis_version == FAILED_ANALYSIS or current != file.source_identity:
         raise HTTPException(409, "Rescan this file to verify its identity before changing language.")
     return current
 

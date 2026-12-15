@@ -60,6 +60,8 @@ async def setup(q, monkeypatch, service="radarr", languages=("fr",), anime=False
             data = s.posted[-1]
         elif route == "system/status":
             data = {"appName": service}
+        elif route == "rootfolder":
+            data = [dict(path="/library"), dict(path="/other")]
         elif route in ("movie", "series"):
             data = [title]
         elif route in ("movie/42", "series/42"):
@@ -83,8 +85,7 @@ async def setup(q, monkeypatch, service="radarr", languages=("fr",), anime=False
         else:
             raise AssertionError(route)
         return httpx.Response(200, json=data)
-    client = httpx.AsyncClient
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(handler), **kw))
+    monkeypatch.setattr("app.core.managers.ManagerTransport", lambda **kw: httpx.MockTransport(handler))
     response = await q.client.put(s.url, json=dict(api_key="syntheticsecret", root="/library", location_id=q.location.id))
     assert response.status_code == 200, response.text
     return s
@@ -282,3 +283,34 @@ async def test_expired_request_cannot_be_replayed_under_new_catalog_id(queue, mo
     assert "not confirmed" in await run(queue, s, 73)
     assert "Prior request" in await run(queue, s, 24 * 8)
     assert len(s.posted) == s.searches == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("service", ["sonarr", "radarr"])
+async def test_settings_only_server_routes_second_folder_without_env(queue, monkeypatch, service):
+    s = await setup(queue, monkeypatch, service)
+    await queue.client.delete(s.url)
+    monkeypatch.setattr(get_settings(), service + "_url", "")
+    monkeypatch.setattr(get_settings(), "replacement_requests_enabled", False)
+    async with queue.sessions() as db:
+        other = ScanLocation(user_id=queue.user.id, path=str(queue.source.parent.parent.parent / "unused"),
+                             label="Unused", media_type="movie")
+        db.add(other)
+        await db.commit()
+    body = dict(host="manager.invalid", port=8989 if service == "sonarr" else 7878,
+                api_key="syntheticsecret", name="Test", allow_requests=True,
+                mappings=[dict(root="/other", location_id=other.id),
+                          dict(root="/library", location_id=queue.location.id)])
+    saved = await queue.client.put(s.url + "/server", json=body)
+    assert saved.status_code == 200, saved.text
+    params = dict(location_id=queue.location.id)
+    assert not (await queue.client.get(s.api, params={"location_id": other.id})).json()["items"]
+    preview = (await queue.client.get(s.api, params=params)).json()
+    assert preview["items"][0]["eligible"]
+    result = await queue.client.put(s.api, params=params, json=dict(enabled=True, confirmation=preview["confirmation"]))
+    assert result.status_code == 200
+    assert "requested" in await run(queue, s)
+    assert s.searches == len(s.posted) == 1
+    s.file, s.languages = 4, ["en"]
+    queue.source.write_bytes(b"New import")
+    assert "verified required" in await run(queue, s)

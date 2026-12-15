@@ -251,3 +251,12 @@ it('preserves legacy review text directly on the row', async () => {
   renderWithClient(<MemoryRouter><FilesPage /></MemoryRouter>)
   expect(await screen.findByText(file.issue_details)).toBeVisible()
 })
+
+
+it('marks a failed scan as stale even when the previous result was OK', async () => {
+  const file = { ...mediaFile, has_issues: false, analysis_version: -1 }
+  vi.mocked(mediaApi.getFiles).mockResolvedValue({ data: { items: [file], total: 1, pages: 1 } } as never)
+  renderWithClient(<MemoryRouter initialEntries={['/files']}><FilesPage /></MemoryRouter>)
+  expect(await screen.findByText(/Scan failed .* Rescan before editing/)).toBeVisible()
+  expect(screen.queryByText('OK')).not.toBeInTheDocument()
+})

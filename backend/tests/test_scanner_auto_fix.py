@@ -93,7 +93,8 @@ class MediaScannerAutoFixTests(unittest.TestCase):
             )
 
         self.assertEqual(result, refreshed_info)
-        fix_mock.assert_called_once_with("/media/movies/file.mkv", audio_info["audio_tracks"], 1)
+        fix_mock.assert_called_once_with("/media/movies/file.mkv", audio_info["audio_tracks"], 1,
+                                         expected_identity=None, verified_output=None)
 
     def test_auto_fix_respects_instance_write_policy(self):
         audio_info = {"audio_tracks": [

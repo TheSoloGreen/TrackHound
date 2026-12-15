@@ -37,7 +37,7 @@ Future schema changes require new revisions; do not edit applied revisions.
 
 ## Post-upgrade checklist
 
-Before replacing the image, finish Jobs and follow [the backup steps above](#before-upgrading-an-existing-installation). Preserve the previous image digest, database, `SECRET_KEY` and `ENCRYPTION_KEY` together. Keep a separate copy of your media. Leave `MEDIA_WRITES_ENABLED=false` and `REPLACEMENT_REQUESTS_ENABLED=false` during verification.
+Before replacing the image, finish Jobs and follow [the backup steps above](#before-upgrading-an-existing-installation). Preserve the previous image digest, database, `SECRET_KEY` and `ENCRYPTION_KEY` together. Keep a separate copy of your media. Keep local media editing and automatic requests off during verification. Check **Settings → Integrations** for each server.
 
 1. Compare `/api/info` and the footer with the version and commit in the GitHub release. Verify the title and file counts. A completed job dated before this container started describes an earlier build.
 2. Review **Settings → Sign-in**. With login disabled, anyone who can reach the app acts as the owner. Limit access to trusted clients and require login before sharing with other users.
@@ -129,11 +129,22 @@ schedules and alerts before decommissioning an account.
   intended server, libraries and local folder mappings. Choose a server explicitly
   if several are available. Verify that the mapped paths identify the same files
   on both systems. Recheck a few matches after a full scan.
-- **Sonarr and Radarr** require server-configured `SONARR_URL` or `RADARR_URL`.
-  Include any reverse-proxy prefix and omit `/api/v3`. In Integrations add the
-  API key, one remote root per service and the corresponding enabled local folder.
-  Each account has separate encrypted credentials bound to the configured URL.
-  Reconnect after changing that URL or the encryption key.
+- **Sonarr and Radarr** are optional. The instance owner can configure one of each in
+  **Settings → Integrations**. Add enabled scan folders in **Settings → Folders** first.
+  Enter a hostname or IP reachable from the TrackHound container, the port (Sonarr 8989,
+  Radarr 7878 by default), and the API key from the manager’s **Settings → General → Security**.
+  Use HTTPS when available. For a reverse proxy, enter its URL base such as `/sonarr` without `/api/v3`.
+- **Test connection** checks the service identity and loads its root folders without saving.
+  Match each desired root to the TrackHound folder containing the same files. Use separate,
+  non-overlapping paths. Select **Save**. No container restart is needed. A title spanning
+  multiple mappings is skipped for manual matching to avoid combining unrelated evidence.
+- Keys are encrypted and never returned to the browser. Leave the key blank when editing the
+  same destination. A new destination requires a fresh key. Removing a mapping removes its
+  cached details, approvals and request history. Rotating keys stops automatic requests.
+- Existing `SONARR_URL` and `RADARR_URL` connections retain their original endpoint binding
+  until the owner saves the server in Settings. For these legacy connections only,
+  `REPLACEMENT_REQUESTS_ENABLED` controls whether the owner can approve requests. Once saved
+  in Settings, the address and request permission there take precedence over those variables.
 - Use the title's refresh action to read [Sonarr](https://sonarr.tv/docs/api/)
   or [Radarr](https://radarr.video/docs/api/) context. TrackHound uses GET requests
   to the manager, maps local paths and records provider IDs, external IDs and file
@@ -144,16 +155,16 @@ schedules and alerts before decommissioning an account.
 
 **Off by default.** Sonarr or Radarr can download and replace media even if TrackHound has read-only mounts. Keep independent backups and review the manager’s upgrade, quality and recycling settings first. Use trusted services and protect access to TrackHound. Anyone with access to a shared owner session can approve requests when the server permits them.
 
-1. Connect the manager and map the intended remote root to an enabled TrackHound folder. Run a full scan first. For owner access to this feature, set `REPLACEMENT_REQUESTS_ENABLED=true` and recreate the container.
-2. Open **Settings → Integrations** and expand the manager. Optionally enable the anime dub choice. With Sub first, Japanese dialogue and English subtitles remain required and missing English dubs stay outside Review. The separate dub choice lets the manager seek releases declaring both Japanese and English audio.
+1. Map the server folders and run a full scan first. In **Settings → Integrations**, edit the server, test the connection, select **Allow automatic requests on this server** and save. This alone starts no downloads. Each title keeps its existing Sonarr or Radarr quality profile.
+2. Open **Automatic requests** under the intended folder mapping. Optionally enable the anime dub choice. With Sub first, Japanese dialogue and English subtitles remain required and missing English dubs stay outside Review. The separate dub choice lets the manager seek releases declaring both Japanese and English audio.
 3. Choose **Preview eligible files**. This checks local evidence only. Review the candidates and skips. **Enable library requests** applies to current and future files throughout that mapping. Changing the dub choice requires a new preview.
 4. **Jobs → Audio replacement** reports the filename, missing languages and search or verification outcome. Turn off requests in **Integrations** to stop future checks. Manage any download already submitted in the manager.
 
-Each enabled connection runs at most one scheduled check per hour, starting after approval. The worker rotates through local candidates and checks pending imports first. It requires explicit language tags or verified dialogue languages. Track titles alone cannot authorize a request or verify an import. It skips uncertain main languages and files with adequate dialogue, including files that only need a different default. It requires a current file identity, an exact mapped path and stable manager IDs. Sonarr requests are restricted to a single monitored episode. Season packs and ambiguous matches are skipped.
+Each approved folder mapping runs at most one scheduled check per hour, starting after approval. The worker rotates through local candidates and checks pending imports first. It requires explicit language tags or verified dialogue languages. Track titles alone cannot authorize a request or verify an import. It skips uncertain main languages and files with adequate dialogue, including files that only need a different default. It requires a current file identity, an exact mapped path and stable manager IDs. Sonarr requests are restricted to a single monitored episode. Season packs and ambiguous matches are skipped.
 
 The worker checks the queue and examines the manager’s prioritized release results. It accepts only an approved, downloadable, mapped candidate declaring all required audio languages. It submits the manager’s existing release reference with no override. See the [Sonarr release API](https://github.com/Sonarr/Sonarr/blob/develop/src/Sonarr.Api.V3/Indexers/ReleaseController.cs) and [Radarr release API](https://github.com/Radarr/Radarr/blob/develop/src/Radarr.Api.V3/Indexers/ReleaseController.cs). A manager that rejects all upgrades under its quality rules will yield no request. Language labels are estimates. Only the subsequent file scan can check the actual imported tags and subtitle inventory.
 
-Connection and mapping checks back off for 12 hours without spending a search. After a search miss, the same file and policy have a seven-day cooldown and at most three searches. Pending submissions, including ambiguous responses, are checked for up to 72 hours without resubmitting. A new managed file must appear before TrackHound rescans it. Check the manager and Jobs if the file is still unsuitable or cannot be verified. TrackHound does not delete the original or control the manager’s import process. Reconnecting a manager, resetting the catalog or recovering a managed snapshot disables automatic requests. Review the library before opting in again.
+Connection and mapping checks back off for 12 hours without spending a search. After a search miss, the same file and policy have a seven-day cooldown and at most three searches. Pending submissions, including ambiguous responses, are checked for up to 72 hours without resubmitting. A new managed file must appear before TrackHound rescans it. Check the manager and Jobs if the file is still unsuitable or cannot be verified. TrackHound does not delete the original or control the manager’s import process. Changing the manager address, rotating its API key, resetting the catalog or recovering a managed snapshot disables automatic requests. Review the library before opting in again.
 
 ## Cached policy reevaluation
 
@@ -322,9 +333,12 @@ A restored file is reanalyzed. Check playback and job status before cleanup.
 4. Restart TrackHound and rescan the file. Check playback, audio selection, and
    subtitles before discarding either copy.
 
-Default-audio edits use `mkvpropedit` in place and do not create a `.bak` file.
-Keep a separate library backup if those changes need to be reversible. A timeout
-or process termination during an in-place edit can require inspection and rescan.
+Default-audio edits run `mkvpropedit` on a working copy, verify the resulting
+track inventory and keep the original as `.bak`. Review recovery options in Jobs.
+Allow space for one full copy plus 64 MiB per edit. Shares without hard links
+can require a second full copy during backup. Move existing backups to safe
+storage before another edit. Avoid linked media. Write or clear active language
+decisions before changing defaults or removing tracks.
 
 Use the default **one application worker and one container per media library**.
 The edit lock serializes operations within one process; it does not coordinate
@@ -334,7 +348,7 @@ and default-audio editing have 30-second and 60-second subprocess timeouts.
 
 The database and filesystem do not share an atomic transaction. A machine crash
 between replacement steps may leave the original at its `.bak` path. Filesystem
-errors, insufficient disk space, and interrupted in-place edits still require
+errors, insufficient disk space, and interrupted edits still require
 operator recovery. Do not treat a `.bak` file as a substitute for a separate backup.
 
 ## Managed catalog backups
