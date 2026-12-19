@@ -1,6 +1,6 @@
 # Web framework
-fastapi>=0.109.0
-uvicorn[standard]>=0.27.0
+fastapi>=0.168.1
+uvicorn[standard]>=0.57.0
 
 # Database
 sqlalchemy[asyncio]>=2.0.0
