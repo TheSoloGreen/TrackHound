@@ -5,6 +5,8 @@ import json
 import io
 from typing import Any
 from app.core.issue_catalog import legacy_issues
+from app.core.analyzer import FAILED_ANALYSIS
+from app.core.issue_filters import SCAN_MESSAGE, failed_issue
 from app.core.audio_roles import audio_role
 from app.core.verification import public_reviews
 
@@ -132,6 +134,9 @@ class Exporter:
                 issues = ([{"code": issue.code, "severity": issue.severity, "message": issue.message, "details": issue.details}
                            for issue in records] if getattr(mf, "issue_evaluation_version", None) is not None else
                           [issue.to_dict() for issue in legacy_issues(data["issue_details"], data["has_issues"])])
+                if getattr(mf, "analysis_version", None) == FAILED_ANALYSIS:
+                    data.update(has_issues=True, issue_details=SCAN_MESSAGE)
+                    issues = [failed_issue()]
                 data["issues"] = issues
                 data["issue_codes"] = ", ".join(issue["code"] for issue in issues)
                 

@@ -77,7 +77,19 @@ async def test_failed_rescan_revokes_previous_write_identity_until_success(queue
     async with queue.sessions() as db:
         file = await db.scalar(select(MediaFile))
         assert file.analysis_version == scanner.FAILED_ANALYSIS
+        file.has_issues = False
+        await db.commit()
+    url = "/api/media/files"
+    assert (await queue.client.get(url, params={"has_issues": False})).json()["total"] == 0
+    for params in ({"has_issues": True}, {"issue_category": "scan_failed"}):
+        page = (await queue.client.get(url, params=params)).json()
+        assert page["total"] == 1 and page["items"][0]["has_issues"]
+        assert page["items"][0]["issues"][0]["code"] == "SCAN_FAILED"
+    assert (await queue.client.get("/api/media/stats")).json()["total_files_with_issues"] == 1
+    exported = await queue.client.get("/api/media/files-export?format=json&issue_category=scan_failed")
+    assert exported.json()[0]["issue_codes"] == "SCAN_FAILED"
     await run(queue)
+    assert (await queue.client.get(url, params={"issue_category": "scan_failed"})).json()["total"] == 0
     async with queue.sessions() as db:
         file = await db.scalar(select(MediaFile))
         assert file.source_identity and file.analysis_version == scanner.ANALYSIS_VERSION

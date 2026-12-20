@@ -27,7 +27,7 @@ def test_probe_deadline_kills_and_reaps_child(sleeping_probe, monkeypatch):
     monkeypatch.setattr(analyzer, "PROBE_TIMEOUT_SECONDS", 0.1)
     with pytest.raises(analyzer.AudioAnalysisError, match="deadline"):
         analyzer.AudioAnalyzer().analyze("/disposable.mkv")
-    assert sleeping_probe[0].poll() is not None
+    assert len(sleeping_probe) == 2 and all(child.poll() is not None for child in sleeping_probe)
 
 
 @pytest.mark.asyncio
@@ -59,3 +59,17 @@ def test_probe_can_start_outside_backend_directory(tmp_path, monkeypatch):
         output.writeframes(bytes(16000))
     result = analyzer.AudioAnalyzer().analyze("test.wav")
     assert len(result["audio_tracks"]) == 1 and not result.get("error")
+
+
+def test_retry_uses_longer_deadline_and_only_retries_timeout(monkeypatch):
+    from unittest.mock import Mock
+    reader = analyzer.AudioAnalyzer()
+    probe = Mock(side_effect=[analyzer.ProbeTimeout(), {"audio_tracks": []}])
+    monkeypatch.setattr(reader, "_probe", probe)
+    assert reader.analyze("test.mkv") == {"audio_tracks": []}
+    assert [call.args[1] for call in probe.call_args_list] == [60, 120]
+    probe.reset_mock()
+    probe.side_effect = analyzer.AudioAnalysisError("cancelled")
+    with pytest.raises(analyzer.AudioAnalysisError, match="cancelled"):
+        reader.analyze("test.mkv")
+    probe.assert_called_once()

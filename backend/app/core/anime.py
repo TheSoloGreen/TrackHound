@@ -53,9 +53,20 @@ def embedded_tracks(tracks):
     return result
 
 
+def ambiguous_forced(track, language="en"):
+    # A default track flagged forced can be full dialogue or just an overlay.
+    # Explicit signs, songs, commentary and forced-only labels remain supplemental.
+    return (track.get("source") == "embedded" and track.get("is_forced")
+            and track.get("is_default") and track.get("language") == language
+            and dialogue(track.get("title")))
+
+
 def subtitle_status(tracks, language="en"):
     result = "missing"
     for track in tracks:
+        if ambiguous_forced(track, language) or (not track.get("language") and ambiguous_forced(track, None)):
+            result = "unknown"
+            continue
         if not track["dialogue"]:
             continue
         if track["language"] == language:
@@ -126,6 +137,10 @@ def sidecar_tracks(filename, names=None):
 
 
 def external_changed(media, external):
+    # Re-probe affected v1.2.0 rows once on the next incremental scan.
+    if any("dialogue_uncertain" not in t and ambiguous_forced(t, t.get("language"))
+           for t in media.subtitle_tracks or []):
+        return True
     if external is None:
         return media.external_subtitles != "unknown"
     if media.subtitle_tracks is None:
@@ -135,7 +150,10 @@ def external_changed(media, external):
 
 
 def record_subtitles(media, audio, external):
-    media.subtitle_tracks = audio.get("subtitle_tracks", []) + (external or [])
+    media.subtitle_tracks = [
+        dict(t, dialogue_uncertain=True) if ambiguous_forced(t, t.get("language")) else t
+        for t in audio.get("subtitle_tracks", [])
+    ] + (external or [])
     embedded = audio.get("embedded_subtitles", subtitle_status(audio["subtitle_tracks"]) if "subtitle_tracks" in audio else "unknown")
     sidecars = subtitle_status(external) if external is not None else "unknown"
     media.external_subtitles = sidecars

@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 from sqlalchemy import select, and_, func, or_
 
 from app.core.analyzer import normalize_language
-from app.core.issue_filters import issue_predicate
+from app.core.issue_filters import NEEDS_REVIEW, SCAN_FAILED, issue_predicate
 from app.models.entities import AudioTrack, MediaFile, Show, Season, ScanLocation
 from app.models.schemas import IssueCategory
 
@@ -22,6 +22,8 @@ ANIME_FILTERS = {
     "sub_unknown": and_(~SUB_UNCHECKED, MediaFile.english_subtitles == "unknown"),
     "sub_unchecked": SUB_UNCHECKED,
 }
+
+ANIME_FILTERS = {key: and_(~SCAN_FAILED, expr) for key, expr in ANIME_FILTERS.items()}
 
 
 class FileCriteria(BaseModel):
@@ -45,7 +47,7 @@ class FileCriteria(BaseModel):
     def predicates(self, uid):
         filters = [MediaFile.user_id == uid]
         if self.has_issues is not None:
-            filters.append(MediaFile.has_issues == self.has_issues)
+            filters.append(NEEDS_REVIEW == self.has_issues)
         if self.show_id:
             filters.append(or_(
                 MediaFile.season.has(and_(Season.show_id == self.show_id, Season.show.has(Show.user_id == uid))),
@@ -95,7 +97,7 @@ class FileCriteria(BaseModel):
     def order(self):
         column = {"path": MediaFile.file_path, "filename": MediaFile.filename, "size": MediaFile.file_size,
                   "modified": MediaFile.last_modified, "scanned": MediaFile.last_scanned,
-                  "issues": MediaFile.has_issues}[self.sort]
+                  "issues": NEEDS_REVIEW}[self.sort]
         return (column.desc() if self.direction == "desc" else column.asc(), MediaFile.id)
 
 

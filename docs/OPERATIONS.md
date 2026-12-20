@@ -77,8 +77,11 @@ gates, file snapshots, ownership, and reviewed removal policies are checked agai
 Queued selections that have become stale fail for fresh review.
 
 Graceful shutdown stops read-only work cooperatively and waits for a running
-native write. MediaInfo has a 60-second execution deadline and is killed/reaped
-on cancellation. MKV probes/default edits/remuxes retain 30/60/3600-second native
+native write. TrackHound stops and reaps a timed-out MediaInfo probe after 60 seconds,
+then retries once with a fresh process and a 120-second deadline. Cancellation
+stops the active probe without retrying. Use **Files → Issue type → Scan failed**
+to find previously cataloged files awaiting a successful scan. Check Jobs for
+failures on new files without catalog entries. MKV probes/default edits/remuxes retain 30/60/3600-second native
 command deadlines. Filesystem discovery checks cancellation between directories;
 an OS-level blocked network filesystem call cannot be forcibly interrupted.
 Allow adequate container stop time for intentional large remuxes, or wait for the

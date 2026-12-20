@@ -19,6 +19,10 @@ class AudioAnalysisError(RuntimeError):
     """The file could not be analyzed; existing metadata must be retained."""
 
 
+class ProbeTimeout(AudioAnalysisError):
+    """Only a deadline expiry is eligible for another probe."""
+
+
 def require_successful_analysis(result: dict) -> dict:
     """Do not interpret a failed or skipped probe as a file with no audio."""
     problem = result.get("error") or result.get("warning")
@@ -183,6 +187,19 @@ class AudioAnalyzer:
         Cancellation is cooperative outside probes. Never use task cancellation
         to abandon an in-flight media write running in a thread.
         """
+        try:
+            return self._probe(file_path, PROBE_TIMEOUT_SECONDS)
+        except ProbeTimeout:
+            # _probe reaps the first child before starting a separate attempt.
+            try:
+                return self._probe(file_path, PROBE_TIMEOUT_SECONDS * 2)
+            except ProbeTimeout as exc:
+                raise AudioAnalysisError(
+                    f"MediaInfo exceeded its execution deadline twice ({PROBE_TIMEOUT_SECONDS}s and "
+                    f"{PROBE_TIMEOUT_SECONDS * 2}s). Check storage and retry the file."
+                ) from exc
+
+    def _probe(self, file_path, timeout):
         execution = current_job.get() if probe_cancellation_enabled.get() else None
         if execution and execution.cancelled.is_set():
             raise AudioAnalysisError("Analysis cancelled")
@@ -191,14 +208,14 @@ class AudioAnalyzer:
         process = subprocess.Popen([sys.executable, "-m", "app.core.probe_child", str(Path(file_path).absolute())],
                                    cwd=Path(__file__).resolve().parents[2],
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        deadline = time.monotonic() + PROBE_TIMEOUT_SECONDS
+        deadline = time.monotonic() + timeout
         try:
             while True:
                 if execution and execution.cancelled.is_set():
                     raise AudioAnalysisError("Analysis cancelled")
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise AudioAnalysisError(f"MediaInfo exceeded its {PROBE_TIMEOUT_SECONDS}s execution deadline")
+                    raise ProbeTimeout("MediaInfo deadline exceeded")
                 try:
                     output, _ = process.communicate(timeout=min(0.2, remaining))
                     break

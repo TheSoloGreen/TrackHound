@@ -2,7 +2,7 @@
 
 import re
 
-from app.core.anime import dub_status, subtitle_status
+from app.core.anime import ambiguous_forced, dub_status, subtitle_status
 
 from app.core.preference_engine import EVALUATION_VERSION, Issue
 from app.models.entities import MediaIssue
@@ -12,6 +12,9 @@ def apply_evaluation(media_file, engine, tracks, is_anime=False):
     issues = engine.evaluate_detailed(tracks, is_anime)
     media_file.dub_status = dub_status(tracks)
     media_file.profile_snapshot = dict(source=engine.source, **engine.profile.model_dump()) if engine.profile else None
+    subtitles = getattr(media_file, "subtitle_tracks", None) or []
+    if getattr(media_file, "english_subtitles", None) == "missing" and any(ambiguous_forced(t) for t in subtitles):
+        media_file.english_subtitles = "unknown"
     for language in engine.required_subtitles(is_anime):
         if language == "en":
             status = media_file.english_subtitles
@@ -27,7 +30,10 @@ def apply_evaluation(media_file, engine, tracks, is_anime=False):
             issues.append(Issue("error", code, f"Missing {label} dialogue subtitles"))
         elif status == "unknown":
             unknown = "UNKNOWN_SUBTITLES" if language == "en" else "UNKNOWN_SUBTITLES_" + language.upper()
-            issues.append(Issue("warning", unknown, f"{label} subtitle language needs review"))
+            message = (f"{label} subtitles marked default and forced. Check dialogue coverage."
+                       if any(ambiguous_forced(t, language) for t in subtitles)
+                       else f"{label} subtitle language needs review")
+            issues.append(Issue("warning", unknown, message))
     previous = {record.code: record for record in media_file.issue_records}
     records = []
     for issue in issues:

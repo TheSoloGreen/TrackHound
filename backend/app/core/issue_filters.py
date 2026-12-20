@@ -1,7 +1,17 @@
 """Shared issue predicates for dashboard counts, file lists, and exports."""
 from sqlalchemy import and_, or_, func
 from app.models.entities import MediaFile, AudioTrack, MediaIssue
-from app.core.analyzer import KNOWN_LANGUAGE_CODES
+from app.core.analyzer import FAILED_ANALYSIS, KNOWN_LANGUAGE_CODES
+
+
+# Null analysis versions are legacy rows, not failed probes.
+SCAN_FAILED = MediaFile.analysis_version.is_not_distinct_from(FAILED_ANALYSIS)
+NEEDS_REVIEW = or_(SCAN_FAILED, MediaFile.has_issues)
+SCAN_MESSAGE = "Scan failed. Rescan before editing."
+
+
+def failed_issue():
+    return dict(code="SCAN_FAILED", severity="error", message=SCAN_MESSAGE, details={})
 
 
 CATEGORY_CODES = {
@@ -16,12 +26,14 @@ CATEGORY_CODES["missing_required_audio"] = {"NO_AUDIO"} | CATEGORY_CODES["missin
 
 
 def issue_predicate(category):
+    if category == "scan_failed":
+        return SCAN_FAILED
     structured = MediaFile.issue_records.any(MediaIssue.code.in_(CATEGORY_CODES[category]))
     if category == "missing_required_audio":
         structured = or_(structured, MediaFile.issue_records.any(MediaIssue.code.startswith("MISSING_AUDIO_")))
     # Only untouched legacy rows use text. Evaluated records are code-driven.
-    return or_(structured, and_(MediaFile.issue_evaluation_version.is_(None), _legacy_predicate(category)),
-               and_(MediaFile.issue_evaluation_version == 0, _legacy_predicate(category)) if category == "unknown_language" else False)
+    return and_(~SCAN_FAILED, or_(structured, and_(MediaFile.issue_evaluation_version.is_(None), _legacy_predicate(category)),
+               and_(MediaFile.issue_evaluation_version == 0, _legacy_predicate(category)) if category == "unknown_language" else False))
 
 
 def _legacy_predicate(category):
