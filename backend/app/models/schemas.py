@@ -273,6 +273,7 @@ class SubtitleTrack(BaseModel):
     is_forced: bool
     is_sdh: bool
     dialogue: bool
+    dialogue_uncertain: bool = False
 
 
 class MediaFileResponse(BaseModel):
@@ -461,7 +462,7 @@ class UserSettingsUpdate(BaseModel):
         return normalize_file_extensions(extensions) if extensions is not None else None
 
 
-IssueCategory = Literal["missing_required_audio", "preferred_not_default", "missing_english", "missing_japanese", "missing_dual_audio", "unknown_language", "preferred_codec"]
+IssueCategory = Literal["scan_failed", "missing_required_audio", "preferred_not_default", "missing_english", "missing_japanese", "missing_dual_audio", "unknown_language", "preferred_codec"]
 
 
 class LanguageReviewRequest(BaseModel):

@@ -69,7 +69,7 @@ export default function FilesPage() {
   const [searchDraft, setSearchDraft] = useState(search)
   useEffect(() => setSearchDraft(search), [search])
   const hasIssues = params.get('has_issues') === 'true' ? true : params.get('has_issues') === 'false' ? false : undefined
-  const categories: IssueCategory[] = ['missing_required_audio', 'preferred_not_default', 'missing_english', 'missing_japanese', 'missing_dual_audio', 'unknown_language', 'preferred_codec']
+  const categories: IssueCategory[] = ['scan_failed', 'missing_required_audio', 'preferred_not_default', 'missing_english', 'missing_japanese', 'missing_dual_audio', 'unknown_language', 'preferred_codec']
   const issueCategory = categories.includes(params.get('issue_category') as IssueCategory) ? params.get('issue_category') as IssueCategory : undefined
   const animeKey = params.get('anime_filter') as AnimeFilter | null
   const mediaType = ['tv', 'movie', 'anime'].includes(params.get('media_type') || '') ? params.get('media_type') as MediaType : undefined
@@ -287,7 +287,8 @@ export default function FilesPage() {
           aria-label="Issue status"
           value={hasIssues === undefined ? '' : hasIssues.toString()}
           onChange={(e) => {
-            update({ has_issues: e.target.value || undefined, page: undefined })
+            update({ has_issues: e.target.value || undefined, page: undefined,
+              ...(e.target.value === 'false' && issueCategory === 'scan_failed' ? { issue_category: undefined } : {}) })
           }}
           className="px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
         >
@@ -299,7 +300,8 @@ export default function FilesPage() {
           aria-label="Issue type"
           value={issueCategory ?? ''}
           onChange={(e) => {
-            update({ issue_category: e.target.value || undefined, page: undefined })
+            update({ issue_category: e.target.value || undefined, page: undefined,
+              ...(e.target.value === 'scan_failed' ? { has_issues: 'true', anime_filter: undefined } : {}) })
           }}
           className="px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
         >
@@ -310,6 +312,7 @@ export default function FilesPage() {
           <option value="missing_japanese">No Japanese tag</option>
           <option value="missing_dual_audio">Missing dual audio</option>
           <option value="unknown_language">Unknown language</option>
+          <option value="scan_failed">Scan failed</option>
           <option value="preferred_codec">No preferred audio codec</option>
         </select>
         <select aria-label="Media type" value={mediaType || ''} onChange={(event) => update({ anime_filter: undefined, media_type: event.target.value || undefined, page: undefined })}
@@ -318,7 +321,8 @@ export default function FilesPage() {
         </select>
         {mediaType === 'anime' && <select aria-label="Anime tracks" value={animeFilter || ''}
           className="px-3 py-2 text-sm rounded-lg border border-gray-300 dark:border-gray-600 dark:bg-gray-700"
-          onChange={event => update({ anime_filter: event.target.value || undefined, page: undefined })}>
+          onChange={event => update({ anime_filter: event.target.value || undefined, page: undefined,
+            ...(event.target.value && issueCategory === 'scan_failed' ? { issue_category: undefined, has_issues: undefined } : {}) })}>
           <option value="">All anime tracks</option>
           {Object.entries(animeFilters).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select>}
@@ -476,6 +480,7 @@ export default function FilesPage() {
                                 <ul className="space-y-2">{file.subtitle_tracks.map((track, i) => <li key={i}>
                                   <strong>{(track.language || 'und').toUpperCase()}</strong> · {track.source} · {track.format || 'Unknown format'}
                                   {track.is_default && ' · Default'}{track.is_forced && ' · Forced'}{track.is_sdh && ' · SDH'}
+                                  {track.dialogue_uncertain && ' · Check dialogue coverage'}
                                   {!track.dialogue && !track.is_forced && ' · Supplemental'}
                                   <span className="block text-gray-500">{track.filename || track.title}</span>
                                 </li>)}</ul>}

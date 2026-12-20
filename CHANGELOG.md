@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.1
+
+- Failed scans now appear under **Has Issues** and have a dedicated **Scan failed** filter. Counts and exports show the failure until a successful rescan.
+- MediaInfo retries a timeout once with a fresh process and a longer deadline. Other probe errors and cancellations do not trigger another attempt.
+- Embedded subtitles marked both default and forced with unclear dialogue coverage now prompt a playback check. Explicit signs-only tracks remain supplemental.
+
+Update to `ghcr.io/thesologreen/trackhound:1.2.1` with the same data and keys. Run an incremental scan with media writes disabled to retry failed files and revisit affected subtitle results. No database migration is needed from v1.2.0.
+
 ## 1.2.0
 
 - Configure one Sonarr and one Radarr server in Settings, test each connection and map multiple folders. Existing titles keep their quality profiles. Automatic requests require separate approval and can change media even with read-only mounts.

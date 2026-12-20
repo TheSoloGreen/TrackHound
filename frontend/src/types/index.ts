@@ -12,13 +12,13 @@ export interface User {
   last_login: string
 }
 
-export type IssueCategory = 'missing_required_audio' | 'preferred_not_default' | 'missing_english' | 'missing_japanese' | 'missing_dual_audio' | 'unknown_language' | 'preferred_codec'
+export type IssueCategory = 'scan_failed' | 'missing_required_audio' | 'preferred_not_default' | 'missing_english' | 'missing_japanese' | 'missing_dual_audio' | 'unknown_language' | 'preferred_codec'
 export const animeFilters = {
   dub_missing: 'Missing English dub',
   dub_available: 'Has English dub',
   dub_unknown: 'Dub unknown',
   sub_missing: 'Missing English subtitles',
-  sub_unknown: 'Subtitle language unknown',
+  sub_unknown: 'Subtitles need review',
   sub_unchecked: 'Subtitles not checked',
 } as const
 export type AnimeFilter = keyof typeof animeFilters
@@ -150,6 +150,7 @@ export interface SubtitleTrack {
   is_forced: boolean
   is_sdh: boolean
   dialogue: boolean
+  dialogue_uncertain?: boolean
 }
 
 export interface MediaFile {

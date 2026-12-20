@@ -40,7 +40,7 @@ from app.models.schemas import (
 )
 from app.services.exporter import stream_files
 from fastapi.responses import StreamingResponse
-from app.core.issue_filters import issue_predicate
+from app.core.issue_filters import NEEDS_REVIEW, SCAN_MESSAGE, failed_issue, issue_predicate
 from app.core.review import ANIME_FILTERS, FilePage, FileExport, FileCriteria, SavedView
 from app.core.artwork import artwork_reference, artwork_url
 from app.core.encryption import decrypt_value
@@ -135,8 +135,9 @@ def _build_audio_track_responses(audio_tracks: list, duration=None, size=0) -> l
 def _build_media_file_response(mf: MediaFile) -> MediaFileResponse:
     """Build MediaFileResponse from ORM object."""
     capabilities = get_media_edit_capabilities(mf.file_path)
-    if mf.analysis_version == FAILED_ANALYSIS:
-        reason = "Scan failed. Rescan before editing."
+    failed = mf.analysis_version == FAILED_ANALYSIS
+    if failed:
+        reason = SCAN_MESSAGE
         capabilities = MediaEditCapabilities(set_default_audio=False, remove_audio_tracks=False,
                                              default_audio_reason=reason, track_removal_reason=reason)
     return MediaFileResponse(
@@ -152,10 +153,10 @@ def _build_media_file_response(mf: MediaFile) -> MediaFileResponse:
         container_format=mf.container_format,
         duration_ms=mf.duration_ms,
         last_scanned=mf.last_scanned,
-        has_issues=mf.has_issues,
-        issue_details=mf.issue_details,
+        has_issues=failed or mf.has_issues,
+        issue_details=SCAN_MESSAGE if failed else mf.issue_details,
         language_review_note=mf.language_review_note,
-        issues=[{"code": issue.code, "severity": issue.severity, "message": issue.message, "details": issue.details}
+        issues=[failed_issue()] if failed else [{"code": issue.code, "severity": issue.severity, "message": issue.message, "details": issue.details}
                 for issue in mf.issue_records] if mf.issue_evaluation_version is not None else
                [issue.to_dict() for issue in legacy_issues(mf.issue_details, mf.has_issues)],
         issue_evaluation_version=mf.issue_evaluation_version,
@@ -291,7 +292,7 @@ async def get_dashboard_stats(
     rows = (await db.execute(select(
         Show.media_type, Show.is_anime,
         func.count().label("files"),
-        func.count().filter(MediaFile.has_issues).label("flagged"),
+        func.count().filter(NEEDS_REVIEW).label("flagged"),
         func.max(MediaFile.last_scanned).label("scanned"),
         *(func.count().filter(issue_predicate(key)).label(key) for key in categories),
         *(func.count().filter(test).label(key) for key, test in ANIME_FILTERS.items()),
@@ -329,7 +330,7 @@ async def _season_totals(db, user_id, show_ids, season_id=None):
     last = case((MediaFile.episode_end > first, MediaFile.episode_end), else_=first)
     previous = func.max(last).over(partition_by=Season.id, order_by=(first, MediaFile.id), rows=(None, -1))
     query = (select(Season.show_id, Season.id.label("season_id"), first.label("start_number"),
-                    last.label("end_number"), previous.label("covered"), MediaFile.has_issues)
+                    last.label("end_number"), previous.label("covered"), NEEDS_REVIEW.label("has_issues"))
              .join(MediaFile, MediaFile.season_id == Season.id)
              .where(Season.show_id.in_(show_ids), MediaFile.user_id == user_id))
     if season_id is not None:
@@ -374,7 +375,7 @@ async def list_shows(
         select(Season.show_id, func.count(MediaFile.id).label("season_issues"))
         .join(MediaFile, MediaFile.season_id == Season.id)
         .join(Show, Show.id == Season.show_id)
-        .where(MediaFile.has_issues == True, Show.user_id == current_user.id, MediaFile.user_id == current_user.id)
+        .where(NEEDS_REVIEW, Show.user_id == current_user.id, MediaFile.user_id == current_user.id)
         .group_by(Season.show_id)
         .subquery()
     )
@@ -401,7 +402,7 @@ async def list_shows(
         .where(
             MediaFile.show_id.isnot(None),
             MediaFile.season_id.is_(None),
-            MediaFile.has_issues == True,
+            NEEDS_REVIEW,
             MediaFile.user_id == current_user.id,
         )
         .group_by(MediaFile.show_id)
@@ -556,7 +557,7 @@ async def get_show(
     # Build direct file responses (movies — files linked via show_id, no season)
     direct_files = [mf for mf in show.media_files if mf.season_id is None]
     media_file_responses = [_build_media_file_response(mf) for mf in direct_files]
-    direct_issues = sum(1 for mf in direct_files if mf.has_issues)
+    direct_issues = sum(1 for mf in direct_files if mf.has_issues or mf.analysis_version == FAILED_ANALYSIS)
 
     return ShowDetailResponse(
         id=show.id,
@@ -626,7 +627,7 @@ async def update_show(
                 MediaFile.season_id.in_(select(Season.id).where(Season.show_id == show.id)),
                 and_(MediaFile.show_id == show.id, MediaFile.season_id.is_(None)),
             ),
-            MediaFile.has_issues == True,
+            NEEDS_REVIEW,
             MediaFile.user_id == current_user.id,
         )
     ) or 0
@@ -686,7 +687,7 @@ async def get_season(
         id=season.id,
         season_number=season.season_number,
         episode_count=counts.episodes if counts else 0,
-        issues_count=sum(1 for mf in media_files if mf.has_issues),
+        issues_count=sum(1 for mf in media_files if mf.has_issues or mf.analysis_version == FAILED_ANALYSIS),
         media_files=media_files,
     )
 

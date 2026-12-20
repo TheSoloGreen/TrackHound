@@ -260,3 +260,31 @@ it('marks a failed scan as stale even when the previous result was OK', async ()
   expect(await screen.findByText(/Scan failed .* Rescan before editing/)).toBeVisible()
   expect(screen.queryByText('OK')).not.toBeInTheDocument()
 })
+
+
+it('switches from No Issues to Scan failed without contradictory filters', async () => {
+  const user = userEvent.setup()
+  renderWithClient(<MemoryRouter initialEntries={['/files?has_issues=false']}><FilesPage /></MemoryRouter>)
+  const status = await screen.findByRole('combobox', { name: 'Issue status' })
+  const category = screen.getByRole('combobox', { name: 'Issue type' })
+  await user.selectOptions(category, 'scan_failed')
+  expect(status).toHaveValue('true')
+  await waitFor(() => expect(mediaApi.getFiles).toHaveBeenLastCalledWith(expect.objectContaining({
+    has_issues: true, issue_category: 'scan_failed',
+  })))
+  await user.selectOptions(status, 'false')
+  expect(category).toHaveValue('')
+})
+
+
+it('clears incompatible anime and failed scan filters in either direction', async () => {
+  const user = userEvent.setup()
+  renderWithClient(<MemoryRouter initialEntries={['/files?media_type=anime&anime_filter=sub_missing']}><FilesPage /></MemoryRouter>)
+  const tracks = await screen.findByRole('combobox', { name: 'Anime tracks' })
+  const category = screen.getByRole('combobox', { name: 'Issue type' })
+  await user.selectOptions(category, 'scan_failed')
+  expect(tracks).toHaveValue('')
+  await user.selectOptions(tracks, 'sub_unknown')
+  expect(category).toHaveValue('')
+  expect(screen.getByRole('combobox', { name: 'Issue status' })).toHaveValue('')
+})
