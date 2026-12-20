@@ -69,7 +69,8 @@ def write_verified_tag(file, track, key):
             created = copy_working_file(source, work)
             command = ["mkvpropedit", str(work), "--edit", f"track:a{index + 1}",
                        "--set", "language=" + plan["language"]]
-            output, after = write_and_probe_staged(work, created, _probe_mkv, command, DEFAULT_EDIT_TIMEOUT_SECONDS)
+            output, after, fingerprint = write_and_probe_staged(
+                work, created, _probe_mkv, command, DEFAULT_EDIT_TIMEOUT_SECONDS)
             if (len(after.audio) != len(before.audio) or after.other_tracks != before.other_tracks
                     or after.channels != before.channels or after.roles != before.roles
                     or after.chapters != before.chapters or before.defaults != after.defaults
@@ -80,7 +81,7 @@ def write_verified_tag(file, track, key):
             if (require_unchanged(file) != original or not get_media_edit_capabilities(str(source)).remove_audio_tracks
                     or source.resolve(strict=True) != source):
                 raise HTTPException(409, "The source changed during verification.")
-            publish_verified(source, work, backup, original, record, output)
+            publish_verified(source, work, backup, original, record, output, fingerprint)
     except AudioTrackRemovalError as exc:
         raise HTTPException(409, str(exc)) from exc
     except (subprocess.SubprocessError, OSError, ValueError) as exc:

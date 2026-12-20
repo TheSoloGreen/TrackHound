@@ -318,6 +318,12 @@ handle open to read the finished file in full for a SHA-256 baseline.
 This lets a remote share refresh timestamps on the first subsequent open.
 If the modification time changes during the short settling window afterwards,
 TrackHound requires stable timestamps and a second matching hash before probing.
+If only the staged modification time changes at the final check after backup,
+TrackHound reopens the file and compares a fresh SHA-256 hash with the first
+one. The log records `late staged mtime verified by SHA-256` on success.
+TrackHound saves the updated file identity for recovery and rechecks the
+source, backup and staged file before replacement. Any further drift stops
+the edit. This extra read can take time on a remote share.
 Allow extra time for large files on slow shares. Changes during the first hash
 or the probe stop the edit. If this happens, keep the original and any backup.
 Record the job ID, stage and changed fields from Jobs and the corresponding

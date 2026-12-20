@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.5
+
+- MKV edits now handle a late modification-time refresh at the final check before replacement. TrackHound reopens the staged file and requires its full SHA-256 hash to match the original verified output.
+- Recovery records and automatic scans use the refreshed timestamp. Further changes, a failed journal update or a changed source or backup stop replacement.
+- The container log records the job ID, both timestamps and the hash check outcome. Allow one extra full read of the staged file if its timestamp changes at this step.
+
+Use `ghcr.io/thesologreen/trackhound:1.3.5` with your existing data and keys. No database migration is required from v1.3.4. Preserve earlier backups and test with a fresh disposable MKV on the remote share.
+
 ## 1.3.4
 
 - MKV edits now create independent backups on every volume. TrackHound opens a new file exclusively, syncs it, reopens it and compares every byte with the original before replacement. This avoids relying on matching file IDs across hard-linked names.

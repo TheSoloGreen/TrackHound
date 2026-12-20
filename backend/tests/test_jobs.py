@@ -361,6 +361,20 @@ async def test_real_queued_edits_verify_flags_and_preserve_backup(queue, monkeyp
     async with queue.sessions() as db:
         stamp = (await db.get(MediaFile, file_id)).last_scanned.isoformat()
     plan = (await queue.client.get(f"/api/media/files/{file_id}/audio-tracks/plan", params={"keep_track_indices": 0})).json()
+    # Force a late SMB timestamp refresh. The reviewed restore below must use
+    # the installed identity, even after the worker reloads the journal.
+    import os
+    from app.core import audio_fixer
+    preserve = audio_fixer.preserve_exclusive
+
+    def refresh_after_backup(*args):
+        saved = preserve(*args)
+        staged, = queue.source.parent.glob(".trackhound-*.mkv")
+        info = staged.stat()
+        os.utime(staged, ns=(info.st_atime_ns, info.st_mtime_ns - 6_111_556_200))
+        return saved
+
+    monkeypatch.setattr(audio_fixer, "preserve_exclusive", refresh_after_backup)
     response = await queue.client.post(f"/api/media/files/{file_id}/audio-tracks/remove",
         json={"keep_track_indices": [0], "expected_last_scanned": stamp, "keep_backup": True,
               "expected_policy_revision": plan["policy_revision"], "acknowledge_policy_warnings": True})

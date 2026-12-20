@@ -454,6 +454,77 @@ def test_unverified_backup_blocks_install_with_diagnostics(remux, monkeypatch, c
     assert source.read_bytes() == b"original" and backup.exists()
 
 
+def test_default_edit_reports_refreshed_identity_to_scanner(remux, monkeypatch, caplog):
+    from dataclasses import replace
+    source, backup, command = remux
+    command.side_effect = lambda cmd, **kw: Path(cmd[1]).write_bytes(b"edited")
+    preserve = audio_fixer.preserve_exclusive
+
+    def refresh(*args):
+        saved = preserve(*args)
+        staged, = source.parent.glob(".trackhound-*/default.tmp")
+        _tick(staged)
+        return saved
+
+    monkeypatch.setattr(audio_fixer, "preserve_exclusive", refresh)
+    reported = []
+    with (patch.object(shutil, "which", return_value="tool"),
+          patch.object(audio_fixer, "_probe_mkv", side_effect=[inventory(2), replace(inventory(2), defaults=(False, True))])):
+        assert audio_fixer.set_default_track_by_index(
+            str(source), TRACKS, 1, verified_output=reported, raise_on_error=True)
+    assert reported == audio_fixer.identity(source)
+    assert source.read_bytes() == b"edited" and backup.read_bytes() == b"original"
+    assert "verified by SHA-256" in caplog.text
+
+
+@pytest.mark.parametrize("fault,reason", [
+    ("rewrite", "SHA-256 mismatch"), ("resize", "size"), ("linked", "link count"),
+    ("during_read", "after final hash"), ("second_refresh", "before replacement: mtime_ns"),
+    ("source", "File changed"), ("backup", "File changed"), ("journal", "Rechecking files"),
+])
+def test_late_refresh_never_bypasses_safety_checks(remux, monkeypatch, fault, reason):
+    source, backup, _ = remux
+    writes = []
+    digest = audio_fixer._digest
+
+    def staged():
+        path, = source.parent.glob(".trackhound-*.mkv")
+        return path
+
+    def checkpoint(stage, *args, **kwargs):
+        if stage != "replacing":
+            return
+        path = staged()
+        writes.append(kwargs["output"])
+        if len(writes) == 1:
+            if fault == "rewrite":
+                path.write_bytes(b"x" * path.stat().st_size)
+            elif fault == "resize":
+                path.write_bytes(b"x")
+            elif fault == "linked":
+                source.with_suffix(".extra").hardlink_to(path)
+            _tick(path)
+        elif fault == "second_refresh":
+            _tick(path)
+        elif fault == "journal":
+            raise OSError("journal unavailable")
+        elif fault in ("source", "backup"):
+            _tick(source if fault == "source" else backup)
+
+    def read(stream, size):
+        result = digest(stream, size)
+        if writes and fault == "during_read":
+            _tick(staged())
+        return result
+
+    monkeypatch.setattr(audio_fixer, "checkpoint", checkpoint)
+    monkeypatch.setattr(audio_fixer, "_digest", read)
+    with pytest.raises(audio_fixer.AudioTrackRemovalError, match=reason):
+        audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+    assert source.read_bytes() == backup.read_bytes() == b"original"
+    assert 1 <= len(writes) <= 2
+
+
 def test_replaced_backup_aborts_before_publication(remux, monkeypatch):
     source, backup, _ = remux
 
