@@ -32,7 +32,7 @@ def preview(file, track):
             raise HTTPException(409, "Review the real media path before editing.")
         if os.path.lexists(str(source) + ".bak"):
             raise HTTPException(409, "Preserve the existing .bak before editing again.")
-        _check_remux_space(source.parent, original[2])
+        _check_remux_space(source.parent, 2 * original[2])
         inventory = _probe_mkv(str(source))
     except (AudioTrackRemovalError, OSError) as exc:
         raise HTTPException(409, "Could not verify the MKV or available space. Check server access.") from exc
@@ -45,7 +45,7 @@ def preview(file, track):
     evidence = [file.id, file.file_path, file.last_scanned.isoformat(), original, asdict(inventory), index,
                 track.verified_language, file.language_reviews]
     return dict(index=index, previous=prior, language=track.verified_language,
-                backup=str(source) + ".bak", required_bytes=original[2] + 64*1024*1024,
+                backup=str(source) + ".bak", required_bytes=2 * original[2] + 64*1024*1024,
                 key=hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest())
 
 

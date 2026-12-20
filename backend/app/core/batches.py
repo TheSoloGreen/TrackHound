@@ -96,7 +96,7 @@ def inspect(file, policy, selection):
             row["backup"] = str(path) + ".bak"
             if os.path.lexists(row["backup"]):
                 return skip("A recovery backup already exists.")
-            row["required_bytes"] = file.file_size + OVERHEAD
+            row["required_bytes"] = 2 * file.file_size + OVERHEAD
             return row
         # No batch can discard unresolved or untagged audio, including tracks
         # inferred from a title, even if the user removed UND from their policy.
@@ -119,7 +119,7 @@ def inspect(file, policy, selection):
         row["backup"] = str(path) + ".bak"
         if os.path.lexists(row["backup"]):
             return skip("A recovery backup already exists.")
-        row["required_bytes"] = file.file_size + OVERHEAD
+        row["required_bytes"] = 2 * file.file_size + OVERHEAD
         return row
     except AudioTrackRemovalError as exc:
         return skip(str(exc))
