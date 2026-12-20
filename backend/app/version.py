@@ -1,5 +1,5 @@
 """Release and immutable container build identity."""
 import os
 
-VERSION = "1.3.4"
+VERSION = "1.3.5"
 BUILD_REVISION = os.environ.get("BUILD_REVISION", "development")

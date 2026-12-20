@@ -177,10 +177,35 @@ def write_and_probe_staged(work, created, probe, command, timeout):
             _check_staged(work, current, "after probe")
             _check_staged(work, current, "after probe", os.fstat(fd))
         _check_staged(work, current, "reader close")
-        return current, inventory
+        return current, inventory, fingerprint
 
 
-def publish_verified(source, work, backup, original, record, output):
+def _verify_late_timestamp(work, output, fingerprint):
+    """Accept one late mtime refresh only on the same, byte-identical staged file."""
+    current = _check_staged(work, output, "before replacement", settling=True)
+    if current == output:
+        return output
+    job = current_job.get()
+    job_id = job.job_id if job else None
+    logger.warning("Media edit job=%s late staged mtime path=%r old=%s new=%s checking SHA-256",
+                   job_id, str(work), output[3], current[3])
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(work, flags), "rb") as reader:
+        fd = reader.fileno()
+        _check_staged(work, current, "before final hash", os.fstat(fd))
+        _check_staged(work, current, "before final hash")
+        if _digest(reader, current[2]) != fingerprint:
+            logger.error("Media edit job=%s staged SHA-256 mismatch before replacement path=%r", job_id, str(work))
+            raise AudioTrackRemovalError(
+                "Staged content changed before replacement (SHA-256 mismatch). "
+                "The original was retained. Preserve any backup.")
+        _check_staged(work, current, "after final hash", os.fstat(fd))
+    _check_staged(work, current, "after final hash")
+    logger.warning("Media edit job=%s late staged mtime verified by SHA-256 path=%r", job_id, str(work))
+    return current
+
+
+def publish_verified(source, work, backup, original, record, output, fingerprint):
     """Keep the original reachable throughout replacement, even on shares without links."""
     with edit_step("Checking the original and staged output", source):
         _check_staged(work, output, "before backup")
@@ -189,12 +214,17 @@ def publish_verified(source, work, backup, original, record, output):
         saved = preserve_exclusive(source, backup, original) if backup else None
     checkpoint("replacing", record, output=output, backup_identity=saved)
     with edit_step("Rechecking files before replacement", source, backup):
-        _check_staged(work, output, "before replacement")
+        refreshed = _verify_late_timestamp(work, output, fingerprint)
+        if refreshed != output:
+            # Recovery and automatic scans must see the exact identity installed.
+            checkpoint("replacing", record, output=refreshed, backup_identity=saved)
+            output = refreshed
         if (identity(source) != original
                 or source.resolve(strict=True) != source
                 or source.stat().st_nlink != 1
                 or (backup and (identity(backup) != saved or backup.lstat().st_nlink != 1))):
             raise AudioTrackRemovalError("File changed before replacement. Inspect the source and backup.")
+        _check_staged(work, output, "before replacement")
     with edit_step("Atomic replacement of the original", source, backup):
         work.replace(source)
     with edit_step("Checking the installed output", source, backup):
@@ -233,11 +263,12 @@ def set_default_track_by_index(file_path: str, audio_tracks: list[dict], track_i
             command = ["mkvpropedit", str(work)]
             for i, flag in enumerate(flags):
                 command.extend(["--edit", f"track:a{i + 1}", "--set", f"flag-default={int(flag)}"])
-            output, after = write_and_probe_staged(work, created, _probe_mkv, command, DEFAULT_EDIT_TIMEOUT_SECONDS)
+            output, after, fingerprint = write_and_probe_staged(
+                work, created, _probe_mkv, command, DEFAULT_EDIT_TIMEOUT_SECONDS)
             if after != replace(before, defaults=flags):
                 checkpoint("review", record)
                 raise AudioTrackRemovalError("Default-audio verification failed on the working copy. The original was retained.")
-            publish_verified(source, work, backup, original, record, output)
+            output = publish_verified(source, work, backup, original, record, output, fingerprint)
             if verified_output is not None:
                 verified_output.extend(output)
             return True
@@ -546,7 +577,8 @@ def _remove_unwanted_audio_tracks(
         record = checkpoint("writing", path=source, kind="remove_audio", original=original,
                             backup=str(backup_path) if backup_path else None,
                             original_flags=inventory.defaults, temporary=str(temporary_output))
-        staged, output = write_and_probe_staged(temporary_output, created, _probe_mkv, command, REMUX_TIMEOUT_SECONDS)
+        staged, output, fingerprint = write_and_probe_staged(
+            temporary_output, created, _probe_mkv, command, REMUX_TIMEOUT_SECONDS)
         if (
             output.audio != [inventory.audio[i] for i in kept_indices]
             or (inventory.defaults and any(inventory.defaults[i] for i in kept_indices)
@@ -563,7 +595,7 @@ def _remove_unwanted_audio_tracks(
         _check_staged(temporary_output, staged, "before matching permissions")
         with edit_step("Matching remux output permissions", source):
             match_permissions(source, temporary_output, staged)
-        publish_verified(source, temporary_output, backup_path, original, record, staged)
+        publish_verified(source, temporary_output, backup_path, original, record, staged, fingerprint)
     except subprocess.SubprocessError as exc:
         logger.exception("mkvmerge failed for %s", source)
         raise AudioTrackRemovalError("Audio-track removal failed or timed out. The original was retained.") from exc
