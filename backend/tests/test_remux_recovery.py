@@ -411,7 +411,110 @@ def test_incomplete_output_is_discarded(remux, loss, keep_backup):
     assert not list(source.parent.glob(".trackhound-*"))
 
 
-def test_copy_fallback_never_clobbers_a_new_restore_target(tmp_path, monkeypatch):
+def test_backup_avoids_unreliable_link_identity_and_survives_refresh(remux, monkeypatch):
+    source, backup, _ = remux
+    native = os.open
+    refreshed = []
+
+    def reopen(path, flags, *args, **kwargs):
+        fd = native(path, flags, *args, **kwargs)
+        if Path(path) == backup and not (flags & os.O_CREAT):
+            _tick(backup)
+            refreshed.append(True)
+        return fd
+
+    monkeypatch.setattr(os, "link", lambda *_: pytest.fail("backup must be independent"))
+    monkeypatch.setattr(os, "open", reopen)
+    audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+    assert refreshed and source.read_bytes() == b"verified remux"
+    assert backup.read_bytes() == b"original" and backup.stat().st_nlink == 1
+
+
+@pytest.mark.parametrize("fault", ["corrupt", "truncated", "error"])
+def test_unverified_backup_blocks_install_with_diagnostics(remux, monkeypatch, caplog, fault):
+    source, backup, _ = remux
+
+    def broken_copy(stream, dest, **kwargs):
+        dest.write(b"modified" if fault == "corrupt" else b"part")
+        if fault == "error":
+            raise OSError("private native error")
+
+    monkeypatch.setattr(shutil, "copyfileobj", broken_copy)
+    token = audio_fixer.current_job.set(SimpleNamespace(job_id=22))
+    try:
+        with patch.object(audio_fixer, "checkpoint"), pytest.raises(audio_fixer.AudioTrackRemovalError) as error:
+            audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+    finally:
+        audio_fixer.current_job.reset(token)
+    stage, detail = {"corrupt": ("byte comparison", "content differs"),
+                     "truncated": ("sync", "size"), "error": ("copy", "unnumbered OS error")}[fault]
+    assert detail in str(error.value) and "stage: " + stage in str(error.value)
+    assert "private native error" not in str(error.value)
+    assert "job=22 backup stage=" + stage in caplog.text and "Traceback" in caplog.text
+    assert source.read_bytes() == b"original" and backup.exists()
+
+
+def test_replaced_backup_aborts_before_publication(remux, monkeypatch):
+    source, backup, _ = remux
+
+    def checkpoint(stage, *args, **kwargs):
+        if stage == "replacing":
+            other = source.with_suffix(".other")
+            other.write_bytes(b"external")
+            other.replace(backup)
+
+    monkeypatch.setattr(audio_fixer, "checkpoint", checkpoint)
+    with pytest.raises(audio_fixer.AudioTrackRemovalError, match="changed before replacement"):
+        audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+    assert source.read_bytes() == b"original" and backup.read_bytes() == b"external"
+
+
+def test_preflight_includes_independent_backup(remux, monkeypatch):
+    source, backup, command = remux
+    free = 64 * 1024 * 1024 + source.stat().st_size
+    monkeypatch.setattr(shutil, "disk_usage", lambda _: SimpleNamespace(free=free))
+    with pytest.raises(audio_fixer.AudioTrackRemovalError, match="free space"):
+        audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+    command.assert_not_called()
+    assert not backup.exists()
+
+
+def test_missing_restore_cannot_overwrite_racing_target(tmp_path):
+    from app.core import recovery
+    staged = tmp_path / "restore.tmp"
+    staged.write_bytes(b"verified")
+    target = tmp_path / "movie.mkv"
+    target.write_bytes(b"external")
+    with pytest.raises(FileExistsError):
+        recovery._install_missing(staged, target, recovery.identity(staged))
+    assert target.read_bytes() == b"external" and staged.read_bytes() == b"verified"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX no-replace fallback")
+def test_missing_restore_without_atomic_support_leaves_no_partial_target(tmp_path, monkeypatch):
+    import ctypes
+    from app.core import recovery
+    target = tmp_path / "movie.mkv"
+    backup = tmp_path / "movie.mkv.bak"
+    staged = tmp_path / "restore.tmp"
+    backup.write_bytes(b"original")
+    staged.write_bytes(backup.read_bytes())
+
+    def partial(src, dest, **kwargs):
+        dest.write(b"part")
+        raise OSError(errno.ENOSPC, "disk full")
+
+    with monkeypatch.context() as m:
+        m.setattr(ctypes, "CDLL", lambda *a, **kw: SimpleNamespace())
+        m.setattr(os, "link", lambda *_: (_ for _ in ()).throw(OSError(errno.ENOTSUP, "unsupported")))
+        m.setattr(shutil, "copyfileobj", partial)
+        with pytest.raises(OSError) as error:
+            recovery._install_missing(staged, target, recovery.identity(staged))
+    assert error.value.errno == errno.ENOTSUP
+    assert not target.exists() and backup.read_bytes() == staged.read_bytes() == b"original"
+
+
+def test_exclusive_copy_never_clobbers_a_new_restore_target(tmp_path, monkeypatch):
     from app.core import recovery
     source = tmp_path / "verified.tmp"
     source.write_bytes(b"restored content")

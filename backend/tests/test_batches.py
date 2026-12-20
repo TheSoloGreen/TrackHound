@@ -77,7 +77,7 @@ async def test_batch_keeps_untagged_audio_reserves_space_and_records_recovery(qu
     assert plan["backup_bytes"] == len(original)
     row = plan["items"][0]
     assert row["keep"] == [0, 2] and row["remove"] == [1]
-    assert plan["volumes"][0]["required"] == len(original) + batches.OVERHEAD
+    assert plan["volumes"][0]["required"] == 2 * len(original) + batches.OVERHEAD
     with monkeypatch.context() as limited:
         limited.setattr(batches, "capacity", lambda rows: [dict(free=1, required=20)])
         assert (await queue.client.post(QUEUE, json=approval(selection, plan))).status_code == 409

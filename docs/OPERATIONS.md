@@ -276,7 +276,7 @@ removes audio, writes language tags or edits subtitles.
   preserves the original as `.bak` and reanalyzes the result.
 - **Files → Select files** accepts 1–100 matching files. Check the per-file
   target or keep/remove list, skipped files, backup paths and space per volume.
-  Free-space checks for removals sum the file sizes plus 64 MiB per ready file.
+  Free-space checks budget twice the file size plus 64 MiB per ready edit.
   Batch removal preserves defaults, untagged/unknown audio and main dialogue.
   It skips plans introducing new policy issues. A preview can expire after a
   rescan, verification, policy change or replacement. Preview it again.
@@ -290,7 +290,9 @@ removes audio, writes language tags or edits subtitles.
 
 
 Before removing tracks, TrackHound requires free space on the source volume
-equal to the file size plus 64 MiB for overhead. If capacity cannot be checked,
+equal to twice the file size plus 64 MiB for overhead with backups enabled.
+An explicit API request without a backup requires one file size plus 64 MiB.
+If capacity cannot be checked,
 the edit stops. This estimate does not reserve space against other writers.
 
 TrackHound writes a temporary MKV next to the source. Before replacement it
@@ -301,7 +303,8 @@ inside a stream or changes to chapter text or timestamps. The UI always asks
 for a backup; the API's `keep_backup` also defaults to `true`. API callers that
 explicitly disable it forgo that recovery copy.
 
-The original is kept as `<filename>.mkv.bak`. An existing backup is never
+TrackHound creates an independent `<filename>.mkv.bak` and verifies it byte
+for byte against the original before installing the edit. An existing backup is never
 intentionally overwritten. Move a prior backup to secure storage before a later
 edit. TrackHound creates the backup before replacing the source in one rename.
 If replacement fails, inspect both paths before retrying. A failed analysis after
@@ -328,7 +331,9 @@ the editor can continue without setting timestamps. A failed data copy,
 required permission change, backup or replacement still stops the edit.
 
 Check **Jobs → Edit history and backup recovery** and the container log for
-the failed operation and OS error. A planned backup path alone does not
+the failed operation and OS error. Search the container log for `job=<number>`
+and `backup stage=`. A failed backup may be partial or a hard link left by an
+older release. Do not edit either file in place. A planned backup path alone does not
 establish that a backup exists. A temporary MKV can disappear during normal
 cleanup after a failure. Preserve the original and any backups, then confirm
 the current tracks before deciding whether to retry. Test share behavior
@@ -348,8 +353,10 @@ manual recovery. These checks cannot detect changes that preserve all four value
 
 The worker copies the original, verifies the MKV has audio, keeps the .bak
 and retains any matching edited version as .before-restore-ID. Allow room for
-both copies on shares without hard links. Recover a missing source before
-running another scan that might reconcile it out of the catalog. If recovery
+both copies on all volumes. Recover a missing source before
+running another scan that might reconcile it out of the catalog. Restoring a
+missing file requires an atomic rename without overwrite or a hard link.
+If neither is supported, use manual recovery below. If recovery
 is interrupted, inspect all copies before taking any further action. A journal
 path describes an intended location and does not guarantee a complete file.
 A restored file is reanalyzed. Check playback and job status before cleanup.
@@ -365,8 +372,7 @@ A restored file is reanalyzed. Check playback and job status before cleanup.
 
 Default-audio edits run `mkvpropedit` on a working copy, verify the resulting
 track inventory and keep the original as `.bak`. Review recovery options in Jobs.
-Allow space for one full copy plus 64 MiB per edit. Shares without hard links
-can require a second full copy during backup. Move existing backups to safe
+Allow space for two full copies plus 64 MiB per edit. Move existing backups to safe
 storage before another edit. Avoid linked media. Write or clear active language
 decisions before changing defaults or removing tracks.
 

@@ -7,6 +7,7 @@ import logging
 from pathlib import Path
 import shutil
 import stat
+import sys
 import tempfile
 
 from fastapi import HTTPException
@@ -121,42 +122,95 @@ def copy_working_file(source, work):
     return expected
 
 
-def preserve_exclusive(source, destination):
-    """Create a new link or an independent copy without overwriting an existing path."""
+backup_log = logging.getLogger("uvicorn.error.trackhound.backup")
+
+
+class BackupVerificationError(OSError):
+    """Controlled diagnostic safe for Jobs, without paths or native error text."""
+
+    def __init__(self, detail):
+        self.detail = detail
+        super().__init__(errno.EIO, detail)
+
+
+def _check_copy(info, expected, label, *, allow_mtime=False):
+    actual = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
+    changes = [field for field, a, b in zip(("device", "inode", "size", "mtime_ns"), actual, expected, strict=True)
+               if a != b and not (allow_mtime and field == "mtime_ns")]
+    if not stat.S_ISREG(info.st_mode):
+        changes.append("file type")
+    if info.st_nlink != 1:
+        changes.append("link count")
+    if changes:
+        backup_log.error("%s expected=%s actual=%s links=%s", label, expected, actual, info.st_nlink)
+        raise BackupVerificationError(f"{label} changed ({', '.join(changes)})")
+    return actual
+
+
+def preserve_exclusive(source, destination, expected=None):
+    """Create an independent recovery copy. Never reuse or overwrite an existing name."""
     from app.core.audio_fixer import _check_remux_space
-    original = identity(source)
+    job = current_job.get()
+    job_id = job.job_id if job else None
+    stage = "source check"
     try:
-        os.link(source, destination)
-    except FileExistsError:
-        raise
-    except OSError as exc:
-        logger.info("Hard link unavailable for %s (%s). Using an exclusive backup copy.", destination, exc)
+        original = expected if expected is not None else identity(source)
+        _check_copy(source.lstat(), original, "source")
         _check_remux_space(destination.parent, original[2])
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-        with os.fdopen(os.open(destination, flags, 0o600), "wb") as dest, source.open("rb") as stream:
-            created = os.fstat(dest.fileno())
-            try:
+        flags = getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(source, flags | os.O_RDONLY), "rb") as stream:
+            src = os.fstat(stream.fileno())
+            _check_copy(src, original, "opened source")
+            mode = stat.S_IMODE(src.st_mode) & 0o777
+            stage = "exclusive create"
+            with os.fdopen(os.open(destination, flags | os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as dest:
+                fd = dest.fileno()
+                created = os.fstat(fd)
+                target = [created.st_dev, created.st_ino, original[2], 0]
+                if target[:2] == original[:2]:
+                    raise BackupVerificationError("Backup shares the source identity")
+                stage = "copy"
                 shutil.copyfileobj(stream, dest, length=1024 * 1024)
                 dest.flush()
-                os.fsync(dest.fileno())
-                if os.fstat(dest.fileno()).st_size != original[2] or identity(source) != original:
-                    raise OSError("Source changed during copy.")
-                mode = os.fstat(stream.fileno()).st_mode & 0o777
-                if hasattr(os, "fchmod") and os.fstat(dest.fileno()).st_mode & 0o777 != mode:
-                    os.fchmod(dest.fileno(), mode)
-                    if os.fstat(dest.fileno()).st_mode & 0o777 != mode:
-                        raise OSError(errno.EPERM, "Backup permissions do not match the source")
-            except OSError:
-                # Keep interrupted copies for inspection if their identity is uncertain.
-                if os.name != "nt" and os.path.samestat(created, destination.lstat()):
-                    destination.unlink()
-                raise
-        if not os.path.samestat(created, destination.lstat()):
-            raise OSError("Destination changed during copy.")
-    else:
-        if identity(destination) != original:
-            raise OSError("Original changed during backup.")
-    return identity(destination)
+                stage = "permissions"
+                if hasattr(os, "fchmod") and os.fstat(fd).st_mode & 0o777 != mode:
+                    os.fchmod(fd, mode)
+                stage = "sync"
+                os.fsync(fd)
+                written = _check_copy(os.fstat(fd), target, "written backup", allow_mtime=True)
+            # A share may finalize mtime on close or first read. Never adopt a
+            # different file. Compare every byte before trusting the new time.
+            stage = "reopen"
+            _check_copy(destination.lstat(), written, "closed backup", allow_mtime=True)
+            with os.fdopen(os.open(destination, flags | os.O_RDONLY), "rb") as reader:
+                info = os.fstat(reader.fileno())
+                saved = _check_copy(info, written, "reopened backup", allow_mtime=True)
+                if hasattr(os, "fchmod") and info.st_mode & 0o777 != mode:
+                    raise BackupVerificationError("Backup permissions differ from source")
+                _check_copy(destination.lstat(), saved, "backup path")
+                _check_copy(os.fstat(stream.fileno()), original, "source after copy")
+                stage = "byte comparison"
+                stream.seek(0)
+                remaining = original[2]
+                while remaining:
+                    size = min(remaining, 1024 * 1024)
+                    chunk = stream.read(size)
+                    if len(chunk) != size or reader.read(size) != chunk:
+                        raise BackupVerificationError("Backup content differs from source")
+                    remaining -= size
+                _check_copy(os.fstat(reader.fileno()), saved, "verified backup")
+            _check_copy(os.fstat(stream.fileno()), original, "verified source")
+        stage = "final identity check"
+        _check_copy(source.lstat(), original, "source path")
+        _check_copy(destination.lstat(), saved, "backup path")
+        backup_log.info("Media job=%s verified independent copy bytes=%s path=%r", job_id, saved[2], str(destination))
+        return saved
+    except (OSError, ValueError) as exc:
+        if isinstance(exc, OSError):
+            exc.backup_stage = stage
+        backup_log.exception("Media job=%s backup stage=%s source=%r destination=%r errno=%s error=%r",
+                             job_id, stage, str(source), str(destination), getattr(exc, "errno", None), exc)
+        raise
 
 
 def checkpoint(stage, record_id=None, *, path=None, kind=None, **evidence):
@@ -219,6 +273,33 @@ def validate_restore(entry):
     return actual
 
 
+def _install_missing(copy, source, staged):
+    """Publish verified bytes in one operation, never opening the live path for writing."""
+    _check_copy(copy.lstat(), staged, "staged restore")
+    if os.name == "nt":
+        copy.rename(source)  # Windows refuses an existing destination.
+    elif sys.platform == "linux":
+        # os.rename replaces existing targets on POSIX. Linux exposes no-replace
+        # through libc, including on shares where hard links are unavailable.
+        import ctypes
+        rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+        if rename is None:
+            os.link(copy, source)
+        else:
+            at_fdcwd, rename_noreplace = -100, 1
+            rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+            rename.restype = ctypes.c_int
+            if rename(at_fdcwd, os.fsencode(copy), at_fdcwd, os.fsencode(source), rename_noreplace):
+                code = ctypes.get_errno()
+                if code not in (errno.ENOSYS, errno.EINVAL, errno.ENOTSUP):
+                    raise OSError(code, os.strerror(code))
+                os.link(copy, source)
+    else:
+        os.link(copy, source)
+    if identity(source) != staged:
+        raise OSError(errno.EIO, "Restored file identity changed")
+
+
 def restore(entry, reviewed):
     from app.core.audio_fixer import _check_remux_space, _probe_mkv, _edit_lock, AudioTrackRemovalError
     source = Path(entry.path)
@@ -229,7 +310,7 @@ def restore(entry, reviewed):
     try:
         if validate_restore(entry) != reviewed:
             raise HTTPException(409, "The target changed after review.")
-        _check_remux_space(source.parent, backup.stat().st_size)
+        _check_remux_space(source.parent, backup.stat().st_size + (reviewed[2] if reviewed else 0))
         with working_directory(source) as directory:
             copy = directory / "restore.tmp"
             staged = copy_working_file(backup, copy)
@@ -241,16 +322,15 @@ def restore(entry, reviewed):
             if validate_restore(entry) != reviewed:
                 raise HTTPException(409, "The target changed before replacement.")
             if reviewed:
-                preserve_exclusive(source, saved)
-                if identity(copy) != staged or saved.stat().st_size != reviewed[2] or validate_restore(entry) != reviewed:
+                retained = preserve_exclusive(source, saved, reviewed)
+                if (identity(copy) != staged or identity(saved) != retained or saved.lstat().st_nlink != 1
+                        or source.lstat().st_nlink != 1 or validate_restore(entry) != reviewed):
                     raise HTTPException(409, "The file changed during restore. Inspect the retained copy.")
                 copy.replace(source)
             elif identity(copy) != staged:
                 raise HTTPException(409, "The working copy changed during restore.")
-            elif os.name == "nt":
-                copy.rename(source)  # Windows rename fails on existing destinations
             else:
-                preserve_exclusive(copy, source)
+                _install_missing(copy, source, staged)
             checkpoint("restored", entry.id)
     except (OSError, AudioTrackRemovalError, ValueError) as exc:
         logging.getLogger(__name__).exception("Unable to restore edit %s", entry.id)

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.4
+
+- MKV edits now create independent backups on every volume. TrackHound opens a new file exclusively, syncs it, reopens it and compares every byte with the original before replacement. This avoids relying on matching file IDs across hard-linked names.
+- Allow two file sizes plus 64 MiB of free space for a backed-up edit. Copying and verifying the backup adds I/O, particularly on remote shares.
+- Jobs identifies the failed backup stage. Container logs include the job ID, paths and exception. Failed copies may be incomplete. Preserve both files for inspection.
+- Restoring a missing MKV requires an atomic operation that refuses an existing destination. If the volume lacks support, the restore stops and keeps the backup.
+
+Use `ghcr.io/thesologreen/trackhound:1.3.4` with your existing data and keys. No database migration is required from v1.3.3. Existing backups remain protected. Test with a fresh disposable MKV that has no adjacent backup.
+
 ## 1.3.3
 
 - Fixed a verification failure when a remote share refreshes the staged MKV's modification time on the first open after writing. TrackHound holds the file open across the edit and hashes the result before reopening it.

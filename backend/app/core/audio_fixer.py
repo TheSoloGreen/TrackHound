@@ -17,7 +17,7 @@ from threading import Lock
 
 from app.core.analyzer import normalize_language
 from app.core.job_context import current_job
-from app.core.recovery import (checkpoint, copy_working_file, identity, match_permissions,
+from app.core.recovery import (BackupVerificationError, checkpoint, copy_working_file, identity, match_permissions,
                                preserve_exclusive, working_directory)
 from app.core.audio_roles import audio_role, select_main_track
 
@@ -40,9 +40,16 @@ def edit_step(operation, source, backup=None):
     except OSError as exc:
         code = errno.errorcode.get(exc.errno, "OS error")
         job = current_job.get()
-        logger.exception("Media edit job=%s operation=%s source=%s backup=%s errno=%s (%s)",
-                         job.job_id if job else None, operation, source, backup, exc.errno, code)
+        if not hasattr(exc, "backup_stage"):  # Recovery logs the specific stage and traceback.
+            logger.exception("Media edit job=%s operation=%s source=%s backup=%s errno=%s (%s)",
+                             job.job_id if job else None, operation, source, backup, exc.errno, code)
         reason = f"{code} ({exc.errno}, {os.strerror(exc.errno)})" if exc.errno else code
+        if isinstance(exc, BackupVerificationError):
+            reason = exc.detail
+        elif not exc.errno:
+            reason = "an unnumbered OS error. Check the container log"
+        if hasattr(exc, "backup_stage"):
+            reason = f"{reason} (stage: {exc.backup_stage})"
         advice = {
             errno.EPERM: "Check file ownership and mount permissions.",
             errno.EACCES: "Check file and folder permissions.",
@@ -179,15 +186,14 @@ def publish_verified(source, work, backup, original, record, output):
         _check_staged(work, output, "before backup")
         _check_source(source, original)
     with edit_step("Creating or verifying the exclusive backup", source, backup):
-        saved = preserve_exclusive(source, backup) if backup else None
-    expected_links = 2 if saved == original else 1
+        saved = preserve_exclusive(source, backup, original) if backup else None
     checkpoint("replacing", record, output=output, backup_identity=saved)
     with edit_step("Rechecking files before replacement", source, backup):
         _check_staged(work, output, "before replacement")
         if (identity(source) != original
                 or source.resolve(strict=True) != source
-                or source.stat().st_nlink != expected_links
-                or (backup and identity(backup) != saved)):
+                or source.stat().st_nlink != 1
+                or (backup and (identity(backup) != saved or backup.lstat().st_nlink != 1))):
             raise AudioTrackRemovalError("File changed before replacement. Inspect the source and backup.")
     with edit_step("Atomic replacement of the original", source, backup):
         work.replace(source)
@@ -215,7 +221,7 @@ def set_default_track_by_index(file_path: str, audio_tracks: list[dict], track_i
         original = identity(source) if expected_identity is None else expected_identity
         _check_source(source, original)
         before = verify_inventory(file_path, audio_tracks, [track_index])
-        _check_remux_space(source.parent, original[2])
+        _check_remux_space(source.parent, 2 * original[2])
         flags = tuple(i == track_index for i in range(len(before.audio)))
         with working_directory(source) as directory:
             work = directory / "default.tmp"
@@ -518,7 +524,7 @@ def _remove_unwanted_audio_tracks(
     backup_path = source.with_suffix(source.suffix + ".bak") if keep_backup else None
     if backup_path and (backup_path.exists() or backup_path.is_symlink()):
         raise AudioTrackRemovalError("A .bak file already exists. Preserve or move that backup before editing again.")
-    _check_remux_space(source.parent, source_stat.st_size)
+    _check_remux_space(source.parent, source_stat.st_size * (2 if keep_backup else 1))
     # Exclusive creation avoids collisions with another run or an existing file.
     fd, temporary_name = tempfile.mkstemp(prefix=".trackhound-", suffix=".mkv", dir=source.parent)
     try:
