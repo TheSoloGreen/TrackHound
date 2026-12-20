@@ -109,18 +109,27 @@ def _digest(stream, size):
     return digest.digest()
 
 
-def probe_staged(work, probe):
-    """Let the writer's final close settle before starting a single strict verification."""
+def write_and_probe_staged(work, created, probe, command, timeout):
+    """Pin the working file before writing so the first post-write open can refresh SMB metadata."""
     with edit_step("Synchronizing the staged MKV", work):
-        first = work.lstat()
-        pinned = [first.st_dev, first.st_ino, first.st_size, first.st_mtime_ns]
-        _check_staged(work, pinned, "writer close", first)
-        if not first.st_size:
-            raise AudioTrackRemovalError("The remuxed file is empty. The original was retained.")
+        # A newly closed, empty mkstemp reservation has no payload yet.
+        empty = created[2] == 0
+        _check_staged(work, created, "before writer", settling=empty)
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         with os.fdopen(os.open(work, flags), "rb") as stream:
             fd = stream.fileno()
-            _check_staged(work, pinned, "open", os.fstat(fd))
+            opened = _check_staged(work, created, "open before writer", os.fstat(fd), settling=empty)
+            _check_staged(work, opened, "before writer")
+            with edit_step(f"Starting {command[0]}", work):
+                subprocess.run(command, check=True, capture_output=True, text=command[0] == "mkvmerge",
+                               timeout=timeout)
+            # The writer may change size and timestamp, never the file identity.
+            first = os.fstat(fd)
+            pinned = [*created[:2], first.st_size, first.st_mtime_ns]
+            _check_staged(work, pinned, "writer close", first)
+            _check_staged(work, pinned, "writer close")
+            if not first.st_size:
+                raise AudioTrackRemovalError("The remuxed file is empty. The original was retained.")
             if os.name == "posix":
                 os.fsync(fd)
             # A change before we have a stable digest cannot be distinguished
@@ -147,9 +156,14 @@ def probe_staged(work, probe):
                 previous = current[3]
             else:
                 raise AudioTrackRemovalError("Staged mtime did not stabilize before verification. The original was retained.")
-            if drift and _digest(stream, first.st_size) != fingerprint:
-                logger.error("Staged content changed while settling %s", work)
-                raise AudioTrackRemovalError("Staged content changed before verification. The original was retained.")
+            if drift:
+                with os.fdopen(os.open(work, flags), "rb") as reader:
+                    _check_staged(work, current, "before rehash", os.fstat(reader.fileno()))
+                    _check_staged(work, current, "before rehash")
+                    if _digest(reader, first.st_size) != fingerprint:
+                        logger.error("Staged content changed while settling %s", work)
+                        raise AudioTrackRemovalError("Staged content changed before verification. The original was retained.")
+                    _check_staged(work, current, "after rehash", os.fstat(reader.fileno()))
             _check_staged(work, current, "before probe", os.fstat(fd))
             _check_staged(work, current, "before probe")
             inventory = probe(str(work))
@@ -209,13 +223,11 @@ def set_default_track_by_index(file_path: str, audio_tracks: list[dict], track_i
                                 original=original, original_flags=before.defaults, target=track_index,
                                 temporary=str(work))
             with edit_step("Preparing the default-audio working copy", source):
-                copy_working_file(source, work)
+                created = copy_working_file(source, work)
             command = ["mkvpropedit", str(work)]
             for i, flag in enumerate(flags):
                 command.extend(["--edit", f"track:a{i + 1}", "--set", f"flag-default={int(flag)}"])
-            with edit_step("Starting mkvpropedit", source):
-                subprocess.run(command, check=True, capture_output=True, timeout=DEFAULT_EDIT_TIMEOUT_SECONDS)
-            output, after = probe_staged(work, _probe_mkv)
+            output, after = write_and_probe_staged(work, created, _probe_mkv, command, DEFAULT_EDIT_TIMEOUT_SECONDS)
             if after != replace(before, defaults=flags):
                 checkpoint("review", record)
                 raise AudioTrackRemovalError("Default-audio verification failed on the working copy. The original was retained.")
@@ -509,7 +521,11 @@ def _remove_unwanted_audio_tracks(
     _check_remux_space(source.parent, source_stat.st_size)
     # Exclusive creation avoids collisions with another run or an existing file.
     fd, temporary_name = tempfile.mkstemp(prefix=".trackhound-", suffix=".mkv", dir=source.parent)
-    os.close(fd)
+    try:
+        reservation = os.fstat(fd)
+        created = [reservation.st_dev, reservation.st_ino, 0, reservation.st_mtime_ns]
+    finally:
+        os.close(fd)
     temporary_output = Path(temporary_name)
     command = [
         "mkvmerge",
@@ -524,9 +540,7 @@ def _remove_unwanted_audio_tracks(
         record = checkpoint("writing", path=source, kind="remove_audio", original=original,
                             backup=str(backup_path) if backup_path else None,
                             original_flags=inventory.defaults, temporary=str(temporary_output))
-        with edit_step("Starting mkvmerge", source):
-            subprocess.run(command, check=True, capture_output=True, text=True, timeout=REMUX_TIMEOUT_SECONDS)
-        staged, output = probe_staged(temporary_output, _probe_mkv)
+        staged, output = write_and_probe_staged(temporary_output, created, _probe_mkv, command, REMUX_TIMEOUT_SECONDS)
         if (
             output.audio != [inventory.audio[i] for i in kept_indices]
             or (inventory.defaults and any(inventory.defaults[i] for i in kept_indices)
@@ -549,7 +563,13 @@ def _remove_unwanted_audio_tracks(
         raise AudioTrackRemovalError("Audio-track removal failed or timed out. The original was retained.") from exc
     finally:
         try:
-            temporary_output.unlink(missing_ok=True)
+            remaining = temporary_output.lstat()
+            if (remaining.st_dev, remaining.st_ino) == (reservation.st_dev, reservation.st_ino):
+                temporary_output.unlink(missing_ok=True)
+            else:
+                logger.warning("Leaving unrelated file at replaced temporary path %s", temporary_output)
+        except FileNotFoundError:
+            pass
         except OSError:
             logger.warning("Unable to remove remux temporary output: %s", temporary_output, exc_info=True)
 

@@ -10,7 +10,7 @@ import subprocess
 from fastapi import HTTPException
 
 from app.core.analyzer import normalize_language
-from app.core.audio_fixer import (_probe_mkv, probe_staged, publish_verified, _edit_lock, _check_remux_space,
+from app.core.audio_fixer import (_probe_mkv, write_and_probe_staged, publish_verified, _edit_lock, _check_remux_space,
                                   AudioTrackRemovalError, DEFAULT_EDIT_TIMEOUT_SECONDS)
 from app.core.media_access import get_media_edit_capabilities
 from app.core.recovery import checkpoint, copy_working_file, working_directory
@@ -66,11 +66,10 @@ def write_verified_tag(file, track, key):
             record = checkpoint("writing", path=source, kind="language_tag", backup=str(backup),
                                 original=original, original_flags=before.defaults, temporary=str(work),
                                 track=index, previous=plan["previous"], language=plan["language"])
-            copy_working_file(source, work)
-            subprocess.run(["mkvpropedit", str(work), "--edit", f"track:a{index + 1}",
-                            "--set", "language=" + plan["language"]], check=True,
-                           capture_output=True, timeout=DEFAULT_EDIT_TIMEOUT_SECONDS)
-            output, after = probe_staged(work, _probe_mkv)
+            created = copy_working_file(source, work)
+            command = ["mkvpropedit", str(work), "--edit", f"track:a{index + 1}",
+                       "--set", "language=" + plan["language"]]
+            output, after = write_and_probe_staged(work, created, _probe_mkv, command, DEFAULT_EDIT_TIMEOUT_SECONDS)
             if (len(after.audio) != len(before.audio) or after.other_tracks != before.other_tracks
                     or after.channels != before.channels or after.roles != before.roles
                     or after.chapters != before.chapters or before.defaults != after.defaults

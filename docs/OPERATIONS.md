@@ -310,7 +310,9 @@ analysis. Rescan the file before another edit.
 
 ### Remote shares and edit failures
 
-Each MKV edit reads the staged file in full to establish a SHA-256 baseline.
+TrackHound opens the staged file before the MKV tool runs and keeps that
+handle open to read the finished file in full for a SHA-256 baseline.
+This lets a remote share refresh timestamps on the first subsequent open.
 If the modification time changes during the short settling window afterwards,
 TrackHound requires stable timestamps and a second matching hash before probing.
 Allow extra time for large files on slow shares. Changes during the first hash
