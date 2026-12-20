@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0
+
+- Listen to a 15-second audio sample inside **Files → Verify spoken language**. Switch tracks to compare the same scene, jump to another sample or choose a position on the timeline.
+- Replay tracks from the current scene in browser memory. Leaving the scene or closing the player clears those clips.
+- Enable previews under **Settings → Sign-in → Allow audio previews**. Previews start off and work independently of media writes. With login disabled, anyone who can reach TrackHound can turn them on and listen.
+- The Docker image includes FFmpeg. Playback checks file identity and library access, and leaves media and language decisions unchanged.
+
+Upgrade to `ghcr.io/thesologreen/trackhound:1.3.0` with your existing data, keys and media mounts. No database migration or full rescan is required from v1.2.1.
+
 ## 1.2.1
 
 - Failed scans now appear under **Has Issues** and have a dedicated **Scan failed** filter. Counts and exports show the failure until a successful rescan.

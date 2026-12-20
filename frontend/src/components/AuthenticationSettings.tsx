@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { authApi } from '../api/client'
 import { apiError } from '../api/errors'
+import { AudioPreviewSetting } from './AudioPreview'
 
 export default function AuthenticationSettings() {
   const client = useQueryClient()
@@ -53,5 +54,6 @@ export default function AuthenticationSettings() {
       {error && <p role="alert" className="text-red-600 dark:text-red-400">{error}</p>}
       <button disabled={busy || selected === data.mode} className="rounded bg-orange-600 px-4 py-2 text-white disabled:opacity-50">{busy ? 'Saving…' : 'Save authentication'}</button>
     </form>}
+    {data && <AudioPreviewSetting shared={selected === 'none' || data.mode === 'none'} />}
   </section>
 }

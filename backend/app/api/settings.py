@@ -3,7 +3,9 @@
 import json
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, StrictBool
+from app.core import audio_preview
 from sqlalchemy import select, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -50,6 +52,28 @@ async def set_user_preference(
     else:
         pref = UserPreference(user_id=user_id, key=key, value=value)
         db.add(pref)
+
+
+class PreviewSetting(BaseModel):
+    enabled: StrictBool
+
+
+@router.get("/audio-previews")
+async def preview_policy(current_user: Annotated[User, Depends(get_current_user)],
+                         db: Annotated[AsyncSession, Depends(get_db)]):
+    return await audio_preview.policy(db, current_user.id)
+
+
+@router.put("/audio-previews")
+async def set_preview_policy(body: PreviewSetting, current_user: Annotated[User, Depends(get_current_user)],
+                             db: Annotated[AsyncSession, Depends(get_db)]):
+    async with jobs.job_manager.coordination:
+        await db.commit()
+        if not (await audio_preview.policy(db, current_user.id))["can_manage"]:
+            raise HTTPException(403, "Only the instance owner can change audio previews.")
+        await set_user_preference(db, current_user.id, audio_preview.KEY, json.dumps(body.enabled))
+        await db.commit()
+        return {"enabled": body.enabled, "can_manage": True}
 
 
 @router.get("", response_model=UserSettingsResponse)
