@@ -78,23 +78,109 @@ def test_staged_swap_during_probe_is_never_published(remux, operation):
     from dataclasses import replace
     source, backup, command = remux
     command.side_effect = lambda *args, **kwargs: None
+    attempted_swap = False
 
     def probe(path):
+        nonlocal attempted_swap
         if Path(path) == source:
             return inventory(2)
         swapped = source.with_suffix(".swap")
         swapped.write_bytes(b"different content")
+        attempted_swap = True
         swapped.replace(path)
         return replace(inventory(2), defaults=(False, True)) if operation == "default" else inventory(1)
 
+    # Windows can prevent the swap while the staged handle is pinned.
+    failure = "Staged output changed"
+    if os.name == "nt":
+        failure += "|Synchronizing the staged MKV.*EACCES"
     with patch.object(audio_fixer, "_probe_mkv", side_effect=probe), patch.object(shutil, "which", return_value="tool"):
         if operation == "default":
-            with pytest.raises(audio_fixer.AudioTrackRemovalError, match="Staged output changed"):
+            with pytest.raises(audio_fixer.AudioTrackRemovalError, match=failure):
                 audio_fixer.set_default_track_by_index(str(source), TRACKS, 1, raise_on_error=True)
         else:
             command.side_effect = lambda cmd, **kw: Path(cmd[2]).write_bytes(b"staged")
-            with pytest.raises(audio_fixer.AudioTrackRemovalError, match="Staged output changed"):
+            with pytest.raises(audio_fixer.AudioTrackRemovalError, match=failure):
                 audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+    assert attempted_swap
+    assert source.read_bytes() == b"original" and not backup.exists()
+
+
+def _tick(path):
+    info = path.stat()
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 2_000_000_000))
+
+
+def test_same_size_rewrite_before_first_hash_read_aborts(remux, monkeypatch):
+    source, backup, _ = remux
+    digest = audio_fixer._digest
+
+    def rewrite(stream, size):
+        path, = source.parent.glob(".trackhound-*.mkv")
+        path.write_bytes(b"x" * size)
+        _tick(path)
+        return digest(stream, size)
+
+    monkeypatch.setattr(audio_fixer, "_digest", rewrite)
+    with pytest.raises(audio_fixer.AudioTrackRemovalError, match="after hash: mtime_ns"):
+        audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+    assert audio_fixer._probe_mkv.call_count == 1
+    assert source.read_bytes() == b"original" and not backup.exists()
+
+
+def test_timestamp_settles_before_single_probe_with_matching_content(remux, monkeypatch, caplog):
+    source, backup, _ = remux
+    events = []
+    def settle(_):
+        path, = source.parent.glob(".trackhound-*.mkv")
+        if not events:
+            _tick(path)
+        events.append("wait")
+    monkeypatch.setattr(audio_fixer.time, "sleep", settle)
+    with patch.object(audio_fixer, "_digest", wraps=audio_fixer._digest) as fingerprint:
+        audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+        assert fingerprint.call_count == 2
+    assert events == ["wait", "wait"]
+    assert audio_fixer._probe_mkv.call_count == 2  # original and staged, once each
+    assert "mtime settling" in caplog.text
+    assert source.read_bytes() == b"verified remux" and backup.read_bytes() == b"original"
+
+
+@pytest.mark.parametrize("fault", ["unstable", "size", "same-size", "linked"])
+def test_unsafe_settling_never_reaches_probe(remux, monkeypatch, fault):
+    source, backup, _ = remux
+    calls = []
+    def settle(_):
+        path, = source.parent.glob(".trackhound-*.mkv")
+        if fault == "unstable":
+            _tick(path)
+        elif not calls:
+            if fault == "linked":
+                source.with_suffix(".extra").hardlink_to(path)
+            else:
+                path.write_bytes(b"x" * (path.stat().st_size if fault == "same-size" else 1))
+                _tick(path)
+        calls.append(1)
+    monkeypatch.setattr(audio_fixer.time, "sleep", settle)
+    with pytest.raises(audio_fixer.AudioTrackRemovalError, match={
+        "unstable": "did not stabilize", "size": "size", "same-size": "content changed", "linked": "link count",
+    }[fault]):
+        audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+    assert len(calls) <= 5 and audio_fixer._probe_mkv.call_count == 1
+    assert source.read_bytes() == b"original" and not backup.exists()
+
+
+def test_timestamp_change_during_probe_still_aborts_with_diagnostics(remux, caplog):
+    source, backup, _ = remux
+    def probe(path):
+        if Path(path) == source:
+            return inventory(2)
+        _tick(Path(path))
+        return inventory(1)
+    with patch.object(audio_fixer, "_probe_mkv", side_effect=probe), pytest.raises(
+            audio_fixer.AudioTrackRemovalError, match="after probe: mtime_ns"):
+        audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+    assert "expected=" in caplog.text and "actual=" in caplog.text
     assert source.read_bytes() == b"original" and not backup.exists()
 
 

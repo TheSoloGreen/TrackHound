@@ -6,7 +6,7 @@ TrackHound checks local movies and shows for audio and subtitle issues. See whic
 
 [Release notes](CHANGELOG.md) · [Scan rules](docs/SCANNING.md) · [Backup and recovery](docs/OPERATIONS.md) · [Architecture and issue status](docs/IMPLEMENTATION_PROGRESS.md)
 
-**Upgrading an existing installation?** Follow the [post-upgrade checklist](docs/OPERATIONS.md#post-upgrade-checklist). Save the previous image, catalog and both keys first. Keep media mounted read-only during the upgrade. Check `/api/info` for `1.3.1` and the intended revision after recreating the container. A full scan fills in new episode, subtitle and file identity evidence.
+**Upgrading an existing installation?** Follow the [post-upgrade checklist](docs/OPERATIONS.md#post-upgrade-checklist). Save the previous image, catalog and both keys first. Keep media mounted read-only during the upgrade. Check `/api/info` for `1.3.2` and the intended revision after recreating the container. A full scan fills in new episode, subtitle and file identity evidence.
 
 ## What you can do
 
@@ -37,7 +37,7 @@ The server uses FFmpeg on demand. The browser keeps the current scene in memory 
 
 ### Published image
 
-The stable image is `ghcr.io/thesologreen/trackhound:1.3.1`. For an existing installation, preserve `/app/data`, your keys, database settings, user permissions and media paths. See [upgrades and rollback](docs/OPERATIONS.md) before recreating it.
+The stable image is `ghcr.io/thesologreen/trackhound:1.3.2`. For an existing installation, preserve `/app/data`, your keys, database settings, user permissions and media paths. See [upgrades and rollback](docs/OPERATIONS.md) before recreating it.
 
 ### Build from source with Docker Compose
 
@@ -110,7 +110,7 @@ accounts. Local scanning works without a Plex connection.
 ### Confirming a container update
 
 The footer on every page, including Login, displays the running server's version
-and build revision, for example `TrackHound v1.3.1 · abc123def456`. Hover over the
+and build revision, for example `TrackHound v1.3.2 · abc123def456`. Hover over the
 label for the full revision. `/api/info` returns the same values without caching;
 `/api/health` also includes them. Published images embed the Git commit of the
 merged build, so successive builds are distinguishable even within one release.

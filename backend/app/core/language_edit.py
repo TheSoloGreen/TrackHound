@@ -10,10 +10,10 @@ import subprocess
 from fastapi import HTTPException
 
 from app.core.analyzer import normalize_language
-from app.core.audio_fixer import (_probe_mkv, publish_verified, _edit_lock, _check_remux_space,
+from app.core.audio_fixer import (_probe_mkv, probe_staged, publish_verified, _edit_lock, _check_remux_space,
                                   AudioTrackRemovalError, DEFAULT_EDIT_TIMEOUT_SECONDS)
 from app.core.media_access import get_media_edit_capabilities
-from app.core.recovery import checkpoint, copy_working_file, identity, working_directory
+from app.core.recovery import checkpoint, copy_working_file, working_directory
 from app.core.verification import require_unchanged
 
 
@@ -70,8 +70,7 @@ def write_verified_tag(file, track, key):
             subprocess.run(["mkvpropedit", str(work), "--edit", f"track:a{index + 1}",
                             "--set", "language=" + plan["language"]], check=True,
                            capture_output=True, timeout=DEFAULT_EDIT_TIMEOUT_SECONDS)
-            output = identity(work)
-            after = _probe_mkv(str(work))
+            output, after = probe_staged(work, _probe_mkv)
             if (len(after.audio) != len(before.audio) or after.other_tracks != before.other_tracks
                     or after.channels != before.channels or after.roles != before.roles
                     or after.chapters != before.chapters or before.defaults != after.defaults
