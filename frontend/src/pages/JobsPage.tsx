@@ -116,7 +116,7 @@ function EditRow({ edit }: {edit: Edit}) {
     <h3 className="font-semibold">Job #{edit.job} · {edit.kind === 'remove_audio' ? 'Track removal' : edit.kind === 'language_tag' ? 'Language tag' : 'Default audio'} · {edit.stage}</h3>
     <p>{formatServerDate(edit.created_at)} · {edit.path}</p>
     <p>Original default audio indices (zero-based): {edit.flags.flatMap((flag, i) => flag ? [i] : []).join(', ') || 'none'}</p>
-    {edit.backup && <p>Backup path: {edit.backup}</p>}
+    {edit.backup && <p>{edit.verified_output ? 'Backup path' : 'Planned backup path (creation unconfirmed)'}: {edit.backup}</p>}
     {edit.saved && <p>Edited copy path: {edit.saved}</p>}
     {incomplete && <p className="text-amber-700 dark:text-amber-300">Inspect the file and preserve any backups before retrying. Rescan to verify the current tracks.
       {edit.temporary && ' Temporary output path: ' + edit.temporary}</p>}

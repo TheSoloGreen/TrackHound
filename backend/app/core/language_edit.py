@@ -4,9 +4,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
+import logging
 import subprocess
-import tempfile
 
 from fastapi import HTTPException
 
@@ -14,7 +13,7 @@ from app.core.analyzer import normalize_language
 from app.core.audio_fixer import (_probe_mkv, publish_verified, _edit_lock, _check_remux_space,
                                   AudioTrackRemovalError, DEFAULT_EDIT_TIMEOUT_SECONDS)
 from app.core.media_access import get_media_edit_capabilities
-from app.core.recovery import checkpoint
+from app.core.recovery import checkpoint, copy_working_file, identity, working_directory
 from app.core.verification import require_unchanged
 
 
@@ -62,15 +61,16 @@ def write_verified_tag(file, track, key):
         index = track.track_index
         original = require_unchanged(file)
         before = _probe_mkv(str(source))
-        with tempfile.TemporaryDirectory(prefix=".trackhound-", dir=source.parent) as directory:
-            work = Path(directory) / "audio-tag.tmp"
+        with working_directory(source) as directory:
+            work = directory / "audio-tag.tmp"
             record = checkpoint("writing", path=source, kind="language_tag", backup=str(backup),
                                 original=original, original_flags=before.defaults, temporary=str(work),
                                 track=index, previous=plan["previous"], language=plan["language"])
-            shutil.copy2(source, work)
+            copy_working_file(source, work)
             subprocess.run(["mkvpropedit", str(work), "--edit", f"track:a{index + 1}",
                             "--set", "language=" + plan["language"]], check=True,
                            capture_output=True, timeout=DEFAULT_EDIT_TIMEOUT_SECONDS)
+            output = identity(work)
             after = _probe_mkv(str(work))
             if (len(after.audio) != len(before.audio) or after.other_tracks != before.other_tracks
                     or after.channels != before.channels or after.roles != before.roles
@@ -82,8 +82,11 @@ def write_verified_tag(file, track, key):
             if (require_unchanged(file) != original or not get_media_edit_capabilities(str(source)).remove_audio_tracks
                     or source.resolve(strict=True) != source):
                 raise HTTPException(409, "The source changed during verification.")
-            publish_verified(source, work, backup, original, record)
-    except (AudioTrackRemovalError, subprocess.SubprocessError, OSError, ValueError) as exc:
+            publish_verified(source, work, backup, original, record, output)
+    except AudioTrackRemovalError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except (subprocess.SubprocessError, OSError, ValueError) as exc:
+        logging.getLogger(__name__).exception("Unable to edit language tag for file %s", file.id)
         raise HTTPException(409, "Tag write failed. Check free space, folder permissions and edit history. Preserve any .bak.") from exc
     finally:
         _edit_lock.release()

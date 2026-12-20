@@ -1,5 +1,8 @@
 """Exercise remux failures using isolated files and injected filesystem errors."""
 
+import errno
+import os
+import shutil
 from pathlib import Path
 from unittest.mock import patch
 import subprocess
@@ -47,6 +50,73 @@ def test_existing_backup_is_never_overwritten(remux):
     assert source.read_bytes() == b"original"
     assert backup.read_bytes() == b"earlier original"
     command.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", ["file", "hardlink", pytest.param("symlink", marks=pytest.mark.skipif(
+    os.name == "nt", reason="symlink privilege"))])
+def test_staging_never_truncates_existing_destinations(tmp_path, kind):
+    from app.core.recovery import copy_working_file
+    source = tmp_path / "movie.mkv"
+    target = tmp_path / "other.mkv"
+    work = tmp_path / "default.tmp"
+    source.write_bytes(b"source")
+    target.write_bytes(b"keep")
+    if kind == "file":
+        work.write_bytes(b"keep")
+    elif kind == "hardlink":
+        work.hardlink_to(target)
+    else:
+        work.symlink_to(target)
+    with pytest.raises(FileExistsError):
+        copy_working_file(source, work)
+    assert work.read_bytes() == target.read_bytes() == b"keep"
+    assert source.read_bytes() == b"source"
+
+
+@pytest.mark.parametrize("operation", ["default", "removal"])
+def test_staged_swap_during_probe_is_never_published(remux, operation):
+    from dataclasses import replace
+    source, backup, command = remux
+    command.side_effect = lambda *args, **kwargs: None
+
+    def probe(path):
+        if Path(path) == source:
+            return inventory(2)
+        swapped = source.with_suffix(".swap")
+        swapped.write_bytes(b"different content")
+        swapped.replace(path)
+        return replace(inventory(2), defaults=(False, True)) if operation == "default" else inventory(1)
+
+    with patch.object(audio_fixer, "_probe_mkv", side_effect=probe), patch.object(shutil, "which", return_value="tool"):
+        if operation == "default":
+            with pytest.raises(audio_fixer.AudioTrackRemovalError, match="Staged output changed"):
+                audio_fixer.set_default_track_by_index(str(source), TRACKS, 1, raise_on_error=True)
+        else:
+            command.side_effect = lambda cmd, **kw: Path(cmd[2]).write_bytes(b"staged")
+            with pytest.raises(audio_fixer.AudioTrackRemovalError, match="Staged output changed"):
+                audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+    assert source.read_bytes() == b"original" and not backup.exists()
+
+
+def test_default_directory_creation_denied_reports_stage(remux):
+    source, backup, _ = remux
+    with (patch.object(shutil, "which", return_value="tool"),
+          patch.object(audio_fixer.tempfile, "TemporaryDirectory", side_effect=PermissionError(errno.EACCES, "blocked")),
+          pytest.raises(audio_fixer.AudioTrackRemovalError, match="Creating the working directory.*EACCES")):
+        audio_fixer.set_default_track_by_index(str(source), TRACKS, 1, raise_on_error=True)
+    assert source.read_bytes() == b"original" and not backup.exists()
+
+
+def test_cleanup_error_after_default_edit_preserves_success(remux, caplog):
+    from dataclasses import replace
+    source, backup, command = remux
+    command.side_effect = lambda cmd, **kw: Path(cmd[1]).write_bytes(b"edited")
+    with (patch.object(shutil, "which", return_value="tool"),
+          patch.object(audio_fixer, "_probe_mkv", side_effect=[inventory(2), replace(inventory(2), defaults=(False, True))]),
+          patch.object(audio_fixer.tempfile.TemporaryDirectory, "cleanup", side_effect=OSError(errno.EIO, "cleanup"))):
+        assert audio_fixer.set_default_track_by_index(str(source), TRACKS, 1, raise_on_error=True)
+    assert "Could not clean up working directory" in caplog.text
+    assert source.read_bytes() == b"edited" and backup.read_bytes() == b"original"
 
 
 def test_failed_final_rename_never_moves_original(remux, monkeypatch):
@@ -221,3 +291,90 @@ def test_remux_cannot_drop_retained_default(remux):
         with pytest.raises(audio_fixer.AudioTrackRemovalError, match="verification"):
             audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
     assert source.read_bytes() == b"original" and not backup.exists()
+
+
+def test_equal_modes_do_not_require_chmod_even_on_backup_copy(remux, monkeypatch):
+    source, backup, _ = remux
+    source.chmod(0o600)  # mkstemp and the exclusive backup both use 0600
+    with monkeypatch.context() as m:
+        m.setattr(os, "link", lambda *_: (_ for _ in ()).throw(OSError(errno.ENOTSUP, "no links")))
+        m.setattr(os, "chmod", lambda *_: pytest.fail("unnecessary chmod"))
+        if hasattr(os, "fchmod"):
+            m.setattr(os, "fchmod", lambda *_: pytest.fail("unnecessary fchmod"))
+        audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+    assert source.read_bytes() == b"verified remux"
+    assert backup.read_bytes() == b"original"
+    assert not source.samefile(backup)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+def test_required_mode_change_denied_fails_before_backup(remux, caplog):
+    source, backup, _ = remux
+    source.chmod(0o640)
+    with patch.object(os, "fchmod", side_effect=PermissionError(errno.EPERM, "denied")):
+        with pytest.raises(audio_fixer.AudioTrackRemovalError, match="Matching remux output permissions.*EPERM") as error:
+            audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+    assert "backup" not in str(error.value)
+    assert "errno=1 (EPERM)" in caplog.text and "PermissionError" in caplog.text
+    assert source.read_bytes() == b"original" and not backup.exists()
+    assert not list(source.parent.glob(".trackhound-*"))
+
+
+@pytest.mark.parametrize("failure", ["backup", "replace"])
+def test_distinguish_backup_and_replace_failures(remux, failure):
+    source, backup, _ = remux
+    target = "app.core.audio_fixer.preserve_exclusive" if failure == "backup" else "pathlib.Path.replace"
+    stage = "exclusive backup" if failure == "backup" else "Atomic replacement"
+    with patch(target, side_effect=OSError(errno.EIO, "internal diagnostics only")):
+        with pytest.raises(audio_fixer.AudioTrackRemovalError, match=stage + ".*EIO") as error:
+            audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+    assert "internal diagnostics" not in str(error.value)
+    assert source.read_bytes() == b"original"
+    assert backup.exists() == (failure == "replace")
+    if backup.exists():
+        assert backup.read_bytes() == b"original"
+
+
+@pytest.mark.parametrize("step", ["copyfileobj", pytest.param("copystat", marks=pytest.mark.skipif(
+    os.name != "posix", reason="POSIX metadata"))])
+def test_work_copy_io_errors_remain_fatal(tmp_path, step):
+    source = tmp_path / "movie.mkv"
+    source.write_bytes(b"original")
+    with (patch.object(audio_fixer, "verify_inventory", return_value=inventory(2)),
+          patch.object(shutil, "which", return_value="tool"),
+          patch.object(shutil, step, side_effect=OSError(errno.EIO, "failure")),
+          patch.object(subprocess, "run") as native,
+          pytest.raises(audio_fixer.AudioTrackRemovalError, match="default-audio working copy.*EIO")):
+        audio_fixer.set_default_track_by_index(str(source), TRACKS, 1, raise_on_error=True)
+    native.assert_not_called()
+    assert source.read_bytes() == b"original" and list(tmp_path.iterdir()) == [source]
+
+
+@pytest.mark.skipif(any(not shutil.which(tool) for tool in ("ffmpeg", "mkvmerge", "mkvpropedit")),
+                    reason="native media tools")
+def test_portuguese_default_and_english_second_on_fixed_mode_share(tmp_path, monkeypatch):
+    source = tmp_path / "Episode with spaces.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:d=1",
+                    "-f", "lavfi", "-i", "sine=440:d=1", "-f", "lavfi", "-i", "sine=880:d=1",
+                    "-map", "0", "-map", "1", "-map", "2", "-metadata:s:a:0", "language=por",
+                    "-metadata:s:a:1", "language=eng", "-c:a", "eac3", "-ac", "6",
+                    "-disposition:a:0", "default", "-disposition:a:1", "0", str(source)],
+                   check=True, timeout=30)
+    flags = tmp_path / "flags.mkv"
+    original = source.read_bytes()
+    flags.write_bytes(original)
+    source.chmod(0o600)
+    tracks = [dict(index=0, language_raw="pt-BR", channels=6, is_default=True),
+              dict(index=1, language_raw="en-US", channels=6, is_default=False)]
+    with monkeypatch.context() as m:
+        def denied(*args, **kwargs):
+            raise PermissionError(errno.EPERM, "not the owner")
+        m.setattr(os, "utime", denied)
+        assert audio_fixer.set_default_track_by_index(str(flags), tracks, 1, raise_on_error=True)
+        m.setattr(os, "chmod", denied)
+        result = audio_fixer.remove_unwanted_audio_tracks(str(source), tracks, [1])
+    assert result.kept_track_indices == [1] and result.removed_track_indices == [0]
+    assert [a[2] for a in audio_fixer._probe_mkv(str(source)).audio] == ["eng"]
+    assert audio_fixer._probe_mkv(str(flags)).defaults == (False, True)
+    assert Path(result.backup_path).read_bytes() == flags.with_suffix(".mkv.bak").read_bytes() == original
+    assert not list(tmp_path.glob(".trackhound-*"))

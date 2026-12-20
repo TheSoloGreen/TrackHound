@@ -303,10 +303,26 @@ explicitly disable it forgo that recovery copy.
 
 The original is kept as `<filename>.mkv.bak`. An existing backup is never
 intentionally overwritten. Move a prior backup to secure storage before a later
-edit. Normal replacement errors trigger automatic restoration; if restoration
-also fails, the error reports the backup's recovery path. A failed analysis after
+edit. TrackHound creates the backup before replacing the source in one rename.
+If replacement fails, inspect both paths before retrying. A failed analysis after
 an edit reports that the media changed while retaining the previous database
 analysis. Rescan the file before another edit.
+
+### Remote shares and edit failures
+
+A writable SMB share can allow creating and writing files while denying
+changes to timestamps or permissions. TrackHound checks the working file's
+mode before changing it. If the share already supplies matching permissions,
+the editor can continue without setting timestamps. A failed data copy,
+required permission change, backup or replacement still stops the edit.
+
+Check **Jobs → Edit history and backup recovery** and the container log for
+the failed operation and OS error. A planned backup path alone does not
+establish that a backup exists. A temporary MKV can disappear during normal
+cleanup after a failure. Preserve the original and any backups, then confirm
+the current tracks before deciding whether to retry. Test share behavior
+with disposable media first. Do not run the container as root to bypass
+ownership restrictions.
 
 ### Reviewed restore
 
