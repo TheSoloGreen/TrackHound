@@ -310,6 +310,15 @@ analysis. Rescan the file before another edit.
 
 ### Remote shares and edit failures
 
+Each MKV edit reads the staged file in full to establish a SHA-256 baseline.
+If the modification time changes during the short settling window afterwards,
+TrackHound requires stable timestamps and a second matching hash before probing.
+Allow extra time for large files on slow shares. Changes during the first hash
+or the probe stop the edit. If this happens, keep the original and any backup.
+Record the job ID, stage and changed fields from Jobs and the corresponding
+container log entry. For example, `after hash: mtime_ns` means the timestamp
+changed before TrackHound could establish a reliable baseline.
+
 A writable SMB share can allow creating and writing files while denying
 changes to timestamps or permissions. TrackHound checks the working file's
 mode before changing it. If the share already supplies matching permissions,

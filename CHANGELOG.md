@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.2
+
+- MKV edits now handle a delayed modification time before verification when the staged file has a stable SHA-256 baseline and a second read confirms identical content. Each edit adds one full read of the staged file, plus another if the timestamp settles late.
+- A change during the initial hash or media probe still stops the edit. Source, backup, track and replacement checks remain in force.
+- Jobs identifies the verification stage and changed attributes. Container logs include the expected and observed file identities.
+
+Use `ghcr.io/thesologreen/trackhound:1.3.2` with your existing data and keys. No database migration is required from v1.3.1. Test a disposable MKV on the remote mount first and verify playback, the remaining tracks and the adjacent backup.
+
 ## 1.3.1
 
 - Fixed MKV edits on writable SMB shares that enforce ownership and file permissions. Track removal skips redundant permission changes. Working copies tolerate unsupported timestamp updates while still checking access modes.

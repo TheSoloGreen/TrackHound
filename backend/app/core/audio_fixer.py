@@ -3,13 +3,16 @@
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 import errno
+import hashlib
 import json
 import logging
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import tempfile
+import time
 from threading import Lock
 
 from app.core.analyzer import normalize_language
@@ -72,18 +75,102 @@ def _check_source(source, expected):
         raise AudioTrackRemovalError("Source changed, linked or unsafe. Review and rescan before editing.")
 
 
+def _check_staged(work, expected, stage, info=None, *, settling=False):
+    """Compare one stat result, including type and link count, without following links."""
+    info = work.lstat() if info is None else info
+    actual = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
+    fields = ("device", "inode", "size", "mtime_ns")
+    changes = [name for name, old, new in zip(fields, expected, actual, strict=True)
+               if old != new and not (settling and name == "mtime_ns")]
+    if not stat.S_ISREG(info.st_mode):
+        changes.append("file type")
+    if info.st_nlink != 1:
+        changes.append("link count")
+    if changes:
+        job = current_job.get()
+        logger.error("Media edit job=%s stage=%s path=%s changed=%s expected=%s actual=%s links=%s",
+                     job.job_id if job else None, stage, work, changes, expected, actual, info.st_nlink)
+        raise AudioTrackRemovalError(
+            f"Staged output changed during verification ({stage}: {', '.join(changes)}). "
+            "The original was retained. Preserve any backup.")
+    return actual
+
+
+def _digest(stream, size):
+    stream.seek(0)
+    digest = hashlib.sha256()
+    remaining = size
+    while remaining:
+        chunk = stream.read(min(1024 * 1024, remaining))
+        if not chunk:
+            raise OSError(errno.EIO, "Short read while fingerprinting staged output")
+        digest.update(chunk)
+        remaining -= len(chunk)
+    return digest.digest()
+
+
+def probe_staged(work, probe):
+    """Let the writer's final close settle before starting a single strict verification."""
+    with edit_step("Synchronizing the staged MKV", work):
+        first = work.lstat()
+        pinned = [first.st_dev, first.st_ino, first.st_size, first.st_mtime_ns]
+        _check_staged(work, pinned, "writer close", first)
+        if not first.st_size:
+            raise AudioTrackRemovalError("The remuxed file is empty. The original was retained.")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(work, flags), "rb") as stream:
+            fd = stream.fileno()
+            _check_staged(work, pinned, "open", os.fstat(fd))
+            if os.name == "posix":
+                os.fsync(fd)
+            # A change before we have a stable digest cannot be distinguished
+            # from a same-size rewrite of bytes we haven't read yet.
+            _check_staged(work, pinned, "before hash", os.fstat(fd))
+            _check_staged(work, pinned, "before hash")
+            fingerprint = _digest(stream, first.st_size)
+            _check_staged(work, pinned, "after hash", os.fstat(fd))
+            _check_staged(work, pinned, "after hash")
+            # Reopen before probing so remote attributes can refresh. Only mtime
+            # may settle here. Never retry or adopt a new identity during a probe.
+            previous = first.st_mtime_ns
+            drift = False
+            for _ in range(5):
+                time.sleep(0.1)
+                with os.fdopen(os.open(work, flags), "rb") as reader:
+                    sample = _check_staged(work, pinned, "settling", os.fstat(reader.fileno()), settling=True)
+                current = _check_staged(work, pinned, "settling", settling=True)
+                if previous == sample[3] == current[3]:
+                    break
+                drift = True
+                logger.warning("Staged mtime settling before probe for %s: %s -> %s -> %s",
+                               work, previous, sample[3], current[3])
+                previous = current[3]
+            else:
+                raise AudioTrackRemovalError("Staged mtime did not stabilize before verification. The original was retained.")
+            if drift and _digest(stream, first.st_size) != fingerprint:
+                logger.error("Staged content changed while settling %s", work)
+                raise AudioTrackRemovalError("Staged content changed before verification. The original was retained.")
+            _check_staged(work, current, "before probe", os.fstat(fd))
+            _check_staged(work, current, "before probe")
+            inventory = probe(str(work))
+            _check_staged(work, current, "after probe")
+            _check_staged(work, current, "after probe", os.fstat(fd))
+        _check_staged(work, current, "reader close")
+        return current, inventory
+
+
 def publish_verified(source, work, backup, original, record, output):
     """Keep the original reachable throughout replacement, even on shares without links."""
     with edit_step("Checking the original and staged output", source):
-        if identity(work) != output or work.stat().st_nlink != 1:
-            raise AudioTrackRemovalError("Staged output changed during verification. The original was retained.")
+        _check_staged(work, output, "before backup")
         _check_source(source, original)
     with edit_step("Creating or verifying the exclusive backup", source, backup):
         saved = preserve_exclusive(source, backup) if backup else None
     expected_links = 2 if saved == original else 1
     checkpoint("replacing", record, output=output, backup_identity=saved)
     with edit_step("Rechecking files before replacement", source, backup):
-        if (identity(source) != original or identity(work) != output or work.stat().st_nlink != 1
+        _check_staged(work, output, "before replacement")
+        if (identity(source) != original
                 or source.resolve(strict=True) != source
                 or source.stat().st_nlink != expected_links
                 or (backup and identity(backup) != saved)):
@@ -128,8 +215,7 @@ def set_default_track_by_index(file_path: str, audio_tracks: list[dict], track_i
                 command.extend(["--edit", f"track:a{i + 1}", "--set", f"flag-default={int(flag)}"])
             with edit_step("Starting mkvpropedit", source):
                 subprocess.run(command, check=True, capture_output=True, timeout=DEFAULT_EDIT_TIMEOUT_SECONDS)
-            output = identity(work)
-            after = _probe_mkv(str(work))
+            output, after = probe_staged(work, _probe_mkv)
             if after != replace(before, defaults=flags):
                 checkpoint("review", record)
                 raise AudioTrackRemovalError("Default-audio verification failed on the working copy. The original was retained.")
@@ -440,10 +526,7 @@ def _remove_unwanted_audio_tracks(
                             original_flags=inventory.defaults, temporary=str(temporary_output))
         with edit_step("Starting mkvmerge", source):
             subprocess.run(command, check=True, capture_output=True, text=True, timeout=REMUX_TIMEOUT_SECONDS)
-        if not temporary_output.stat().st_size:
-            raise AudioTrackRemovalError("The remuxed file is empty. The original was retained.")
-        staged = identity(temporary_output)
-        output = _probe_mkv(str(temporary_output))
+        staged, output = probe_staged(temporary_output, _probe_mkv)
         if (
             output.audio != [inventory.audio[i] for i in kept_indices]
             or (inventory.defaults and any(inventory.defaults[i] for i in kept_indices)
@@ -457,8 +540,7 @@ def _remove_unwanted_audio_tracks(
         current_stat = source.stat()
         if (source_stat.st_ino, source_stat.st_size, source_stat.st_mtime_ns) != (current_stat.st_ino, current_stat.st_size, current_stat.st_mtime_ns):
             raise AudioTrackRemovalError("The source file changed during remuxing. Rescan before editing again.")
-        if identity(temporary_output) != staged:
-            raise AudioTrackRemovalError("Staged output changed during verification. The original was retained.")
+        _check_staged(temporary_output, staged, "before matching permissions")
         with edit_step("Matching remux output permissions", source):
             match_permissions(source, temporary_output, staged)
         publish_verified(source, temporary_output, backup_path, original, record, staged)
