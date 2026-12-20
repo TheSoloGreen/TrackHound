@@ -16,7 +16,7 @@ COPY --from=postgres-tools /usr/lib/postgresql/16/bin/pg_restore /usr/local/bin/
 
 # Install media inspection and MKV editing tools. Writes remain opt-in.
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends mediainfo mkvtoolnix libpq5 liblz4-1 libzstd1 && \
+    apt-get install -y --no-install-recommends ffmpeg mediainfo mkvtoolnix libpq5 liblz4-1 libzstd1 && \
     pg_dump --version && pg_restore --version && \
     mkvmerge --version && mkvpropedit --version && \
     rm -rf /var/lib/apt/lists/*

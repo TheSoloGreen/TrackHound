@@ -3,7 +3,9 @@ import asyncio
 from datetime import datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from app.core import audio_preview
+from app.models.entities import ScanLocation
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
@@ -70,6 +72,31 @@ async def verify(file_id: int, track_index: int, request: VerifyLanguage, user: 
     apply_evaluation(file, policy, [track_evidence(t) for t in file.audio_tracks], bool(file.show and file.show.is_anime))
     await db.flush()
     return _build_media_file_response(file)
+
+
+class Sample(BaseModel):
+    expected_last_scanned: datetime
+    start: int = Field(ge=0, le=2147483647, strict=True)
+
+
+async def preview_roots(db, user_id):
+    if not (await audio_preview.policy(db, user_id))["enabled"]:
+        raise HTTPException(403, "Audio previews are disabled.")
+    return (await db.scalars(select(ScanLocation.path).where(
+        ScanLocation.user_id == user_id, ScanLocation.enabled.is_(True)))).all()
+
+
+@router.post("/sample", response_class=Response)
+async def sample(file_id: int, track_index: int, body: Sample, request: Request, user: Account, db: Database):
+    from app.api.media import _require_current_selection
+    roots = await preview_roots(db, user.id)
+    file, _ = await owned_track(db, user.id, file_id, track_index)
+    _require_current_selection(file, body.expected_last_scanned)
+    await db.commit()  # Release the database connection during conversion.
+    clip = await audio_preview.excerpt(file, roots, track_index, body.start, request)
+    roots = await preview_roots(db, user.id)
+    await asyncio.to_thread(audio_preview.checked_path, file, roots)
+    return Response(clip, media_type="audio/mpeg", headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/tag-preview")

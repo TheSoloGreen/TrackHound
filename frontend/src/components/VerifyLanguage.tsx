@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { AudioPreview } from './AudioPreview'
 import { Link } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { mediaApi } from '../api/client'
@@ -48,9 +49,11 @@ function LanguageDecision({ file, track }: { file: MediaFile; track: AudioTrack 
 }
 
 export default function VerifyLanguage({ file }: { file: MediaFile }) {
+  const [open, setOpen] = useState(false)
   if (!file.audio_tracks.length && !file.language_reviews?.length) return null
-  return <details className="file-action text-sm">
+  return <details className="file-action text-sm" onToggle={e => setOpen(e.currentTarget.open)}>
     <summary>Verify spoken language</summary>
+    {open && !!file.audio_tracks.length && <AudioPreview key={file.id + '/' + file.last_scanned} file={file} />}
     <p>After listening, enter the language you heard. Verification updates issues and dub availability in your catalog only.</p>
     {file.audio_tracks.map(track =>
       <LanguageDecision file={file} key={[track.id, track.verified_language, file.last_scanned].join('/')} track={track} />)}

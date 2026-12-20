@@ -6,7 +6,7 @@ TrackHound checks local movies and shows for audio and subtitle issues. See whic
 
 [Release notes](CHANGELOG.md) · [Scan rules](docs/SCANNING.md) · [Backup and recovery](docs/OPERATIONS.md) · [Architecture and issue status](docs/IMPLEMENTATION_PROGRESS.md)
 
-**Upgrading an existing installation?** Follow the [post-upgrade checklist](docs/OPERATIONS.md#post-upgrade-checklist). Save the previous image, catalog and both keys first. Keep media mounted read-only during the upgrade. Check `/api/info` for `1.2.1` and the intended revision after recreating the container. A full scan fills in new episode, subtitle and file identity evidence.
+**Upgrading an existing installation?** Follow the [post-upgrade checklist](docs/OPERATIONS.md#post-upgrade-checklist). Save the previous image, catalog and both keys first. Keep media mounted read-only during the upgrade. Check `/api/info` for `1.3.0` and the intended revision after recreating the container. A full scan fills in new episode, subtitle and file identity evidence.
 
 ## What you can do
 
@@ -25,11 +25,19 @@ TrackHound checks local movies and shows for audio and subtitle issues. See whic
 
 **Access defaults to None.** Anyone who can reach the app in that mode has the shared owner's access. Keep it private. Enable **Settings → Sign-in → Require login** before sharing access. Media writes are disabled by default.
 
+### Listen before verifying a language
+
+The instance owner can enable **Settings → Sign-in → Allow audio previews**. Previews start off on new installs and upgrades. With login disabled, anyone who can reach the app can turn them on and listen. With login enabled, listeners can preview files in their own catalog.
+
+Open **Files → Audio details → Verify spoken language** and press **Play**. Switch tracks to compare the same 15 seconds, choose **Another sample** to skip an intro, or drag the timeline. Short files may play for less than 15 seconds. When duration is unknown, playback starts at the beginning and seeking is unavailable.
+
+The server uses FFmpeg on demand. The browser keeps the current scene in memory until you change scenes, switch files or close the panel. Playback works with media writes off and never saves a language decision. If TrackHound reports a changed file, rescan it before trying again.
+
 ## Quick Start
 
 ### Published image
 
-The stable image is `ghcr.io/thesologreen/trackhound:1.2.1`. For an existing installation, preserve `/app/data`, your keys, database settings, user permissions and media paths. See [upgrades and rollback](docs/OPERATIONS.md) before recreating it.
+The stable image is `ghcr.io/thesologreen/trackhound:1.3.0`. For an existing installation, preserve `/app/data`, your keys, database settings, user permissions and media paths. See [upgrades and rollback](docs/OPERATIONS.md) before recreating it.
 
 ### Build from source with Docker Compose
 
@@ -102,7 +110,7 @@ accounts. Local scanning works without a Plex connection.
 ### Confirming a container update
 
 The footer on every page, including Login, displays the running server's version
-and build revision, for example `TrackHound v1.2.1 · abc123def456`. Hover over the
+and build revision, for example `TrackHound v1.3.0 · abc123def456`. Hover over the
 label for the full revision. `/api/info` returns the same values without caching;
 `/api/health` also includes them. Published images embed the Git commit of the
 merged build, so successive builds are distinguishable even within one release.
@@ -157,8 +165,7 @@ source venv/bin/activate  # or `venv\Scripts\activate` on Windows
 # Install dependencies
 pip install --require-hashes -r requirements.txt
 
-# Install MediaInfo and MKVToolNix with your operating system's package manager.
-# The test suite also uses ffmpeg for its real MKV integration test.
+# Install MediaInfo, MKVToolNix and FFmpeg (including ffprobe and libmp3lame).
 
 # Copy environment file
 cp ../.env.example .env
