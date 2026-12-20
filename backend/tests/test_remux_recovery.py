@@ -111,6 +111,79 @@ def _tick(path):
     os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 2_000_000_000))
 
 
+@pytest.mark.parametrize("rewrite", [False, True])
+def test_first_post_writer_open_refreshes_mtime(remux, monkeypatch, rewrite):
+    source, backup, command = remux
+    native_open = os.open
+    refreshed = []
+
+    def refresh(path, flags, *args, **kwargs):
+        fd = native_open(path, flags, *args, **kwargs)
+        if command.called and not refreshed and Path(path) == Path(command.call_args.args[0][2]):
+            refreshed.append(path)
+            if rewrite:
+                Path(path).write_bytes(b"x" * Path(path).stat().st_size)
+            _tick(Path(path))
+        return fd
+
+    monkeypatch.setattr(os, "open", refresh)
+    with patch.object(audio_fixer, "_digest", wraps=audio_fixer._digest) as fingerprint:
+        if rewrite:
+            with pytest.raises(audio_fixer.AudioTrackRemovalError, match="content changed"):
+                audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+            assert source.read_bytes() == b"original" and not backup.exists()
+            assert audio_fixer._probe_mkv.call_count == 1
+        else:
+            audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+            assert source.read_bytes() == b"verified remux" and backup.read_bytes() == b"original"
+        assert refreshed and fingerprint.call_count == 2
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows locks the pinned file against replacement")
+def test_writer_path_swap_preserves_unrelated_file(remux):
+    source, backup, command = remux
+
+    def swap(cmd, **kwargs):
+        Path(cmd[2]).write_bytes(b"verified remux")
+        unrelated = source.with_suffix(".other")
+        unrelated.write_bytes(b"unrelated data")
+        unrelated.replace(cmd[2])
+
+    command.side_effect = swap
+    with pytest.raises(audio_fixer.AudioTrackRemovalError, match="writer close: .*(inode|link count)"):
+        audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+    assert source.read_bytes() == b"original" and not backup.exists()
+    remaining, = source.parent.glob(".trackhound-*.mkv")
+    assert remaining.read_bytes() == b"unrelated data"
+
+
+@pytest.mark.parametrize("rewrite", [False, True])
+def test_copy_permission_open_refresh_requires_identical_source(tmp_path, monkeypatch, rewrite):
+    from app.core import recovery
+    source = tmp_path / "episode.mkv"
+    source.write_bytes(b"original")
+    work = tmp_path / "default.tmp"
+    native_open = Path.open
+    refreshed = []
+
+    def refresh(path, *args, **kwargs):
+        if path == work and args == ("rb",) and not refreshed:
+            refreshed.append(path)
+            if rewrite:
+                path.write_bytes(b"modified")
+            _tick(path)
+        return native_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", refresh)
+    if rewrite:
+        with pytest.raises(OSError, match="differs from original"):
+            recovery.copy_working_file(source, work)
+    else:
+        assert recovery.copy_working_file(source, work) == recovery.identity(work)
+        assert work.read_bytes() == b"original"
+    assert refreshed and source.read_bytes() == b"original"
+
+
 def test_same_size_rewrite_before_first_hash_read_aborts(remux, monkeypatch):
     source, backup, _ = remux
     digest = audio_fixer._digest

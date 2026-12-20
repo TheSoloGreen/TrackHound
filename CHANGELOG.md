@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.3
+
+- Fixed a verification failure when a remote share refreshes the staged MKV's modification time on the first open after writing. TrackHound holds the file open across the edit and hashes the result before reopening it.
+- For default-audio and language-tag edits, a timestamp refresh on the unedited working copy requires a byte-for-byte comparison with the original.
+- A timestamp refresh requires a second matching SHA-256 read through a fresh handle. Changes during hashing or probing still stop the edit. Track removal also checks the temporary file's identity before cleanup.
+
+Use `ghcr.io/thesologreen/trackhound:1.3.3` with your existing data and keys. No database migration is required from v1.3.2. Test a disposable MKV on the remote mount and check playback, retained tracks and the adjacent backup before editing other media.
+
 ## 1.3.2
 
 - MKV edits now handle a delayed modification time before verification when the staged file has a stable SHA-256 baseline and a second read confirms identical content. Each edit adds one full read of the staged file, plus another if the timestamp settles late.

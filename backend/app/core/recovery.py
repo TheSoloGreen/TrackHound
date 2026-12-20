@@ -46,14 +46,44 @@ def working_directory(source):
                            directory.name, source, exc_info=True)
 
 
-def match_permissions(source, work, expected):
+def _verify_refreshed_copy(source, original, work, stream, opened):
+    """Only an unedited copy can be checked directly against the original."""
+    if identity(work) != opened or identity(source) != original or original[2] != opened[2]:
+        raise OSError(errno.EIO, "File changed before working copy comparison")
+    with source.open("rb") as reference:
+        if _identity(os.fstat(reference.fileno())) != original:
+            raise OSError(errno.EIO, "Unexpected source during working copy comparison")
+        remaining = original[2]
+        while remaining:
+            size = min(remaining, 1024 * 1024)
+            chunk = reference.read(size)
+            if len(chunk) != size or stream.read(size) != chunk:
+                raise OSError(errno.EIO, "Working copy differs from original")
+            remaining -= size
+        if _identity(os.fstat(reference.fileno())) != original or identity(source) != original:
+            raise OSError(errno.EIO, "Source changed during working copy comparison")
+    info = os.fstat(stream.fileno())
+    if info.st_nlink != 1 or _identity(info) != opened or identity(work) != opened:
+        raise OSError(errno.EIO, "Working copy changed during comparison")
+    logger.info("Verified identical working copy after timestamp refresh for %s", work)
+
+
+def match_permissions(source, work, expected, *, unedited_original=None):
     """Fixed-mode shares can deny even a no-op chmod to the creating user."""
     mode = source.stat().st_mode & 0o777
+    closed = identity(work)
+    if closed[:3] != expected[:3]:
+        raise OSError(errno.EIO, "Working file changed before checking permissions")
     with work.open("rb") as stream:
         fd = stream.fileno()
         info = os.fstat(fd)
-        if _identity(info) != expected or info.st_nlink != 1:
+        opened = _identity(info)
+        if opened[:3] != expected[:3] or info.st_nlink != 1:
             raise OSError(errno.EINVAL, "Unexpected working file or link")
+        if closed != expected or opened != expected:
+            if unedited_original is None:
+                raise OSError(errno.EINVAL, "Working file timestamp changed")
+            _verify_refreshed_copy(source, unedited_original, work, stream, opened)
         if info.st_mode & 0o777 != mode:
             if hasattr(os, "fchmod"):
                 os.fchmod(fd, mode)
@@ -61,11 +91,13 @@ def match_permissions(source, work, expected):
                 os.chmod(work, mode)
             if os.fstat(fd).st_mode & 0o777 != mode:
                 raise OSError(errno.EPERM, "Working file permissions do not match the source")
+    return opened
 
 
 def copy_working_file(source, work):
     """Copy bytes strictly. Some remote mounts forbid setting explicit times."""
     with source.open("rb") as stream, open(work, "xb", opener=lambda p, flags: os.open(p, flags, 0o600)) as dest:
+        original = _identity(os.fstat(stream.fileno()))
         shutil.copyfileobj(stream, dest, length=1024 * 1024)
         dest.flush()
         fd = dest.fileno()
@@ -81,10 +113,9 @@ def copy_working_file(source, work):
                                work, exc)
         written = _identity(os.fstat(fd))
     # The server may finalize mtime only when the last write handle closes.
-    expected = identity(work)
-    if expected[:3] != written[:3]:
-        raise OSError(errno.EIO, "Working copy changed during close")
-    match_permissions(source, work, expected)
+    if identity(source) != original:
+        raise OSError(errno.EIO, "Source changed during copy")
+    expected = match_permissions(source, work, written, unedited_original=original)
     if identity(work) != expected:
         raise OSError(errno.EIO, "Working copy changed during staging")
     return expected
