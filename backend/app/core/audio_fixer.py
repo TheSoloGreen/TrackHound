@@ -1,6 +1,8 @@
 """Utilities for updating and pruning MKV audio tracks."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
+import errno
 import json
 import logging
 import os
@@ -11,7 +13,9 @@ import tempfile
 from threading import Lock
 
 from app.core.analyzer import normalize_language
-from app.core.recovery import checkpoint, identity, preserve_exclusive
+from app.core.job_context import current_job
+from app.core.recovery import (checkpoint, copy_working_file, identity, match_permissions,
+                               preserve_exclusive, working_directory)
 from app.core.audio_roles import audio_role, select_main_track
 
 _edit_lock = Lock()
@@ -23,6 +27,29 @@ REMUX_TIMEOUT_SECONDS = 3600
 
 class AudioTrackRemovalError(RuntimeError):
     """Raised when an audio track removal request cannot be completed safely."""
+
+
+@contextmanager
+def edit_step(operation, source, backup=None):
+    """Keep OS details in the server log and safe, actionable context in Jobs."""
+    try:
+        yield
+    except OSError as exc:
+        code = errno.errorcode.get(exc.errno, "OS error")
+        job = current_job.get()
+        logger.exception("Media edit job=%s operation=%s source=%s backup=%s errno=%s (%s)",
+                         job.job_id if job else None, operation, source, backup, exc.errno, code)
+        reason = f"{code} ({exc.errno}, {os.strerror(exc.errno)})" if exc.errno else code
+        advice = {
+            errno.EPERM: "Check file ownership and mount permissions.",
+            errno.EACCES: "Check file and folder permissions.",
+            errno.ENOSPC: "Check free space for both staging and backup.",
+            errno.EROFS: "Check whether the media mount is read-only.",
+            errno.EEXIST: "An existing path cannot be overwritten.",
+        }.get(exc.errno, "")
+        if backup:
+            advice = f"{advice} Preserve any backup at {backup}.".strip()
+        raise AudioTrackRemovalError(f"{operation} failed with {reason}. {advice}".strip()) from exc
 
 
 @dataclass(frozen=True)
@@ -45,59 +72,80 @@ def _check_source(source, expected):
         raise AudioTrackRemovalError("Source changed, linked or unsafe. Review and rescan before editing.")
 
 
-def publish_verified(source, work, backup, original, record):
+def publish_verified(source, work, backup, original, record, output):
     """Keep the original reachable throughout replacement, even on shares without links."""
-    output = identity(work)
-    _check_source(source, original)
-    saved = preserve_exclusive(source, backup) if backup else None
+    with edit_step("Checking the original and staged output", source):
+        if identity(work) != output or work.stat().st_nlink != 1:
+            raise AudioTrackRemovalError("Staged output changed during verification. The original was retained.")
+        _check_source(source, original)
+    with edit_step("Creating or verifying the exclusive backup", source, backup):
+        saved = preserve_exclusive(source, backup) if backup else None
     expected_links = 2 if saved == original else 1
     checkpoint("replacing", record, output=output, backup_identity=saved)
-    if (identity(source) != original or identity(work) != output or source.resolve(strict=True) != source
-            or source.stat().st_nlink != expected_links
-            or (backup and identity(backup) != saved)):
-        raise AudioTrackRemovalError("File changed before replacement. Inspect the source and backup.")
-    work.replace(source)
-    if identity(source) != output:
-        raise AudioTrackRemovalError("Unexpected output. Inspect the source and backup.")
+    with edit_step("Rechecking files before replacement", source, backup):
+        if (identity(source) != original or identity(work) != output or work.stat().st_nlink != 1
+                or source.resolve(strict=True) != source
+                or source.stat().st_nlink != expected_links
+                or (backup and identity(backup) != saved)):
+            raise AudioTrackRemovalError("File changed before replacement. Inspect the source and backup.")
+    with edit_step("Atomic replacement of the original", source, backup):
+        work.replace(source)
+    with edit_step("Checking the installed output", source, backup):
+        if identity(source) != output:
+            raise AudioTrackRemovalError("Unexpected output. Inspect the source and backup.")
     checkpoint("completed", record)
     return output
 
 
 def set_default_track_by_index(file_path: str, audio_tracks: list[dict], track_index: int,
-                               *, expected_identity=None, verified_output=None) -> bool:
+                               *, expected_identity=None, verified_output=None, raise_on_error=False) -> bool:
     """Stage the flag edit and verify the full inventory before replacing the source."""
     source = Path(file_path)
     backup = Path(str(source) + ".bak")
     if not _edit_lock.acquire(blocking=False):
+        if raise_on_error:
+            raise AudioTrackRemovalError("Another media edit is in progress.")
         return False
     try:
-        if source.suffix.lower() != ".mkv" or not shutil.which("mkvpropedit") or os.path.lexists(backup):
-            return False
+        if source.suffix.lower() != ".mkv" or not shutil.which("mkvpropedit"):
+            raise AudioTrackRemovalError("Default edits require an MKV file and mkvpropedit.")
+        if os.path.lexists(backup):
+            raise AudioTrackRemovalError("A .bak file already exists. Preserve it before editing again.")
         original = identity(source) if expected_identity is None else expected_identity
         _check_source(source, original)
         before = verify_inventory(file_path, audio_tracks, [track_index])
         _check_remux_space(source.parent, original[2])
         flags = tuple(i == track_index for i in range(len(before.audio)))
-        with tempfile.TemporaryDirectory(prefix=".trackhound-", dir=source.parent) as directory:
-            work = Path(directory) / "default.tmp"
+        with working_directory(source) as directory:
+            work = directory / "default.tmp"
             record = checkpoint("writing", path=source, kind="default_audio", backup=str(backup),
                                 original=original, original_flags=before.defaults, target=track_index,
                                 temporary=str(work))
-            shutil.copy2(source, work)
+            with edit_step("Preparing the default-audio working copy", source):
+                copy_working_file(source, work)
             command = ["mkvpropedit", str(work)]
             for i, flag in enumerate(flags):
                 command.extend(["--edit", f"track:a{i + 1}", "--set", f"flag-default={int(flag)}"])
-            subprocess.run(command, check=True, capture_output=True, timeout=DEFAULT_EDIT_TIMEOUT_SECONDS)
+            with edit_step("Starting mkvpropedit", source):
+                subprocess.run(command, check=True, capture_output=True, timeout=DEFAULT_EDIT_TIMEOUT_SECONDS)
+            output = identity(work)
             after = _probe_mkv(str(work))
             if after != replace(before, defaults=flags):
                 checkpoint("review", record)
-                return False
-            output = publish_verified(source, work, backup, original, record)
+                raise AudioTrackRemovalError("Default-audio verification failed on the working copy. The original was retained.")
+            publish_verified(source, work, backup, original, record, output)
             if verified_output is not None:
                 verified_output.extend(output)
             return True
-    except (AudioTrackRemovalError, subprocess.SubprocessError, OSError, ValueError, TypeError):
-        logger.warning("Default edit failed for %s", source, exc_info=True)
+    except (AudioTrackRemovalError, subprocess.SubprocessError, OSError, ValueError, TypeError) as exc:
+        if not isinstance(exc.__cause__, OSError):
+            logger.warning("Default edit failed for %s", source, exc_info=True)
+        if raise_on_error:
+            if isinstance(exc, AudioTrackRemovalError):
+                raise
+            if isinstance(exc, subprocess.SubprocessError):
+                raise AudioTrackRemovalError("mkvpropedit failed or timed out on the default-audio working copy.") from exc
+            raise AudioTrackRemovalError("Default-audio staging or cleanup failed. Check the log and edit history.") from exc
         return False
     finally:
         _edit_lock.release()
@@ -203,6 +251,7 @@ def _probe_mkv(file_path: str) -> _Inventory:
             timeout=PROBE_TIMEOUT_SECONDS, encoding="utf-8",
         )
     except (subprocess.SubprocessError, OSError) as exc:
+        logger.exception("Failed to inspect MKV tracks for %s", file_path)
         raise AudioTrackRemovalError("Unable to inspect MKV tracks with mkvmerge.") from exc
 
     try:
@@ -328,10 +377,9 @@ def remove_unwanted_audio_tracks(
     if not _edit_lock.acquire(blocking=False):
         raise AudioTrackRemovalError("Another media edit is in progress. Try again when it finishes.")
     try:
-        return _remove_unwanted_audio_tracks(file_path, audio_tracks, keep_track_indices, keep_backup=keep_backup,
-                                              expected_identity=expected_identity)
-    except OSError as exc:
-        raise AudioTrackRemovalError("Unable to access the media file, create temporary output, or clean up an edit.") from exc
+        with edit_step("Staging the audio removal", file_path):
+            return _remove_unwanted_audio_tracks(file_path, audio_tracks, keep_track_indices, keep_backup=keep_backup,
+                                                  expected_identity=expected_identity)
     finally:
         _edit_lock.release()
 
@@ -390,9 +438,11 @@ def _remove_unwanted_audio_tracks(
         record = checkpoint("writing", path=source, kind="remove_audio", original=original,
                             backup=str(backup_path) if backup_path else None,
                             original_flags=inventory.defaults, temporary=str(temporary_output))
-        subprocess.run(command, check=True, capture_output=True, text=True, timeout=REMUX_TIMEOUT_SECONDS)
+        with edit_step("Starting mkvmerge", source):
+            subprocess.run(command, check=True, capture_output=True, text=True, timeout=REMUX_TIMEOUT_SECONDS)
         if not temporary_output.stat().st_size:
             raise AudioTrackRemovalError("The remuxed file is empty. The original was retained.")
+        staged = identity(temporary_output)
         output = _probe_mkv(str(temporary_output))
         if (
             output.audio != [inventory.audio[i] for i in kept_indices]
@@ -407,17 +457,19 @@ def _remove_unwanted_audio_tracks(
         current_stat = source.stat()
         if (source_stat.st_ino, source_stat.st_size, source_stat.st_mtime_ns) != (current_stat.st_ino, current_stat.st_size, current_stat.st_mtime_ns):
             raise AudioTrackRemovalError("The source file changed during remuxing. Rescan before editing again.")
-        shutil.copymode(source, temporary_output)
-        publish_verified(source, temporary_output, backup_path, original, record)
+        if identity(temporary_output) != staged:
+            raise AudioTrackRemovalError("Staged output changed during verification. The original was retained.")
+        with edit_step("Matching remux output permissions", source):
+            match_permissions(source, temporary_output, staged)
+        publish_verified(source, temporary_output, backup_path, original, record, staged)
     except subprocess.SubprocessError as exc:
+        logger.exception("mkvmerge failed for %s", source)
         raise AudioTrackRemovalError("Audio-track removal failed or timed out. The original was retained.") from exc
-    except OSError as exc:
-        raise AudioTrackRemovalError(f"Unable to replace media file. Inspect the original and backup at {backup_path}.") from exc
     finally:
         try:
             temporary_output.unlink(missing_ok=True)
         except OSError:
-            logger.warning("Unable to remove remux temporary output: %s", temporary_output)
+            logger.warning("Unable to remove remux temporary output: %s", temporary_output, exc_info=True)
 
     return AudioTrackRemovalResult(
         kept_track_indices=kept_indices,

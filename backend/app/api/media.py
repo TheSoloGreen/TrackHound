@@ -794,8 +794,12 @@ async def update_media_file_default_audio(
     if target is None or target not in {track["index"] for track in track_dicts}:
         raise HTTPException(status_code=400, detail="No suitable main audio track matches. Review and select an exact track.")
     await db.commit()
-    if not await asyncio.to_thread(set_default_track_by_index, mf.file_path, track_dicts, target,
-                                   expected_identity=mf.source_identity):
+    try:
+        updated = await asyncio.to_thread(set_default_track_by_index, mf.file_path, track_dicts, target,
+                                          expected_identity=mf.source_identity, raise_on_error=True)
+    except AudioTrackRemovalError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not updated:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Default audio could not be verified. Check for a .bak, free space and supplementary audio flags. Rescan before retrying.",

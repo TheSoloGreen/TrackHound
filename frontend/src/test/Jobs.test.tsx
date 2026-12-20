@@ -68,6 +68,18 @@ it('acknowledges a queued file action and links to durable progress instead of c
 })
 
 
+it('distinguishes a planned backup from a confirmed recovery copy', async () => {
+  vi.spyOn(jobsApi, 'list').mockResolvedValue({ data: { items: [], total: 0 } } as never)
+  vi.spyOn(jobsApi, 'history').mockResolvedValue({ data: { items: [{
+    id: 3, job: 13, stage: 'review', path: '/media/movie.mkv', kind: 'remove_audio',
+    flags: [true, false], backup: '/media/movie.mkv.bak', verified_output: false, created_at: job.created_at,
+  }] } } as never)
+  renderWithClient(<MemoryRouter><JobsPage /></MemoryRouter>)
+  await userEvent.click(screen.getByText(/Edit history and backup recovery/))
+  expect(await screen.findByText(/Planned backup path.*unconfirmed.*movie.mkv.bak/)).toBeVisible()
+  expect(screen.queryByText('Review backup')).toBeNull()
+})
+
 it('requires a separate review and confirmation before queuing a restore', async () => {
   vi.spyOn(jobsApi, 'list').mockResolvedValue({ data: { items: [], total: 0 } } as never)
   vi.spyOn(jobsApi, 'history').mockResolvedValue({ data: { items: [{

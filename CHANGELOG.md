@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.1
+
+- Fixed MKV edits on writable SMB shares that enforce ownership and file permissions. Track removal skips redundant permission changes. Working copies tolerate unsupported timestamp updates while still checking access modes.
+- Jobs distinguishes a planned backup path from a confirmed backup. Filesystem errors now identify the failed operation and include the OS error code. Container logs retain the traceback.
+- Existing backups remain protected. Required permission changes, copy errors and failed verification still stop the edit.
+
+Use `ghcr.io/thesologreen/trackhound:1.3.1` with your existing data, keys and media paths. No database migration is required from v1.2.1 or v1.3.0. On a remote share, test with a disposable MKV first and verify both playback and the adjacent backup.
+
 ## 1.3.0
 
 - Listen to a 15-second audio sample inside **Files → Verify spoken language**. Switch tracks to compare the same scene, jump to another sample or choose a position on the timeline.

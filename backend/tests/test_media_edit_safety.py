@@ -163,6 +163,25 @@ async def test_removal_accepts_current_selection_and_refreshes_metadata(scanned_
 
 
 @pytest.mark.asyncio
+async def test_default_working_copy_error_reaches_job_detail(scanned_file, monkeypatch):
+    import errno
+    from app.core import audio_fixer
+
+    db, user, mf, source = scanned_file
+    monkeypatch.setattr(get_settings(), "media_writes_enabled", True)
+    monkeypatch.setattr(media_access, "MEDIA_ROOT", source.parent)
+    monkeypatch.setattr(media_access.shutil, "which", lambda _: "/tool")
+    before = source.read_bytes()
+    with (patch.object(audio_fixer, "verify_inventory", return_value=audio_fixer._Inventory([0], [()], [], [])),
+          patch.object(audio_fixer, "copy_working_file", side_effect=OSError(errno.ENOSPC, "private details")),
+          pytest.raises(HTTPException) as failure):
+        await media.update_media_file_default_audio(mf.id, UpdateDefaultAudioRequest(language="en"), user, db)
+    assert "working copy" in failure.value.detail and "ENOSPC" in failure.value.detail
+    assert "private details" not in failure.value.detail
+    assert source.read_bytes() == before and not source.with_suffix(".mkv.bak").exists()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["default", "remove"])
 async def test_post_edit_analysis_failure_explains_that_media_was_changed(scanned_file, monkeypatch, operation):
     db, user, mf, source = scanned_file
