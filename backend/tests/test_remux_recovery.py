@@ -616,10 +616,11 @@ def test_native_metadata_disagreement_blocks_selection(monkeypatch, cached):
         audio_fixer.verify_inventory("fixture.mkv", [dict(index=0, **cached)], [0])
 
 
-def test_remux_cannot_drop_retained_default(remux):
+@pytest.mark.parametrize("retained", [True, False])
+def test_remux_cannot_change_retained_default(remux, retained):
     from dataclasses import replace
     source, backup, _ = remux
-    probes = [replace(inventory(2), defaults=(True, False)), replace(inventory(1), defaults=(False,))]
+    probes = [replace(inventory(2), defaults=(retained, not retained)), replace(inventory(1), defaults=(not retained,))]
     with patch.object(audio_fixer, "_probe_mkv", side_effect=probes):
         with pytest.raises(audio_fixer.AudioTrackRemovalError, match="verification"):
             audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
@@ -711,3 +712,113 @@ def test_portuguese_default_and_english_second_on_fixed_mode_share(tmp_path, mon
     assert audio_fixer._probe_mkv(str(flags)).defaults == (False, True)
     assert Path(result.backup_path).read_bytes() == flags.with_suffix(".mkv.bak").read_bytes() == original
     assert not list(tmp_path.glob(".trackhound-*"))
+
+
+@pytest.mark.parametrize("tamper", ["output", "backup", "inode", "linked"])
+def test_post_install_timestamp_requires_identical_files(tmp_path, tamper):
+    import hashlib
+    from fastapi import HTTPException
+    from app.core import recovery
+    source = tmp_path / "movie.mkv"
+    backup = tmp_path / "movie.mkv.bak"
+    source.write_bytes(b"edited")
+    backup.write_bytes(b"original")
+    evidence = dict(output=recovery.identity(source), backup_identity=recovery.identity(backup),
+                    output_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+                    backup_sha256=hashlib.sha256(backup.read_bytes()).hexdigest())
+    entry = SimpleNamespace(path=str(source), evidence=evidence, job_id=31)
+    path = backup if tamper == "backup" else source
+    if tamper == "inode":
+        other = tmp_path / "other"
+        other.write_bytes(path.read_bytes())
+        other.replace(path)
+    elif tamper == "linked":
+        (tmp_path / "link").hardlink_to(path)
+    else:
+        path.write_bytes(b"x" * path.stat().st_size)
+    _tick(path)
+    with pytest.raises(HTTPException) as error:
+        recovery.verify_install(entry, evidence["output"], recovery.identity(source))
+    assert error.value.status_code == 409
+    assert source.exists() and backup.exists()
+
+
+def test_combined_edit_requires_kept_default_and_verified_tags(remux):
+    source, backup, command = remux
+    for changes in (dict(default_index=1), dict(languages={0: "en"})):
+        with pytest.raises(audio_fixer.AudioTrackRemovalError):
+            audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0], **changes)
+    command.assert_not_called()
+    assert not backup.exists() and source.read_bytes() == b"original"
+
+
+@pytest.mark.parametrize("fault", ["directory", "edited", "permissions"])
+def test_cleanup_races_retain_backup(tmp_path, monkeypatch, fault):
+    import hashlib
+    import sys
+    from fastapi import HTTPException
+    from app.core import recovery
+    if sys.platform != "linux":
+        pytest.skip("Linux directory descriptors required")
+    source = tmp_path / "movie.mkv"
+    backup = tmp_path / "movie.mkv.bak"
+    source.write_bytes(b"edited")
+    backup.write_bytes(b"original")
+    actual = recovery.identity(source)
+    evidence = dict(output=actual, backup_identity=recovery.identity(backup), scanned=True,
+                    original=actual, backup=str(backup), output_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+                    backup_sha256=hashlib.sha256(backup.read_bytes()).hexdigest())
+    entry = SimpleNamespace(path=str(source), evidence=evidence, id=1, stage="completed", kind="remove_audio")
+    media = SimpleNamespace(source_identity=actual, analysis_version="current")
+    monkeypatch.setattr(recovery.media_access, "MEDIA_ROOT", tmp_path)
+    monkeypatch.setattr(recovery.get_settings(), "media_writes_enabled", True)
+    check = recovery.check_content
+
+    def race(path, *args, **kwargs):
+        result = check(path, *args, **kwargs)
+        if path.name == "original.bak":
+            if fault == "directory":
+                path.parent.rename(tmp_path / "saved")
+                path.parent.mkdir()
+                path.write_bytes(b"unrelated")
+            elif fault == "permissions":
+                path.parent.chmod(0o777)
+            else:
+                info = source.stat()
+                source.write_bytes(b"change")
+                os.utime(source, ns=(info.st_atime_ns, info.st_mtime_ns))
+        return result
+
+    monkeypatch.setattr(recovery, "check_content", race)
+    with pytest.raises(HTTPException):
+        recovery.delete_verified_backup(entry, media, actual)
+    retained = [p.read_bytes() for p in tmp_path.rglob("original.bak")]
+    assert b"original" in retained
+    if fault == "directory":
+        assert b"unrelated" in retained
+
+
+@pytest.mark.asyncio
+async def test_auto_edit_reconciles_timestamp_before_cleanup(tmp_path, monkeypatch):
+    import hashlib
+    from unittest.mock import AsyncMock
+    from app.core import recovery, scanner
+    source = tmp_path / "movie.mkv"
+    backup = tmp_path / "movie.mkv.bak"
+    source.write_bytes(b"edited")
+    backup.write_bytes(b"original")
+    output = recovery.identity(source)
+    evidence = dict(output=output, backup_identity=recovery.identity(backup), target=0,
+                    output_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+                    backup_sha256=hashlib.sha256(backup.read_bytes()).hexdigest())
+    entry = SimpleNamespace(path=str(source), evidence=evidence, job_id=31)
+    _tick(source)
+    _tick(backup)
+    prepared = dict(stat=source.stat(), installed=output)
+    worker = scanner.MediaScanner()
+    monkeypatch.setattr(scanner, "current_job", SimpleNamespace(get=lambda: entry))
+    monkeypatch.setattr(worker.analyzer, "analyze", lambda _: {"audio_tracks": [{"index": 0, "is_default": True}]})
+    await worker._verify_automatic_edit(str(source), prepared, 1, SimpleNamespace(scalar=AsyncMock(return_value=entry)))
+    assert entry.evidence["scanned"]
+    assert entry.evidence["output"] == recovery.identity(source)
+    assert entry.evidence["backup_identity"] == recovery.identity(backup)

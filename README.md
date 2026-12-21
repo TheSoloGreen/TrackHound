@@ -6,7 +6,7 @@ TrackHound checks local movies and shows for audio and subtitle issues. See whic
 
 [Release notes](CHANGELOG.md) · [Scan rules](docs/SCANNING.md) · [Backup and recovery](docs/OPERATIONS.md) · [Architecture and issue status](docs/IMPLEMENTATION_PROGRESS.md)
 
-**Upgrading an existing installation?** Follow the [post-upgrade checklist](docs/OPERATIONS.md#post-upgrade-checklist). Save the previous image, catalog and both keys first. Keep media mounted read-only during the upgrade. Check `/api/info` for `1.3.5` and the intended revision after recreating the container. A full scan fills in new episode, subtitle and file identity evidence.
+**Upgrading an existing installation?** Follow the [post-upgrade checklist](docs/OPERATIONS.md#post-upgrade-checklist). Save the previous image, catalog and both keys first. Keep media mounted read-only during the upgrade. Check `/api/info` for `1.4.0` and the intended revision after recreating the container. A full scan fills in new episode, subtitle and file identity evidence.
 
 ## What you can do
 
@@ -37,7 +37,7 @@ The server uses FFmpeg on demand. The browser keeps the current scene in memory 
 
 ### Published image
 
-The stable image is `ghcr.io/thesologreen/trackhound:1.3.5`. For an existing installation, preserve `/app/data`, your keys, database settings, user permissions and media paths. See [upgrades and rollback](docs/OPERATIONS.md) before recreating it.
+The stable image is `ghcr.io/thesologreen/trackhound:1.4.0`. For an existing installation, preserve `/app/data`, your keys, database settings, user permissions and media paths. See [upgrades and rollback](docs/OPERATIONS.md) before recreating it.
 
 ### Build from source with Docker Compose
 
@@ -110,7 +110,7 @@ accounts. Local scanning works without a Plex connection.
 ### Confirming a container update
 
 The footer on every page, including Login, displays the running server's version
-and build revision, for example `TrackHound v1.3.5 · abc123def456`. Hover over the
+and build revision, for example `TrackHound v1.4.0 · abc123def456`. Hover over the
 label for the full revision. `/api/info` returns the same values without caching;
 `/api/health` also includes them. Published images embed the Git commit of the
 merged build, so successive builds are distinguishable even within one release.
@@ -308,13 +308,26 @@ Keep the default read-only mounts for scanning. To enable edits, set
 `MEDIA_WRITES_ENABLED=true` and change only the intended media mount from `:ro`
 to `:rw`. Recreate the container. Its user (UID/GID `1000:1000`) needs file write
 permission; removing tracks also needs directory write permission and enough free
-space for another copy of the media file.
+space for two additional copies plus 64 MiB.
 
 The UI reports why an edit is unavailable, and the API checks access again before
 writing. Track removal starts with your saved keep-language preferences and asks
 you to review the exact tracks. It preserves the original as `<filename>.mkv.bak`
 and refuses to overwrite an existing backup. Default-audio changes also keep a backup and
 verify a working copy before replacing the original. See [recovery and editing limits](docs/OPERATIONS.md).
+
+### Apply several audio changes at once
+
+Expand a file in **Files → Edit audio tracks**. Check which tracks to keep,
+choose a retained main track as the default and select any verified language
+tags to write. Use **Keep all** if you only want metadata changes. Verify
+spoken languages in the catalog first. Review the exact changes under
+**Apply audio changes**. The worker queues one edit with one original backup.
+
+After checking playback, go to **Jobs → Edit history and backup recovery →
+Review backup**. Eligible edits offer **Delete backup** with a separate
+permanent deletion confirmation. Older backups without recorded content
+hashes require manual review. Never discard a backup based on job status alone.
 
 ### Before you change tracks
 

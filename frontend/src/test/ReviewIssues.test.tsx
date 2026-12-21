@@ -149,7 +149,7 @@ it('opens file details from the row and keeps reset out of file actions', async 
   await userEvent.click(await screen.findByText('OK'))
   expect(screen.getByRole('button', { name: 'Audio details for movie.mkv' })).toHaveAttribute('aria-expanded', 'true')
   expect(screen.queryByText('Reset Scanned Files')).not.toBeInTheDocument()
-  expect(screen.getByText('Remove Unchecked Tracks')).not.toBeVisible()
+  expect(screen.getByText('Apply audio changes')).not.toBeVisible()
 })
 
 it('includes passing files in dub searches and clears anime filters on switching to movies', async () => {

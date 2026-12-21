@@ -118,7 +118,9 @@ class MediaScanner:
         audio = self._auto_fix_default_track(
             file_path, prepared["audio"], is_anime, expected_identity=expected, verified_output=output)
         after = os.stat(file_path)
-        if file_identity(after) != (output or expected):
+        if output and prepared.get("managed") and current_job.get():
+            prepared["installed"] = output
+        elif file_identity(after) != (output or expected):
             raise ValueError("Source changed during auto-edit. Rescan first.")
         prepared.update(audio=require_successful_analysis(audio), stat=after, fixed=True)
 
@@ -264,7 +266,31 @@ class MediaScanner:
         return {"audio": audio, "info": info, "plex_match": evidence, "metadata": metadata, "metadata_ambiguous": metadata_ambiguous,
                 "stat": after, "fixed": False}
 
+    async def _verify_automatic_edit(self, file_path, prepared, user_id, db):
+        from app.core.recovery import verify_install
+        output = prepared["installed"]
+        entry = await db.scalar(select(EditRecord).where(
+            EditRecord.job_id == current_job.get().job_id, EditRecord.user_id == user_id,
+            EditRecord.path == file_path, EditRecord.stage == "completed", EditRecord.kind == "default_audio"))
+        if not entry or entry.evidence.get("output") != output:
+            raise ValueError("Cannot verify automatic edit history.")
+        after = file_identity(prepared["stat"])
+        evidence = await asyncio.to_thread(verify_install, entry, output, after)
+        if output != after:
+            with finish_write_verification():
+                audio = require_successful_analysis(await asyncio.to_thread(self.analyzer.analyze, file_path))
+            final = await asyncio.to_thread(os.stat, file_path)
+            if file_identity(final) != after:
+                raise ValueError("File changed again during automatic edit verification.")
+            prepared.update(audio=audio, stat=final)
+        defaults = [t["index"] for t in prepared["audio"]["audio_tracks"] if t.get("is_default")]
+        if defaults != [evidence["target"]]:
+            raise ValueError("Analysis did not confirm the automatic default. Preserve the backup.")
+        entry.evidence = dict(evidence, scanned=True)
+
     async def _process_file(self, file_path, base_path, media_type, user_id, db, prepared):
+        if prepared.get("installed"):
+            await self._verify_automatic_edit(file_path, prepared, user_id, db)
         existing = await db.scalar(select(MediaFile).where(MediaFile.file_path == file_path, MediaFile.user_id == user_id))
         audio, info, metadata = prepared["audio"], prepared["info"], prepared["metadata"]
         base_type = "movie" if media_type == "movie" else "tv"

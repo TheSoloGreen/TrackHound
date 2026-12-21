@@ -18,9 +18,11 @@ def policy_revision(engine, keep_languages, is_anime, tracks):
     return hashlib.sha256(json.dumps(policy, sort_keys=True).encode()).hexdigest()
 
 
-def removal_warnings(engine, tracks, keep_indices, is_anime):
+def removal_warnings(engine, tracks, keep_indices, is_anime, default_index=None):
     original = {issue.code for issue in engine.evaluate_detailed(tracks, is_anime)}
     retained = [track for track in tracks if track["index"] in keep_indices]
+    if default_index is not None:
+        retained = [dict(t, is_default=t["index"] == default_index) for t in retained]
     from app.core.audio_roles import audio_role
     warnings = [issue.message for issue in engine.evaluate_detailed(retained, is_anime) if issue.code not in original]
     if any(audio_role(t) == "main" for t in tracks) and not any(audio_role(t) == "main" for t in retained):

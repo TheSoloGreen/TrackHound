@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.0
+
+- Use **Files → Edit audio tracks** to remove unwanted tracks, choose a retained default and write verified language tags in one job with one original backup.
+- Post-edit scans can reconcile a late timestamp change on remote shares after verifying the content against SHA-256 evidence. Unstable analysis is discarded and repeated once.
+- After checking playback, open **Jobs → Edit history and backup recovery → Review backup**. Eligible edits offer separately confirmed permanent backup deletion. The worker checks both files and refuses unsafe cleanup. Restore also verifies recorded backup hashes.
+
+Use `ghcr.io/thesologreen/trackhound:1.4.0` with your existing data and keys. No database migration is required from v1.3.5. Keep older backups for manual review. Cleanup requires a protected temporary directory and atomic no-replace rename support on the media share. Test with a fresh disposable MKV first.
+
 ## 1.3.5
 
 - MKV edits now handle a late modification-time refresh at the final check before replacement. TrackHound reopens the staged file and requires its full SHA-256 hash to match the original verified output.

@@ -14,7 +14,7 @@ from app.api.auth import get_current_user
 from app.core.jobs import ACTIVE, job_manager
 from app.models.database import get_db
 from app.models.entities import EditRecord, Job, User
-from app.core.recovery import owned_edit, validate_restore
+from app.core.recovery import owned_edit, validate_restore, cleanup_eligible
 from app.models.schemas import JobListResponse, JobResponse
 
 router = APIRouter()
@@ -88,9 +88,33 @@ def review_key(entry, actual):
 @router.get("/edits/{edit_id}/review")
 async def review_restore(edit_id: int, current_user: Annotated[User, Depends(get_current_user)],
                          db: Annotated[AsyncSession, Depends(get_db)]):
-    entry, _ = await owned_edit(db, current_user.id, edit_id)
+    entry, media = await owned_edit(db, current_user.id, edit_id)
     actual = await asyncio.to_thread(validate_restore, entry)
-    return {"key": review_key(entry, actual), "missing": actual is None, "size": entry.evidence["original"][2]}
+    return {"delete_key": deletion_key(entry, actual) if cleanup_eligible(entry, media, actual) else None,
+            "key": review_key(entry, actual), "missing": actual is None, "size": entry.evidence["original"][2]}
+
+
+def deletion_key(entry, actual):
+    e = entry.evidence
+    return hashlib.sha256(str(("delete", review_key(entry, actual), e["backup_identity"],
+                              e["backup_sha256"], e["output_sha256"])).encode()).hexdigest()
+
+
+class DeleteBackupRequest(BaseModel):
+    key: str
+    confirm_delete: Literal[True]
+
+
+@router.post("/edits/{edit_id}/delete-backup", response_model=JobResponse, status_code=202)
+async def queue_delete_backup(edit_id: int, request: DeleteBackupRequest,
+                              current_user: Annotated[User, Depends(get_current_user)],
+                              db: Annotated[AsyncSession, Depends(get_db)]):
+    entry, media = await owned_edit(db, current_user.id, edit_id)
+    actual = await asyncio.to_thread(validate_restore, entry)
+    if not cleanup_eligible(entry, media, actual) or request.key != deletion_key(entry, actual):
+        raise HTTPException(409, "Backup is not eligible for deletion. Review the edit again.")
+    return await job_manager.enqueue(db, current_user.id, "delete_backup",
+        {"edit_id": entry.id, "file_id": media.id, "reviewed": actual, "key": request.key})
 
 
 class RestoreRequest(BaseModel):
