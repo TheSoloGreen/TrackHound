@@ -9,7 +9,7 @@ import { ProfileSummary } from '../components/Profiles'
 import VerifyLanguage from '../components/VerifyLanguage'
 import LanguageReview from '../components/LanguageReview'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Search, AlertTriangle, FileVideo, ChevronDown, ChevronUp, Download, RefreshCw, Trash2 } from 'lucide-react'
+import { Search, AlertTriangle, FileVideo, ChevronDown, ChevronUp, Download, RefreshCw } from 'lucide-react'
 import { downloadFiles } from '../api/download'
 import { mediaApi } from '../api/client'
 import { refreshLibrary } from '../api/cache'
@@ -88,6 +88,8 @@ export default function FilesPage() {
   const setPage = (value: number | ((previous: number) => number)) => update({ page: String(typeof value === 'function' ? value(page) : value) })
   const setExpandedFile = (id: number | null) => update({ expanded: id === null ? undefined : String(id) })
   const [trackKeepSelections, setTrackKeepSelections] = useState<Record<string, number[]>>({})
+  const [tagSelections, setTagSelections] = useState<Record<string, number[]>>({})
+  const editKey = (file: MediaFile) => `${file.id}:${file.last_scanned}`
   const [defaultTrackSelections, setDefaultTrackSelections] = useState<Record<string, string>>({})
   const [actionError, setActionError] = useState<string | null>(null)
   const [queuedJob, setQueuedJob] = useState<number | null>(null)
@@ -97,6 +99,7 @@ export default function FilesPage() {
   const refreshMedia = () => {
     setTrackKeepSelections({})
     setDefaultTrackSelections({})
+    setTagSelections({})
     return refreshLibrary(queryClient)
   }
 
@@ -130,8 +133,10 @@ export default function FilesPage() {
   })
 
   const removeAudioTracks = useMutation({
-    mutationFn: ({ file, keepTrackIndices }: { file: MediaFile; keepTrackIndices: number[] }) =>
+    mutationFn: ({ file, keepTrackIndices, target, tags }: { file: MediaFile; keepTrackIndices: number[]; target?: number; tags: number[] }) =>
       mediaApi.removeAudioTracks(file.id, { keep_track_indices: keepTrackIndices, keep_backup: true, expected_last_scanned: file.last_scanned,
+        ...(target != null ? { default_track_index: target } : {}),
+        ...(tags.length ? { write_languages: Object.fromEntries(tags.map(i => [i, file.audio_tracks.find(t => t.track_index === i)!.verified_language!])) } : {}),
         ...(removalPlan?.policy_revision ? { expected_policy_revision: removalPlan.policy_revision } : {}),
         ...(removalPlan?.warnings?.length ? { acknowledge_policy_warnings: true } : {}),
       }),
@@ -164,9 +169,10 @@ export default function FilesPage() {
   useEffect(() => { setChecked([]); setBatch(false) }, [scope])
   const expandedMediaFile = data?.items.find((file) => file.id === expandedFile)
   const previewKeepIndices = expandedMediaFile ? trackKeepSelections[`${expandedMediaFile.id}:${expandedMediaFile.last_scanned}`] : undefined
+  const draftDefault = expandedMediaFile && defaultTrackSelections[editKey(expandedMediaFile)]
   const { data: removalPlan, isFetching: planLoading, error: planError } = useQuery<AudioTrackRemovalPlan>({
-    queryKey: ['trackRemovalPlan', expandedFile, expandedMediaFile?.last_scanned, previewKeepIndices],
-    queryFn: async () => (await mediaApi.getAudioTrackRemovalPlan(expandedFile!, previewKeepIndices)).data,
+    queryKey: ['trackRemovalPlan', expandedFile, expandedMediaFile?.last_scanned, previewKeepIndices, draftDefault],
+    queryFn: async () => (await mediaApi.getAudioTrackRemovalPlan(expandedFile!, previewKeepIndices, draftDefault ? Number(draftDefault) : undefined)).data,
     enabled: !!expandedMediaFile?.edit_capabilities?.remove_audio_tracks,
     retry: false,
   })
@@ -197,6 +203,9 @@ export default function FilesPage() {
     const selected = new Set(selectedKeepTrackIndices(file))
     if (selected.has(trackIndex)) {
       selected.delete(trackIndex)
+      const key = editKey(file)
+      if (defaultTrackSelections[key] === String(trackIndex)) setDefaultTrackSelections(prev => ({ ...prev, [key]: '' }))
+      setTagSelections(prev => ({ ...prev, [key]: (prev[key] ?? []).filter(i => i !== trackIndex) }))
     } else {
       selected.add(trackIndex)
     }
@@ -214,19 +223,34 @@ export default function FilesPage() {
       setActionError('Select at least one audio track to keep.')
       return
     }
-    if (removeCount <= 0) {
-      setActionError('Select fewer tracks to keep before removing audio tracks.')
+    const selection = defaultTrackSelections[editKey(file)]
+    const target = selection ? Number(selection) : undefined
+    const tags = (tagSelections[editKey(file)] ?? []).filter(i => keepTrackIndices.includes(i))
+    if (tags.some(i => !file.audio_tracks.find(t => t.track_index === i)?.verified_language) ||
+        file.audio_tracks.some(t => t.verified_language && !tags.includes(t.track_index))) {
+      setActionError('Keep and write all verified tags, or clear those language decisions before editing.')
+      return
+    }
+    if (!removeCount && !tags.length && target != null) return handleDefaultAudio(file)
+    if (!removeCount && !tags.length) {
+      setActionError('Choose a default, a verified tag or tracks to remove.')
       return
     }
     const describe = (keep: boolean) => file.audio_tracks
       .filter((track) => keepTrackIndices.includes(track.track_index) === keep)
       .map((track) => `#${track.track_index} ${(track.language || track.language_raw || 'und').toUpperCase()}${track.title ? ` (${track.title})` : ''}`)
       .join(', ')
+    const changes = [
+      target != null ? 'Set default track #' + target :
+        file.audio_tracks.some(t => t.is_default && keepTrackIndices.includes(t.track_index))
+          ? 'Keep existing flags on retained tracks' : 'No retained audio track is flagged as default.',
+      ...tags.map(i => 'Write tag #' + i + ' → ' + file.audio_tracks.find(t => t.track_index === i)?.verified_language),
+    ]
     const confirmed = window.confirm(
-      `Edit ${file.filename}?\n\nKeep: ${describe(true)}\nRemove: ${describe(false)}${removalPlan?.warnings?.length ? `\n\nNew audio issues to acknowledge:\n${removalPlan.warnings.join('\n')}` : ''}\n\nThe original will be preserved as a .bak file. Existing backups will not be overwritten.`
+      `Edit ${file.filename}?\n\nKeep: ${describe(true)}\nRemove: ${describe(false) || "none"}\n${changes.join("\n")}${removalPlan?.warnings?.length ? `\n\nNew audio issues to acknowledge:\n${removalPlan.warnings.join('\n')}` : ''}\n\nThe original will be preserved as a .bak file. Existing backups will not be overwritten.`
     )
     if (!confirmed) return
-    removeAudioTracks.mutate({ file, keepTrackIndices })
+    removeAudioTracks.mutate({ file, keepTrackIndices, tags, target })
   }
 
   const roleLabel = (role?: string) => role === 'music' ? 'Music only' : role === 'commentary' ? 'Commentary' : role === 'audio_description' ? 'Audio description' : 'Main audio'
@@ -490,7 +514,7 @@ export default function FilesPage() {
                             <summary>{file.language_review_note ? 'View review note' : 'Add review note'}</summary>
                           <LanguageReview key={file.id} file={file} />
                           </details>
-                          {file.edit_capabilities?.set_default_audio && <details className="file-action">
+                          {file.edit_capabilities?.set_default_audio && !file.edit_capabilities.remove_audio_tracks && <details className="file-action">
                             <summary>Change default audio</summary>
                             <div className="flex flex-wrap gap-2 items-center">
                             <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Set default audio:</span>
@@ -515,12 +539,14 @@ export default function FilesPage() {
                           )}
                           </details>}
                           {file.edit_capabilities?.remove_audio_tracks && <details className="file-action">
-                            <summary>Remove audio tracks</summary>
+                            <summary>Edit audio tracks</summary>
                           <div className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 p-3 space-y-3">
                             <div>
-                              <span className="text-sm font-medium text-amber-800 dark:text-amber-300">Remove audio tracks:</span>
+                              <span className="text-sm font-medium text-amber-800 dark:text-amber-300">Choose tracks to keep</span>
                               <p className="text-xs text-amber-700 dark:text-amber-400 mt-1">
-                                Select the tracks to keep. Suggestions preserve your saved languages and the languages required by this title's audio rules.
+                                Your audio rules suggest which tracks to keep. Unchecked tracks will be removed.
+                                <button className="ml-2 underline" disabled={planLoading || removeAudioTracks.isPending}
+                                  onClick={() => setTrackKeepSelections(prev => ({ ...prev, [editKey(file)]: file.audio_tracks.map(t => t.track_index) }))}>Keep all</button>
                               </p>
                               {removalPlan && !planLoading && <Reduction file={file} keep={selectedKeepTrackIndices(file)} />}
                               {!!removalPlan?.warnings?.length && <div role="alert" className="text-sm text-amber-800 dark:text-amber-300 mt-2">
@@ -535,8 +561,8 @@ export default function FilesPage() {
                               {file.audio_tracks.map((track) => {
                                 const selected = selectedKeepTrackIndices(file).includes(track.track_index)
                                 return (
+                                  <div key={track.id} className="flex flex-wrap items-center gap-2">
                                   <label
-                                    key={track.id}
                                     className="inline-flex items-center gap-2 px-2.5 py-1 text-xs rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200"
                                   >
                                     <input
@@ -548,21 +574,50 @@ export default function FilesPage() {
                                     />
                                     Keep #{track.track_index} {track.language?.toUpperCase() || track.language_raw?.toUpperCase() || 'UND'}
                                   </label>
+                                  {selected && track.verified_language &&
+                                    <label className="flex items-center gap-2 text-xs">
+                                      <input type="checkbox" disabled={planLoading || removeAudioTracks.isPending}
+                                        checked={tagSelections[editKey(file)]?.includes(track.track_index) ?? false}
+                                        onChange={event => {
+                                          const key = editKey(file)
+                                          const tags = tagSelections[key] ?? []
+                                          const checked = event.target.checked
+                                          setTagSelections(prev => ({ ...prev, [key]: checked
+                                            ? [...tags, track.track_index] : tags.filter(i => i !== track.track_index) }))
+                                        }} />
+                                      Write verified tag #{track.track_index} · {track.language_raw || 'und'} → {track.verified_language}
+                                    </label>}
+                                  </div>
                                 )
                               })}
                             </div>
+                            <label className="flex flex-wrap items-center gap-2 text-sm">Default audio
+                              <select aria-label={`Default audio track for ${file.filename}`}
+                                value={defaultTrackSelections[editKey(file)] ?? ''}
+                                onChange={event => {
+                                  const value = event.target.value
+                                  setTrackKeepSelections(prev => ({ ...prev, [editKey(file)]: selectedKeepTrackIndices(file) }))
+                                  setDefaultTrackSelections(prev => ({ ...prev, [editKey(file)]: value }))
+                                }}
+                                disabled={planLoading || updateDefaultAudio.isPending || removeAudioTracks.isPending || !file.edit_capabilities?.set_default_audio}
+                                className="max-w-full px-2 py-1 rounded border dark:border-gray-600 bg-white dark:bg-gray-800">
+                                <option value="">Keep existing flags</option>
+                                {file.audio_tracks.filter(t => selectedKeepTrackIndices(file).includes(t.track_index) && (!t.role || t.role === 'main'))
+                                  .map(t => <option key={t.id} value={t.track_index}>#{t.track_index} {t.language?.toUpperCase()} {t.title} {t.codec} {t.channels ? t.channels + 'ch' : ''}</option>)}
+                              </select>
+                            </label>
+                            <p className="text-xs">Verify spoken language above to include tag corrections. All changes use one backup.</p>
                             <button
                               onClick={(e) => {
                                 e.stopPropagation()
                                 handleRemoveAudioTracks(file)
                               }}
                               disabled={removeAudioTracks.isPending || updateDefaultAudio.isPending || planLoading || !!planError || removalPlan?.last_scanned !== file.last_scanned || !file.edit_capabilities?.remove_audio_tracks}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white"
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
                               {removeAudioTracks.isPending && removeAudioTracks.variables?.file.id === file.id
-                                ? 'Removing...'
-                                : 'Remove Unchecked Tracks'}
+                                ? 'Queuing…'
+                                : 'Apply audio changes'}
                             </button>
                           </div>
                           </details>}

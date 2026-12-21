@@ -9,8 +9,8 @@ import type { Job } from '../types'
 import { formatServerDate } from '../utils/dates'
 
 const labels: Record<Job['kind'], string> = {
-  replacement: 'Audio replacement', backup: 'Catalog backup', hash: 'Exact duplicate check', batch: 'Reviewed batch', restore: 'Backup restore', scan: 'Library scan', rescan_file: 'File rescan', rescan_show: 'Title rescan',
-  language_tag: 'Language tag correction', default_audio: 'Default audio edit', remove_audio: 'Audio track removal',
+  delete_backup: 'Backup deletion', replacement: 'Audio replacement', backup: 'Catalog backup', hash: 'Exact duplicate check', batch: 'Reviewed batch', restore: 'Backup restore', scan: 'Library scan', rescan_file: 'File rescan', rescan_show: 'Title rescan',
+  language_tag: 'Language tag correction', default_audio: 'Default audio edit', remove_audio: 'Audio track edit',
   reevaluate: 'Cached audio reevaluation',
 }
 
@@ -63,10 +63,10 @@ export default function JobsPage() {
         <ul className="space-y-1 text-sm">{job.progress[kind]?.map((message, index) => <li key={index}>{message}</li>)}</ul>
       </details>)}
       {job.cancel_requested && job.status === 'running' && <p role="status">Cancellation requested; waiting for the current operation to stop safely.</p>}
-      {(job.status === 'queued' || job.status === 'running' && !['backup', 'default_audio', 'remove_audio', 'language_tag', 'restore'].includes(job.kind)) && <button
+      {(job.status === 'queued' || job.status === 'running' && !['backup', 'default_audio', 'remove_audio', 'language_tag', 'restore', 'delete_backup'].includes(job.kind)) && <button
         className="px-3 py-1 rounded border border-red-400 text-red-600 disabled:opacity-50" disabled={cancel.isPending || job.cancel_requested}
         onClick={() => cancel.mutate(job.id)}>Cancel job #{job.id}</button>}
-      {job.status === 'running' && ['default_audio', 'remove_audio', 'language_tag', 'restore'].includes(job.kind) && <p className="text-sm">Media edit in progress. Cancellation is disabled until the write and verification finish.</p>}
+      {job.status === 'running' && ['default_audio', 'remove_audio', 'language_tag', 'restore', 'delete_backup'].includes(job.kind) && <p className="text-sm">Media edit in progress. Cancellation is disabled until the write and verification finish.</p>}
     </section>)}
     {(offset > 0 || (data?.total ?? 0) > 50) && <div className="flex gap-3">
       <button disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 50))} className="disabled:opacity-40">Previous</button>
@@ -111,26 +111,53 @@ function EditRow({ edit }: {edit: Edit}) {
       void client.invalidateQueries({queryKey: ['editHistory']})
     },
   })
+  const cleanup = useMutation({
+    mutationFn: async (key: string) => (await jobsApi.deleteBackup(edit.id, key)).data,
+    onSuccess: () => {
+      review.reset()
+      void client.invalidateQueries({ queryKey: ['jobs'] })
+    },
+  })
+  const disposal = useQuery<Job>({
+    queryKey: ['jobs', 'cleanup', cleanup.data?.id],
+    enabled: !!cleanup.data?.id && edit.stage !== 'deleted',
+    queryFn: async () => (await jobsApi.get(cleanup.data.id)).data,
+    refetchInterval: query => !query.state.data || ['queued', 'running'].includes(query.state.data.status) ? 2000 : false,
+  })
+  const cleanupStopped = disposal.data && ['failed', 'cancelled', 'interrupted'].includes(disposal.data.status)
+  const busy = restore.isPending || cleanup.isPending
   const incomplete = ['interrupted', 'review'].includes(edit.stage)
   return <article className="space-y-2 break-all border-t border-gray-300 dark:border-gray-700 pt-3">
-    <h3 className="font-semibold">Job #{edit.job} · {edit.kind === 'remove_audio' ? 'Track removal' : edit.kind === 'language_tag' ? 'Language tag' : 'Default audio'} · {edit.stage}</h3>
+    <h3 className="font-semibold">Job #{edit.job} · {edit.kind === 'remove_audio' ? 'Audio track edit' : edit.kind === 'language_tag' ? 'Language tag' : 'Default audio'} · {edit.stage}</h3>
     <p>{formatServerDate(edit.created_at)} · {edit.path}</p>
     <p>Original default audio indices (zero-based): {edit.flags.flatMap((flag, i) => flag ? [i] : []).join(', ') || 'none'}</p>
-    {edit.backup && <p>{edit.verified_output ? 'Backup path' : 'Planned backup path (creation unconfirmed)'}: {edit.backup}</p>}
+    {edit.stage === 'deleted' && <p>Backup deleted. The edited file was kept.</p>}
+    {edit.backup && edit.stage !== 'deleted' && <p>{edit.verified_output ? 'Backup path' : 'Planned backup path (creation unconfirmed)'}: {edit.backup}</p>}
     {edit.saved && <p>Edited copy path: {edit.saved}</p>}
     {incomplete && <p className="text-amber-700 dark:text-amber-300">Inspect the file and preserve any backups before retrying. Rescan to verify the current tracks.
       {edit.temporary && ' Temporary output path: ' + edit.temporary}</p>}
     {(review.error || restore.error) && <p role="alert">{apiError(review.error || restore.error, 'Could not restore. Review the file and backup.')}</p>}
+    {cleanup.error && <p role="alert">{apiError(cleanup.error, 'Backup deletion failed. Review both files.')}</p>}
+    {cleanupStopped && <p role="alert">Backup deletion {disposal.data?.status}. Check job #{cleanup.data.id} before retrying.</p>}
+    {cleanup.data && !cleanupStopped && edit.stage !== 'deleted' && <p role="status">Backup deletion queued as job #{cleanup.data.id}. Check its outcome below.</p>}
     {restore.data && <p role="status">Restore queued as job #{restore.data.id}. Check its outcome below.</p>}
-    {edit.backup && edit.verified_output && (incomplete || edit.stage === 'completed') && !restore.data &&
+    {edit.backup && edit.verified_output && (incomplete || edit.stage === 'completed') && !restore.data && (!cleanup.data || cleanupStopped) &&
       (review.data ? <div className="space-y-2 rounded border border-amber-500 p-3">
         <p>Restore {review.data.size.toLocaleString()} bytes from {edit.backup} to {edit.path}?</p>
         <p>{review.data.missing ? 'The source is missing. This creates a new copy.' : 'The current file will be retained at ' + edit.path + '.before-restore-' + edit.id + ' before replacement.'} The backup stays in place.</p>
         <div className="flex gap-4">
-          <button className="font-semibold text-orange-700 dark:text-orange-300" disabled={restore.isPending}
+          <button className="font-semibold text-orange-700 dark:text-orange-300" disabled={busy}
             onClick={() => restore.mutate(review.data.key)}>Confirm restore</button>
-          <button disabled={restore.isPending} onClick={() => { review.reset(); restore.reset() }}>Cancel review</button>
+          <button disabled={busy} onClick={() => { review.reset(); restore.reset() }}>Cancel review</button>
         </div>
+        {review.data.delete_key && edit.stage === 'completed' && !review.data.missing &&
+          <div className="border-t border-gray-300 dark:border-gray-700 pt-3">
+            <p>Happy with the edited file? Deleting the backup permanently removes this restore option.</p>
+            <button disabled={busy} className="text-red-700 dark:text-red-400 font-semibold" onClick={() => {
+              if (window.confirm(`I checked the edited file and want to keep it.\n\nPermanently delete ${edit.backup} (${review.data.size.toLocaleString()} bytes)?\nThis cannot be undone.`))
+                cleanup.mutate(review.data.delete_key)
+            }}>Delete backup</button>
+          </div>}
       </div> : <button className="underline" disabled={review.isPending} onClick={() => review.mutate()}>Review backup</button>)}
   </article>
 }

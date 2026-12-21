@@ -211,8 +211,10 @@ def publish_verified(source, work, backup, original, record, output, fingerprint
         _check_staged(work, output, "before backup")
         _check_source(source, original)
     with edit_step("Creating or verifying the exclusive backup", source, backup):
-        saved = preserve_exclusive(source, backup, original) if backup else None
-    checkpoint("replacing", record, output=output, backup_identity=saved)
+        backup_hash = hashlib.sha256()
+        saved = preserve_exclusive(source, backup, original, backup_hash) if backup else None
+    checkpoint("replacing", record, output=output, backup_identity=saved,
+               output_sha256=fingerprint.hex(), backup_sha256=backup_hash.hexdigest() if backup else None)
     with edit_step("Rechecking files before replacement", source, backup):
         refreshed = _verify_late_timestamp(work, output, fingerprint)
         if refreshed != output:
@@ -507,6 +509,7 @@ def remove_unwanted_audio_tracks(
     *,
     keep_backup: bool = True,
     expected_identity=None,
+    default_index=None, languages=None,
 ) -> AudioTrackRemovalResult:
     """Serialize edits within the single-worker application process."""
     if not _edit_lock.acquire(blocking=False):
@@ -514,7 +517,8 @@ def remove_unwanted_audio_tracks(
     try:
         with edit_step("Staging the audio removal", file_path):
             return _remove_unwanted_audio_tracks(file_path, audio_tracks, keep_track_indices, keep_backup=keep_backup,
-                                                  expected_identity=expected_identity)
+                                                  expected_identity=expected_identity, default_index=default_index,
+                                                  languages=languages or {})
     finally:
         _edit_lock.release()
 
@@ -525,7 +529,7 @@ def _remove_unwanted_audio_tracks(
     keep_track_indices: list[int],
     *,
     keep_backup: bool,
-    expected_identity,
+    expected_identity, default_index, languages,
 ) -> AudioTrackRemovalResult:
     """Remux an MKV with only the selected audio tracks kept.
 
@@ -545,7 +549,15 @@ def _remove_unwanted_audio_tracks(
     kept_indices, removed_indices, inventory = _build_audio_track_id_selection(
         file_path, audio_tracks, keep_track_indices
     )
-    if not removed_indices:
+    if default_index is not None:
+        if default_index not in kept_indices or audio_role(next(t for t in audio_tracks if t["index"] == default_index)) != "main":
+            raise AudioTrackRemovalError("Choose a retained main track as default.")
+    if set(languages) - set(kept_indices) or any(
+            not lang or normalize_language(lang) != lang or
+            next(t for t in audio_tracks if t["index"] == index).get("verified_language") != lang
+            for index, lang in languages.items()):
+        raise AudioTrackRemovalError("Only retained tracks with verified languages can be retagged.")
+    if not removed_indices and default_index is None and not languages:
         return AudioTrackRemovalResult(
             kept_track_indices=kept_indices,
             removed_track_indices=[],
@@ -570,19 +582,36 @@ def _remove_unwanted_audio_tracks(
         str(temporary_output),
         "--audio-tracks",
         ",".join(str(inventory.audio_ids[i]) for i in kept_indices),
-        str(source),
     ]
+    expected_audio = [inventory.audio[i] for i in kept_indices]
+    expected_flags = tuple(inventory.defaults[i] for i in kept_indices) if inventory.defaults else ()
+    for i in kept_indices:
+        tid = inventory.audio_ids[i]
+        if default_index is not None:
+            command.extend(["--default-track-flag", f"{tid}:{int(i == default_index)}"])
+        if i in languages:
+            command.extend(["--language", f"{tid}:{languages[i]}"])
+    command.append(str(source))
+    if default_index is not None:
+        expected_flags = tuple(i == default_index for i in kept_indices)
 
     try:
         record = checkpoint("writing", path=source, kind="remove_audio", original=original,
+                            kept=kept_indices, default_index=default_index, languages=languages,
                             backup=str(backup_path) if backup_path else None,
                             original_flags=inventory.defaults, temporary=str(temporary_output))
         staged, output, fingerprint = write_and_probe_staged(
             temporary_output, created, _probe_mkv, command, REMUX_TIMEOUT_SECONDS)
+        for position, index in enumerate(kept_indices):
+            if index in languages and position < len(output.audio):
+                raw = output.audio[position][2]
+                if normalize_language(raw) != languages[index]:
+                    raise AudioTrackRemovalError("Language tag verification failed. The original was retained.")
+                track = expected_audio[position]
+                expected_audio[position] = (*track[:2], raw, *track[3:])
         if (
-            output.audio != [inventory.audio[i] for i in kept_indices]
-            or (inventory.defaults and any(inventory.defaults[i] for i in kept_indices)
-                and output.defaults != tuple(inventory.defaults[i] for i in kept_indices))
+            output.audio != expected_audio
+            or (inventory.defaults and output.defaults != expected_flags)
             or output.roles != tuple(inventory.roles[i] for i in kept_indices if inventory.roles)
             or output.channels != tuple(inventory.channels[i] for i in kept_indices if inventory.channels)
             or output.other_tracks != inventory.other_tracks

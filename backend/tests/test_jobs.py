@@ -375,12 +375,23 @@ async def test_real_queued_edits_verify_flags_and_preserve_backup(queue, monkeyp
         return saved
 
     monkeypatch.setattr(audio_fixer, "preserve_exclusive", refresh_after_backup)
+    probes = []
+    def refresh_during_analysis(self, path):
+        result = REAL_ANALYZE(self, path)
+        if not probes:
+            for item in (queue.source, queue.source.with_suffix(".mkv.bak")):
+                info = item.stat()
+                os.utime(item, ns=(info.st_atime_ns, info.st_mtime_ns - 5_000_000_000))
+        probes.append(path)
+        return result
+    monkeypatch.setattr(scanner.AudioAnalyzer, "analyze", refresh_during_analysis)
     response = await queue.client.post(f"/api/media/files/{file_id}/audio-tracks/remove",
         json={"keep_track_indices": [0], "expected_last_scanned": stamp, "keep_backup": True,
               "expected_policy_revision": plan["policy_revision"], "acknowledge_policy_warnings": True})
     assert response.status_code == 202
     result = await execute_next(queue)
     assert result.status == "completed"
+    assert len(probes) == 2
     assert result.result["removed_track_indices"] == [1]
     assert queue.source.with_suffix(".mkv.bak").read_bytes() == original
     assert result.result["backup_path"] == str(queue.source.with_suffix(".mkv.bak"))
@@ -568,3 +579,83 @@ async def test_multi_episode_counts_on_supported_databases(queue):
     url = "/api/media/shows/" + str(show["id"])
     assert (await queue.client.get(url)).json()["episode_count"] == 4
     assert (await queue.client.get(url + "/seasons/1")).json()["episode_count"] == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(any(shutil.which(tool) is None for tool in ("ffmpeg", "mkvmerge", "mkvpropedit")), reason="requires native media tools")
+@pytest.mark.parametrize("tamper", [None, "source", "backup"])
+async def test_combined_edit_and_cleanup(queue, monkeypatch, tamper):
+    monkeypatch.setattr(scanner.AudioAnalyzer, "analyze", REAL_ANALYZE)
+    monkeypatch.setattr(media_access, "MEDIA_ROOT", queue.source.parent)
+    monkeypatch.setattr(get_settings(), "media_writes_enabled", True)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono",
+        "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono", "-map", "0:a", "-map", "1:a", "-t", "0.2",
+        "-c:a", "pcm_s16le", "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=jpn",
+        "-disposition:a:0", "default", "-disposition:a:1", "0", str(queue.source)],
+        check=True, capture_output=True, timeout=30)
+    await enqueue_scan(queue)
+    assert (await execute_next(queue)).status == "completed"
+    async with queue.sessions() as db:
+        mf = await db.scalar(select(MediaFile))
+        file_id, stamp = mf.id, mf.last_scanned.isoformat()
+    first_original = queue.source.read_bytes()
+    import os
+    base = f"/api/media/files/{file_id}"
+    verify = await queue.client.put(base + "/tracks/1/verification", json={
+        "language": "en", "previous": None, "expected_last_scanned": stamp, "confirm": True})
+    assert verify.status_code == 200, verify.text
+    plan = (await queue.client.get(base + "/audio-tracks/plan", params={"keep_track_indices": 1})).json()
+    assert "policy_revision" in plan, plan
+    changes = {"keep_track_indices": [1], "default_track_index": 1, "write_languages": {"1": "en"},
+               "expected_last_scanned": stamp, "expected_policy_revision": plan["policy_revision"],
+               "acknowledge_policy_warnings": True}
+    if tamper is None:
+        for incorrect in ({}, {"1": "de"}):
+            rejected = await queue.client.post(base + "/audio-tracks/remove", json=dict(changes, write_languages=incorrect))
+            assert rejected.status_code == 202
+            assert (await execute_next(queue)).status == "failed"
+            assert queue.source.read_bytes() == first_original and not queue.source.with_suffix(".mkv.bak").exists()
+    response = await queue.client.post(base + "/audio-tracks/remove", json=changes)
+    assert response.status_code == 202
+    job = await execute_next(queue)
+    assert job.status == "completed", job.error
+    tracks = REAL_ANALYZE(scanner.AudioAnalyzer(), str(queue.source))["audio_tracks"]
+    assert [(t["language"], t["is_default"]) for t in tracks] == [("en", True)]
+    backup = queue.source.with_suffix(".mkv.bak")
+    assert backup.read_bytes() == first_original
+    edited = queue.source.read_bytes()
+    edit, = (await queue.client.get("/api/jobs/edits/history")).json()["items"]
+    url = f"/api/jobs/edits/{edit['id']}"
+    review = (await queue.client.get(url + "/review")).json()
+    delete = url + "/delete-backup"
+    assert (await queue.client.post(delete, json={"confirm_delete": True, "key": review["key"]})).status_code == 409
+    request = {"confirm_delete": True, "key": review["delete_key"]}
+    assert (await queue.client.post(delete, json=dict(request, confirm_delete=False))).status_code == 422
+    queue.app.dependency_overrides[get_current_user] = lambda: queue.other
+    assert (await queue.client.post(delete, json=request)).status_code == 404
+    queue.app.dependency_overrides[get_current_user] = lambda: queue.user
+    if tamper is None:
+        assert (await queue.client.post(delete, json=request)).status_code == 202
+        monkeypatch.setattr(get_settings(), "media_writes_enabled", False)
+        assert (await execute_next(queue)).status == "failed"
+        assert backup.read_bytes() == first_original
+        monkeypatch.setattr(get_settings(), "media_writes_enabled", True)
+    assert (await queue.client.post(delete, json=request)).status_code == 202
+    if tamper:
+        path = backup if tamper == "backup" else queue.source
+        info = path.stat()
+        changed = bytearray(path.read_bytes())
+        changed[-1] ^= 1
+        path.write_bytes(changed)
+        os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+        assert (await execute_next(queue)).status == "failed"
+        assert backup.exists() and queue.source.exists()
+        if tamper == "backup":
+            assert (await queue.client.post(url + "/restore", json={"confirm": True, "key": review["key"]})).status_code == 202
+            assert (await execute_next(queue)).status == "failed"
+            assert queue.source.read_bytes() == edited
+        return
+    result = await execute_next(queue)
+    assert result.status == "completed", result.error
+    assert queue.source.read_bytes() == edited and not backup.exists()
+    assert (await queue.client.post(delete, json=request)).status_code == 409

@@ -291,7 +291,7 @@ removes audio, writes language tags or edits subtitles.
 
 Before removing tracks, TrackHound requires free space on the source volume
 equal to twice the file size plus 64 MiB for overhead with backups enabled.
-An explicit API request without a backup requires one file size plus 64 MiB.
+The media API requires a backup for track removal.
 If capacity cannot be checked,
 the edit stops. This estimate does not reserve space against other writers.
 
@@ -299,9 +299,13 @@ TrackHound writes a temporary MKV next to the source. Before replacement it
 checks the output is nonempty, compares the selected audio and all non-audio
 tracks by type, codec, language and name, compares chapter entry counts, and
 checks that the source has not changed. These checks cannot detect corruption
-inside a stream or changes to chapter text or timestamps. The UI always asks
-for a backup; the API's `keep_backup` also defaults to `true`. API callers that
-explicitly disable it forgo that recovery copy.
+inside a stream or changes to chapter text or timestamps. The **Edit audio tracks** panel can
+combine removals, a new default and verified language corrections into one
+job. The removal endpoint accepts `default_track_index` and `write_languages`
+(for example `{"1":"en"}`) along with explicit keep indices, scan time and
+policy revision. All indices refer to the file before editing. Include all
+active verified languages or clear the decisions first. The worker checks
+the retained tracks in their new positions.
 
 TrackHound creates an independent `<filename>.mkv.bak` and verifies it byte
 for byte against the original before installing the edit. An existing backup is never
@@ -346,6 +350,27 @@ the current tracks before deciding whether to retry. Test share behavior
 with disposable media first. Do not run the container as root to bypass
 ownership restrictions.
 
+### Installed files and backup cleanup
+
+A successful replacement and a successful library refresh are separate steps.
+If the edit journal says completed but Jobs reports a failed refresh, preserve
+both files, rescan and check the resulting tracks before deciding what to do.
+During the immediate post-edit refresh, a late modification time can be accepted
+only for the same single-link file with the same size and matching SHA-256.
+An unstable analysis is discarded and repeated once. Recovery uses the updated
+identities only after the new analysis succeeds.
+
+Check playback before choosing **Review backup → Delete backup**. Stop other
+writers first. Confirming queues permanent deletion for this edit only.
+The worker rechecks ownership, write access, catalog identity and hashes of
+the edited MKV and original backup. It moves the backup into a unique directory
+without overwriting anything, then verifies it again before deletion. Cleanup requires
+the Linux container, a temporary directory owned by the worker without group
+or other write access, and atomic no-replace rename support. Fixed-mode SMB
+mounts may refuse cleanup. Preserve the backup if that happens. If interrupted,
+check the temporary path in edit history as well as the original backup path.
+Older edits without hashes, missing files and unverified edits are ineligible.
+
 ### Reviewed restore
 
 Open **Jobs > Edit history and backup recovery**. The edit journal persists
@@ -357,7 +382,8 @@ catalog ownership, the write gate and file identity (device, inode, size and
 modification time). A changed mount or a missing catalog record may require
 manual recovery. These checks cannot detect changes that preserve all four values.
 
-The worker copies the original, verifies the MKV has audio, keeps the .bak
+The worker copies the original, checks its recorded SHA-256 when available,
+verifies the MKV has audio, keeps the .bak
 and retains any matching edited version as .before-restore-ID. Allow room for
 both copies on all volumes. Recover a missing source before
 running another scan that might reconcile it out of the catalog. Restoring a

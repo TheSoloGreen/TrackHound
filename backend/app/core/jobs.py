@@ -23,7 +23,7 @@ from app.models.schemas import ScanStatus
 
 logger = logging.getLogger(__name__)
 ACTIVE = ("queued", "running")
-EDITS = ("default_audio", "remove_audio", "restore", "language_tag")
+EDITS = ("delete_backup", "default_audio", "remove_audio", "restore", "language_tag")
 HISTORY_LIMIT = 200
 
 
@@ -92,7 +92,7 @@ class JobManager:
                 await replacements.pause_all(db)
                 await db.execute(update(ScanAlert).where(ScanAlert.status == "pending").values(status="cancelled"))
             await db.execute(update(EditRecord).where(EditRecord.stage.in_(
-                ("writing", "replacing", "restoring"))).values(stage="interrupted"))
+                ("writing", "replacing", "restoring", "deleting"))).values(stage="interrupted"))
             for job in await db.scalars(select(Job).where(Job.kind == "scan", Job.status == "running")):
                 await schedules.record(db, job.user_id, job.id, "interrupted", {}, utcnow())
             await db.execute(update(Job).where(Job.status == "running").values(
@@ -237,10 +237,10 @@ class JobManager:
         while True:
             try:
                 async with async_session_maker() as db:
-                    if kind == "restore":
+                    if kind in ("restore", "delete_backup"):
                         await db.execute(update(EditRecord).where(
                             EditRecord.user_id == user_id, EditRecord.id == payload["edit_id"],
-                            EditRecord.stage == "restoring").values(stage="review"))
+                            EditRecord.stage.in_(("restoring", "deleting"))).values(stage="review"))
                     elif kind in ("scan", "batch", "default_audio", "remove_audio", "language_tag"):
                         await db.execute(update(EditRecord).where(
                             EditRecord.user_id == user_id, EditRecord.job_id == job_id,
@@ -328,12 +328,19 @@ class JobManager:
             return {"message": f"Rescan {outcome}.", "succeeded": succeeded, "failed": failed}, outcome
         async with async_session_maker() as db:
             user = await db.get(User, user_id)
-            if kind == "restore":
-                from app.core.recovery import owned_edit, restore
+            if kind in ("restore", "delete_backup"):
+                from app.core.recovery import owned_edit, restore, delete_verified_backup, cleanup_eligible
                 entry, target = await owned_edit(db, user_id, payload["edit_id"])
                 if target.id != payload["file_id"]:
                     raise HTTPException(409, "Catalog changed since review.")
                 await db.commit()
+                if kind == "delete_backup":
+                    from app.api.jobs import deletion_key
+                    if (not cleanup_eligible(entry, target, payload["reviewed"])
+                            or deletion_key(entry, payload["reviewed"]) != payload["key"]):
+                        raise HTTPException(409, "Backup review expired.")
+                    await asyncio.to_thread(delete_verified_backup, entry, target, payload["reviewed"])
+                    return {"message": "Verified backup deleted. Edited file retained."}, "completed"
                 saved = await asyncio.to_thread(restore, entry, payload["reviewed"])
                 try:
                     await media._refresh_media_file_analysis(db, target, user)
@@ -353,9 +360,9 @@ class JobManager:
                     await media._refresh_media_file_analysis(db, target, user)
                     verified = any(t.track_index == payload["track_index"] and t.language == desired
                                    for t in target.audio_tracks)
-                    await db.commit()
                     if not verified:
                         raise ValueError
+                    await db.commit()
                 except Exception as exc:
                     raise HTTPException(409, "Tag written but refresh failed. Keep the backup and rescan before editing.") from exc
                 return {"message": "Language tag verified. Original preserved as .bak.", "file_id": target.id}, "completed"

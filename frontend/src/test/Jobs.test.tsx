@@ -80,6 +80,28 @@ it('distinguishes a planned backup from a confirmed recovery copy', async () => 
   expect(screen.queryByText('Review backup')).toBeNull()
 })
 
+it('only queues backup deletion with the separate deletion key after explicit confirmation', async () => {
+  vi.spyOn(jobsApi, 'list').mockResolvedValue({ data: { items: [], total: 0 } } as never)
+  vi.spyOn(jobsApi, 'history').mockResolvedValue({ data: { items: [{
+    id: 3, job: 1, stage: 'completed', path: '/media/movie.mkv', kind: 'remove_audio',
+    flags: [true], backup: '/media/movie.mkv.bak', verified_output: true, created_at: job.created_at,
+  }] } } as never)
+  vi.spyOn(jobsApi, 'review').mockResolvedValue({ data: { key: 'restore', delete_key: 'delete', size: 42, missing: false } } as never)
+  vi.spyOn(jobsApi, 'get').mockResolvedValue({ data: { ...job, id: 18, status: 'cancelled' } } as never)
+  const remove = vi.spyOn(jobsApi, 'deleteBackup').mockResolvedValue({ data: { id: 18 } } as never)
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+  renderWithClient(<MemoryRouter><JobsPage /></MemoryRouter>)
+  await userEvent.click(screen.getByText(/Edit history and backup recovery/))
+  await userEvent.click(await screen.findByText('Review backup'))
+  await userEvent.click(await screen.findByText('Delete backup'))
+  expect(confirm.mock.calls[0][0]).toContain('/media/movie.mkv.bak')
+  expect(remove).not.toHaveBeenCalled()
+  await userEvent.click(screen.getByText('Delete backup'))
+  expect(await screen.findByText(/Backup deletion cancelled/)).toBeVisible()
+  expect(screen.getByText('Review backup')).toBeVisible()
+  expect(remove).toHaveBeenCalledWith(3, 'delete')
+})
+
 it('requires a separate review and confirmation before queuing a restore', async () => {
   vi.spyOn(jobsApi, 'list').mockResolvedValue({ data: { items: [], total: 0 } } as never)
   vi.spyOn(jobsApi, 'history').mockResolvedValue({ data: { items: [{

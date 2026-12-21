@@ -495,6 +495,8 @@ class UpdateDefaultAudioResponse(BaseModel):
 class AudioTrackRemovalRequest(BaseModel):
     """Request to remove unwanted audio tracks from an MKV file."""
 
+    default_track_index: int | None = None
+    write_languages: dict[int, str] = Field(default_factory=dict)
     keep_track_indices: Optional[list[int]] = None
     keep_languages: Optional[list[str]] = None
     keep_backup: bool = True
