@@ -1,6 +1,6 @@
 # Web framework
-fastapi>=0.109.0
-uvicorn[standard]>=0.27.0
+fastapi>=0.168.4
+uvicorn[standard]>=0.58.0
 
 # Database
 sqlalchemy[asyncio]>=2.0.0
@@ -19,7 +19,7 @@ python-jose[cryptography]>=3.3.0
 httpx>=0.26.0
 
 # Media analysis
-pymediainfo>=6.0.0
+pymediainfo>=8.0.0
 
 # Plex integration
 plexapi>=4.15.0
