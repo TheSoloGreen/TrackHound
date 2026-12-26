@@ -128,7 +128,7 @@ def _build_audio_track_responses(audio_tracks: list, duration=None, size=0) -> l
             is_default=at.is_default,
             is_forced=at.is_forced,
             title=at.title,
-            role=audio_role({"title": at.title, "language_raw": at.language_raw}),
+            role=audio_role(_audio_track_to_dict(at)),
         )
         for at in sorted(audio_tracks, key=lambda a: a.track_index)
     ]
@@ -146,7 +146,7 @@ def _build_media_file_response(mf: MediaFile, policies=None) -> MediaFileRespons
     rule_status = next_rule = None
     if policies:
         from app.core.preference_engine import EVALUATION_VERSION
-        engine = policies.resolve(mf.file_path, mf.show_id)
+        engine = policies.for_file(mf)
         anime = bool(mf.show and mf.show.is_anime)
         current = mf.issue_policy_revision == engine.revision and mf.issue_evaluation_version == EVALUATION_VERSION
         rule_status = ("needs_scan" if mf.analysis_version != ANALYSIS_VERSION or engine.needs_inventory(mf, anime)
@@ -304,7 +304,7 @@ async def _refresh_media_file_analysis(db: AsyncSession, mf: MediaFile, current_
     mf.file_size = after.st_size
     mf.last_modified = datetime.fromtimestamp(after.st_mtime)
 
-    preference_engine = (await load_policies(db, current_user.id)).resolve(mf.file_path, mf.show_id)
+    preference_engine = (await load_policies(db, current_user.id)).for_file(mf)
     is_anime = bool(mf.show and mf.show.is_anime)
     apply_evaluation(mf, preference_engine, effective, is_anime)
 
@@ -879,7 +879,7 @@ async def update_media_file_default_audio(
     if target is not None:
         _require_current_selection(mf, request.expected_last_scanned)
     else:
-        preferences = (await load_policies(db, current_user.id)).resolve(mf.file_path, mf.show_id).preferences
+        preferences = (await load_policies(db, current_user.id)).for_file(mf).preferences
         target = select_main_track(track_dicts, request.language, preferences.preferred_codecs)
     if target is None or target not in {track["index"] for track in track_dicts}:
         raise HTTPException(status_code=400, detail="No suitable main audio track matches. Review and select an exact track.")
@@ -928,7 +928,7 @@ async def plan_media_file_audio_tracks(
     mf = result.scalar_one_or_none()
     if not mf:
         raise HTTPException(status_code=404, detail="Media file not found")
-    engine = (await load_policies(db, current_user.id)).resolve(mf.file_path, mf.show_id)
+    engine = (await load_policies(db, current_user.id)).for_file(mf)
     is_anime = bool(mf.show and mf.show.is_anime)
     tracks = [_audio_track_to_dict(track) for track in mf.audio_tracks]
     required = engine.required_languages(is_anime)
@@ -989,7 +989,7 @@ async def remove_media_file_audio_tracks(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No audio tracks found")
 
     keep_track_indices = request.keep_track_indices
-    engine = (await load_policies(db, current_user.id)).resolve(mf.file_path, mf.show_id)
+    engine = (await load_policies(db, current_user.id)).for_file(mf)
     is_anime = bool(mf.show and mf.show.is_anime)
     saved_keep_languages = engine.keep_languages
     revision = policy_revision(engine, saved_keep_languages, is_anime, track_dicts)

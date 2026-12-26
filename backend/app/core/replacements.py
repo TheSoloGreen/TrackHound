@@ -86,12 +86,18 @@ def candidate_query(conn, folder, include_dubs):
 
 
 def dialogue(file):
-    return {normalize_language(t.verified_language or t.language_raw)
-            for t in file.audio_tracks if audio_role({"title": t.title, "language_raw": t.language_raw}) == "main"}
+    languages = set()
+    for t in file.audio_tracks:
+        role = audio_role({"title": t.title, "language_raw": t.language_raw, "verified_language": t.verified_language})
+        if role == "music" and t.verified_language:
+            raise Skip("Review the conflicting music title and verified language first.")
+        if role == "main":
+            languages.add(normalize_language(t.verified_language or t.language_raw))
+    return languages
 
 
 def proposal(file, policies, dubs):
-    policy = policies.resolve(file.file_path, file.show_id)
+    policy = policies.for_file(file)
     anime = file.show.is_anime
     if (not file.source_identity or file.analysis_version != ANALYSIS_VERSION
             or policy.needs_inventory(file, anime)):

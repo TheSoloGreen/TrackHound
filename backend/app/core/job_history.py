@@ -105,6 +105,7 @@ async def jobs_page(db, uid, offset, limit, search="", attention=False, job_id=N
 
 def summary(job):
     return dict(id=job.id, kind=job.kind, status=job.status, rejected=bool(job.result.get("rejected")),
+                message=job.result.get("message") if job.kind == "rescan_file" else None,
                 error=job.error, finished_at=job.finished_at.isoformat() if job.finished_at else None)
 
 
@@ -132,7 +133,7 @@ async def timeline(db, uid, entries):
         if verified:
             for t in sorted(media.audio_tracks, key=lambda t: t.track_index):
                 tracks.append(dict(index=t.track_index, language=t.verified_language or t.language,
-                    role=audio_role({"language_raw": t.language_raw, "title": t.title}),
+                    role=audio_role({"language_raw": t.language_raw, "title": t.title, "verified_language": t.verified_language}),
                     is_default=t.is_default, codec=t.codec))
         result.append(dict(id=row.id, job=row.job_id, kind=row.kind, stage=row.stage, path=row.path,
             created_at=row.created_at, flags=evidence.get("original_flags", []), saved=evidence.get("saved"),

@@ -76,6 +76,8 @@ The latest 200 terminal outcomes per account are retained. Open **Jobs → Scan 
 to filter per-file changes for up to 20 recent scans. Filter for audio added in the languages you follow or require. Existing English links keep their original meaning. Historical results may differ from current file flags. Warning-only scans show **Completed with warnings**. Review warning links and check failed files separately. **Needs attention** can locate older problems by title, filename or job number.
 
 **Edit history and backup recovery** links edits to verification, restore and cleanup attempts. Summaries of related outcomes are retained when detailed jobs expire. Older outcomes already discarded before this upgrade cannot be reconstructed. Missing or unreadable files never count as resolved issues.
+
+A completed **File rescan** means the catalog was refreshed. Only an explicit verification result confirms the earlier edit and both checksums. If a rescan cannot verify the edit, preserve the backup and investigate before retrying. After an interrupted, failed or cancelled edit, **Review tracks again** starts a fresh selection with all tracks kept.
 Payloads contain catalog IDs and reviewed options, never saved Plex credentials.
 Plex credentials and current preferences are loaded when work executes; write
 gates, file snapshots, ownership, and reviewed removal policies are checked again.
@@ -278,10 +280,9 @@ its bootstrap owner; an empty list does not transfer ownership to the next login
 The server needs `MEDIA_WRITES_ENABLED=true`, a writable mount under `/media` and
 the relevant MKVToolNix tools. Keep the gate off for a read-only installation.
 Only a manually started scan can use the optional non-anime English default fix.
-It skips profiles, ambiguous metadata and active language reviews. No scan
-removes audio, writes language tags or edits subtitles.
+It skips profiles, ambiguous metadata and active language reviews. If that fix is active in a running manual scan, stop the scan in Jobs or wait for it to finish before changing the rules. No scan removes audio, writes language tags or edits subtitles.
 
-- **Verify in catalog** changes only catalog evidence. A reviewed, separate
+- **Verify in catalog** changes only catalog evidence. Listening and confirming a spoken language can correct a non-linguistic `zxx` tag. An explicit music-only title still marks the track as supplementary. Conflicting music and speech evidence blocks automatic replacement. A reviewed, separate
   **Preview MKV tag change** checks the original, space and existing backup.
   **Confirm MKV change** writes a copy, verifies the target and other tracks,
   preserves the original as `.bak` and reanalyzes the result.

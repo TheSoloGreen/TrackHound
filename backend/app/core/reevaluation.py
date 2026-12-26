@@ -49,7 +49,7 @@ async def preview_rules(db, user_id, proposed):
     async for file in files:
         counts["total"] += 1
         anime = bool(file.show and file.show.is_anime)
-        engine = policies.resolve(file.file_path, file.show_id)
+        engine = policies.for_file(file)
         before = file.has_issues or file.analysis_version == FAILED_ANALYSIS
         after = before
         if file.analysis_version == ANALYSIS_VERSION:
@@ -73,12 +73,12 @@ async def evaluation_status(db, user_id, settings=None):
         total = available = fresh = 0
         rows = await db.stream(select(MediaFile.file_path, MediaFile.show_id, MediaFile.analysis_version,
             MediaFile.issue_policy_revision, MediaFile.issue_evaluation_version, MediaFile.english_subtitles,
-            MediaFile.subtitle_tracks.is_(None).label("unchecked"), Show.is_anime)
+            MediaFile.subtitle_tracks.is_(None).label("unchecked"), Show.is_anime, Show.media_type)
             .outerjoin(Show, and_(Show.id == MediaFile.show_id, Show.user_id == user_id))
             .where(MediaFile.user_id == user_id).execution_options(yield_per=500))
         async for row in rows:
             total += 1
-            policy = policies.resolve(row.file_path, row.show_id)
+            policy = policies.resolve(row.file_path, row.show_id, row.media_type)
             subtitles = policy.checked_subtitles(row.is_anime)
             if row.analysis_version != ANALYSIS_VERSION or (subtitles and (
                     row.unchecked or ("en" in subtitles and row.english_subtitles is None))):
@@ -140,7 +140,7 @@ async def reevaluate_catalog(user_id, payload, save_progress):
                             batch["needs_scan"] += 1
                             continue
                         anime = bool(media_file.show and media_file.show.is_anime)
-                        engine = policies.resolve(media_file.file_path, media_file.show_id)
+                        engine = policies.for_file(media_file)
                         current = (media_file.issue_policy_revision == engine.revision
                                    and media_file.issue_evaluation_version == EVALUATION_VERSION)
                         if not current:

@@ -23,12 +23,16 @@ export function useAuth() {
 
   const login = useCallback(async (accessToken: string) => {
     localStorage.setItem('token', accessToken)
-    setToken(accessToken)
     const response = await authApi.getCurrentUser()
+    if (localStorage.getItem('token') !== accessToken) return
+    setToken(accessToken)
     const previous = queryClient.getQueryData<User>(['currentUser'])
-    if (previous && previous.id !== response.data.id) queryClient.clear()
+    if (previous && previous.id !== response.data.id) {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'token' }))
+      return
+    }
     queryClient.setQueryData(['currentUser'], response.data)
-    window.dispatchEvent(new StorageEvent('storage', { key: 'token', newValue: accessToken }))
+    window.dispatchEvent(new Event('trackhound-login'))
   }, [queryClient])
 
   const logout = useCallback(async () => {
@@ -43,17 +47,12 @@ export function useAuth() {
     window.dispatchEvent(new StorageEvent('storage', { key: 'token', newValue: null }))
   }, [queryClient])
 
-  // Check for token changes (from other tabs or 401 interceptor)
+  // Same-account password rotations keep the successful account form mounted.
+  // SessionProvider remounts the whole application for external changes.
   useEffect(() => {
-    const handleStorageChange = (e: StorageEvent) => {
-      if (e.key === 'token' || e.key === null) {
-        const newToken = localStorage.getItem('token')
-        setToken(newToken)
-      }
-    }
-
-    window.addEventListener('storage', handleStorageChange)
-    return () => window.removeEventListener('storage', handleStorageChange)
+    const sync = () => setToken(localStorage.getItem('token'))
+    window.addEventListener('trackhound-login', sync)
+    return () => window.removeEventListener('trackhound-login', sync)
   }, [])
 
   return {

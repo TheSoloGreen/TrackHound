@@ -24,7 +24,6 @@ class PolicyBook:
             keep=preferences.audio_track_keep_languages)
         self.types = {kind: profile_engine(rules, kind) for kind in ("movie", "tv", "anime")
                       if viewing and (rules := getattr(viewing, kind))}
-        self.media_types = {}
         self.shows = {}
         self.folders = {}
 
@@ -35,15 +34,16 @@ class PolicyBook:
             for parent in Path(path).parents:
                 if parent in self.folders:
                     return self.folders[parent]
-        return self.types.get(media_type or self.media_types.get(show_id), self.default)
+        return self.types.get(media_type, self.default)
+
+    def for_file(self, file):
+        """Use the title already loaded with this file, never a library-wide index."""
+        return self.resolve(file.file_path, file.show_id, file.show.media_type if file.show else None)
 
 
 async def load_policies(db, uid, settings=None):
     settings = settings or await load_user_settings(db, uid)
     book = PolicyBook(settings.audio_preferences, settings.viewing_rules)
-    if book.types:
-        book.media_types = dict((await db.execute(select(Show.id, Show.media_type).where(
-            Show.user_id == uid, Show.media_type.in_(book.types)))).all())
     bindings = await db.execute(
         select(ReviewProfile, Show.id, ScanLocation.path)
         .join_from(ReviewProfile, ProfileAssignment, ProfileAssignment.profile_id == ReviewProfile.id)

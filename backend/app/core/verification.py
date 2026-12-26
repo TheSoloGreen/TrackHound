@@ -65,7 +65,8 @@ def reconcile_tracks(file, info, tracks):
     if getattr(file, "hash_identity", None) != current:
         file.content_sha256 = file.hash_identity = None
     file.source_identity = current
-    return active, [dict(track, language=active.get(track.get("index"), track.get("language"))) for track in tracks]
+    return active, [dict(track, language=active.get(track.get("index"), track.get("language")),
+                         verified_language=active.get(track.get("index"))) for track in tracks]
 
 
 def public_reviews(file):

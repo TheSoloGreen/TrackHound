@@ -60,6 +60,7 @@ it('refreshes on completion even when active jobs fill the first page', async ()
 it('acknowledges a queued file action and links to durable progress instead of claiming completion', async () => {
   vi.spyOn(mediaApi, 'getFiles').mockResolvedValue({ data: { items: [mediaFile], total: 1, pages: 1 } } as never)
   vi.spyOn(mediaApi, 'getAudioTrackRemovalPlan').mockResolvedValue({ data: { file_id: 1, last_scanned: mediaFile.last_scanned, keep_track_indices: [1, 2, 3] } } as never)
+  vi.spyOn(jobsApi, 'get').mockResolvedValue({data:job} as never)
   vi.spyOn(mediaApi, 'rescanFile').mockResolvedValue({ data: job } as never)
   renderWithClient(<MemoryRouter initialEntries={['/files?expanded=1']}><FilesPage /></MemoryRouter>)
   await userEvent.click(await screen.findByRole('button', { name: /Rescan File/i }))
@@ -282,4 +283,18 @@ it('preserves history without offering recovery actions when the catalog entry i
   expect(screen.queryByText('Review backup')).toBeNull()
   expect(screen.queryByText('Restore original')).toBeNull()
   expect(screen.queryByText('Check file locations')).toBeNull()
+})
+
+it('preserves a failed verification warning on an archived, completed file rescan', async () => {
+  vi.spyOn(jobsApi, 'list').mockResolvedValue({data:{items:[],total:0}} as never)
+  const warning = 'Catalog refreshed. The previous edit could not be verified. Keep any backup for manual review.'
+  vi.spyOn(jobsApi, 'history').mockResolvedValue({data:{items:[{
+    id:91, job:89, path:'/media/test.mkv', file_id:1, kind:'remove_audio', stage:'review',
+    created_at:job.created_at, flags:[], jobs:[{id:92, status:'completed', kind:'rescan_file',
+      archived:true, message:warning}],
+  }]}} as never)
+  renderWithClient(<MemoryRouter initialEntries={['/jobs?edit=91']}><JobsPage /></MemoryRouter>)
+  expect(await screen.findByText(warning)).toBeVisible()
+  expect(screen.getByText(/Job #92 · File rescan · completed/)).toBeVisible()
+  expect(screen.queryByText(/Verify by rescan|verified the edited tracks/)).toBeNull()
 })

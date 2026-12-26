@@ -15,6 +15,7 @@ import { Search, AlertTriangle, FileVideo, ChevronDown, ChevronUp, Download, Ref
 import { downloadFiles } from '../api/download'
 import { mediaApi } from '../api/client'
 import { refreshLibrary } from '../api/cache'
+import { useQueuedJob } from '../hooks/useJobs'
 import { useDebounce } from '../hooks/useDebounce'
 import { animeFilters, type AnimeFilter } from '../types'
 import type { MediaFile, PaginatedResponse, IssueCategory, MediaType } from '../types'
@@ -94,6 +95,7 @@ export default function FilesPage() {
   const setExpandedFile = (id: number | null) => update({ expanded: id === null ? undefined : String(id) })
   const [actionError, setActionError] = useState<string | null>(null)
   const [queuedJob, setQueuedJob] = useState<number | null>(null)
+  const latest = useQueuedJob(queuedJob)
   const queryClient = useQueryClient()
   const debouncedSearch = useDebounce(search, 300)
 
@@ -230,7 +232,7 @@ export default function FilesPage() {
         </div>
       )}
 
-      {queuedJob && <p role="status" className="text-sm text-orange-700 dark:text-orange-400">Job #{queuedJob} queued. <Link className="underline" to={'/jobs?job=' + queuedJob}>View progress and results in Jobs</Link>.</p>}
+      {queuedJob && <p role="status" className="text-sm text-orange-700 dark:text-orange-400">Job #{queuedJob} {latest.label}. <Link className="underline" to={'/jobs?job=' + queuedJob}>View progress and results in Jobs</Link>.</p>}
       {actionError && (
         <div className="p-4 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-lg">
           <p className="text-sm text-red-700 dark:text-red-400">{actionError}</p>

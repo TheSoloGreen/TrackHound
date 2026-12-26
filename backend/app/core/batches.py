@@ -157,7 +157,7 @@ async def plan(db, uid, selection):
     if not files or (selection.ids and len(files) != len(selection.ids)):
         raise HTTPException(409, "The selection is empty or has changed. Refresh the filters.")
     policies = await load_policies(db, uid)
-    rows = [await asyncio.to_thread(inspect, file, policies.resolve(file.file_path, file.show_id), selection)
+    rows = [await asyncio.to_thread(inspect, file, policies.for_file(file), selection)
             for file in files]
     volumes = await asyncio.to_thread(capacity, rows)
     ready = [r for r in rows if not r.get("skip")]
@@ -175,7 +175,7 @@ async def perform(db, user, spec, item):
                            .where(MediaFile.id == item["id"], MediaFile.user_id == user.id))
     if not file:
         raise HTTPException(409, "File no longer in the catalog.")
-    policy = (await load_policies(db, user.id)).resolve(file.file_path, file.show_id)
+    policy = (await load_policies(db, user.id)).for_file(file)
     row = await asyncio.to_thread(inspect, file, policy, spec)
     if digest(row) != item["key"] or row.get("skip"):
         raise HTTPException(409, "Plan changed. Review this file again.")

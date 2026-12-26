@@ -2,7 +2,7 @@ import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { expect, it, vi } from 'vitest'
-import { mediaApi } from '../api/client'
+import { jobsApi, mediaApi } from '../api/client'
 import AudioEditor from '../components/AudioEditor'
 import { mediaFile, renderWithClient } from './helpers'
 
@@ -22,6 +22,7 @@ it.each(['default', 'tag'] as const)('keeps every track for a %s-only edit even 
   const remove = vi.spyOn(mediaApi, 'removeAudioTracks').mockResolvedValue({data: {id: 10}} as never)
   const set = vi.spyOn(mediaApi, 'updateDefaultAudio').mockResolvedValue({data: {id: 10}} as never)
   const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+  vi.spyOn(jobsApi, 'get').mockResolvedValue({data:{status:'queued'}} as never)
   const queued = mount(file)
   await user.click(screen.getByText('Edit audio tracks'))
   const apply = await screen.findByText('Apply audio changes')
@@ -68,4 +69,48 @@ it('renders no draft checkboxes while file checks are pending', async () => {
   expect(screen.getByRole('status')).toHaveTextContent('Checking')
   expect(screen.queryByRole('checkbox')).toBeNull()
   expect(screen.queryByText('Apply audio changes')).toBeNull()
+})
+
+it.each(['cancelled', 'failed', 'interrupted'])('offers a fresh review after a %s edit without automatically retrying', async status => {
+  const user = userEvent.setup()
+  vi.spyOn(jobsApi, 'get').mockResolvedValue({data:{id:80, status, error:'Check the backup.'}} as never)
+  const preview = vi.spyOn(mediaApi, 'getAudioTrackRemovalPlan').mockImplementation(async (_, keep) => ({data:{
+    file_id:1, last_scanned:mediaFile.last_scanned, keep_track_indices:keep || [1,2], policy_revision:'p',
+  }}) as never)
+  const removed = vi.spyOn(mediaApi, 'removeAudioTracks').mockReset().mockResolvedValue({data:{id:80}} as never)
+  const confirm = vi.spyOn(window, 'confirm').mockReset().mockReturnValue(true)
+  mount()
+  await user.click(screen.getByText('Edit audio tracks'))
+  await user.click(await screen.findByText('Use suggested removals'))
+  await waitFor(() => expect(screen.getByText('Apply audio changes')).toBeEnabled())
+  await user.click(screen.getByText('Apply audio changes'))
+  expect(await screen.findByText('Check the backup.')).toBeVisible()
+  expect(screen.getByRole('status')).toHaveTextContent('Job #80 ' + status)
+  const count = preview.mock.calls.length
+  await user.click(screen.getByText('Review tracks again'))
+  await waitFor(() => expect(preview.mock.calls.length).toBeGreaterThan(count))
+  expect(screen.getByText('Apply audio changes')).toBeDisabled()
+  for (const checkbox of screen.getAllByRole('checkbox', {name: /^Keep #/})) expect(checkbox).toBeChecked()
+  expect(removed).toHaveBeenCalledTimes(1)
+  expect(confirm).toHaveBeenCalledTimes(1)
+})
+
+it('keeps a submitted edit locked while the job outcome is unavailable', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(jobsApi, 'get').mockReset().mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({data:{id:121,status:'running'}} as never)
+  vi.spyOn(mediaApi, 'getAudioTrackRemovalPlan').mockResolvedValue({data:{
+    file_id:1, last_scanned:mediaFile.last_scanned, keep_track_indices:[1,2,3],
+  }} as never)
+  const requested = vi.spyOn(mediaApi,'updateDefaultAudio').mockReset().mockResolvedValue({data:{id:121}} as never)
+  vi.spyOn(window,'confirm').mockReset().mockReturnValue(true)
+  mount()
+  await user.click(screen.getByText('Edit audio tracks'))
+  await user.selectOptions(await screen.findByRole('combobox'), '2')
+  await user.click(screen.getByText('Apply audio changes'))
+  await user.click(await screen.findByText('Check job again'))
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Job #121 running'))
+  expect(screen.queryByText('Review tracks again')).toBeNull()
+  expect(screen.queryByText('Apply audio changes')).toBeNull()
+  expect(requested).toHaveBeenCalledTimes(1)
 })

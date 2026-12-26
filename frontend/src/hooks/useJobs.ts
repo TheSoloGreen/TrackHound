@@ -26,3 +26,23 @@ export function useJobs(offset = 0, search = '', attention = false, jobId?: numb
   }, [query.data, client, offset, search, attention, jobId])
   return query
 }
+
+// Queue acceptance is not the outcome. A stopped edit may leave every file
+// field unchanged, so a new scan timestamp cannot be the signal to unlock it.
+export function useQueuedJob(id?: number | null) {
+  const client = useQueryClient()
+  const query = useQuery<Job>({
+    queryKey: ['jobs', 'outcome', id], enabled: !!id,
+    queryFn: async () => (await jobsApi.get(id!)).data, retry: false,
+    refetchInterval: q => q.state.status === 'error' ? false :
+      !q.state.data || ['queued', 'running'].includes(q.state.data.status) ? 2000 : false,
+  })
+  const status = query.data?.status
+  const stopped = !!status && ['cancelled', 'interrupted', 'failed', 'completed_with_errors'].includes(status)
+  useEffect(() => {
+    if (status && status !== 'running' && status !== 'queued') void refreshLibrary(client)
+  }, [status, id, client])
+  return {stopped, error: query.data?.error,
+    label: query.isError ? 'status unavailable' : status?.replaceAll('_', ' ') ?? 'queued',
+    unavailable: query.isError, refetch: query.refetch}
+}

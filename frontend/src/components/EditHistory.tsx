@@ -12,11 +12,11 @@ type Edit = {
   flags: boolean[]; backup?: string; saved?: string; temporary?: string; verified_output: boolean; reverified_by?: number
   last_scanned?: string; file_id?: number | null; backup_sha256?: string; output_sha256?: string
   verified_tracks?: {index: number; role: string; language?: string; codec?: string; is_default: boolean}[]
-  jobs?: {id: number; kind: string; status: string; rejected?: boolean; archived?: boolean; error?: string; finished_at?: string}[]
+  jobs?: {id: number; kind: string; status: string; rejected?: boolean; archived?: boolean; message?: string; error?: string; finished_at?: string}[]
 }
 
 const actions: Record<string, string> = {
-  delete_backup: 'Delete backup', restore: 'Restore', rescan_file: 'Verify by rescan',
+  delete_backup: 'Delete backup', restore: 'Restore', rescan_file: 'File rescan',
   default_audio: 'Set default', remove_audio: 'Edit audio', language_tag: 'Write language tag',
 }
 const availability: Record<string, string> = {
@@ -117,6 +117,7 @@ function EditRow({edit}: {edit: Edit}) {
         {j.archived ? 'Job #' + j.id : <Link className="action-link" to={'/jobs?job=' + j.id}>Job #{j.id}</Link>}
         {' · ' + (actions[j.kind] || j.kind) + ' · ' + (j.rejected ? 'rejected' : j.status.replaceAll('_', ' '))}
         {j.finished_at && <span className="muted"> · {formatServerDate(j.finished_at)}</span>}
+        {j.message && <p>{j.message}</p>}
         {j.error && <p className="text-red-700 dark:text-red-400">{j.error}</p>}
       </li>)}
     </ol>}

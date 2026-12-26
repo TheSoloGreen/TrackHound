@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { beforeEach, expect, it, vi } from 'vitest'
 import axe from 'axe-core'
-import { authApi, mediaApi, scanApi, settingsApi } from '../api/client'
+import { authApi, jobsApi, mediaApi, scanApi, settingsApi } from '../api/client'
 import { apiError } from '../api/errors'
 import FilesPage from '../pages/FilesPage'
 import SettingsPage from '../pages/SettingsPage'
@@ -220,6 +220,7 @@ it('requires a fresh batch preview for the current selection before queuing', as
     key: 'reviewed', ready: 1, skipped: 0, enough_space: true, volumes: [],
     items: [{ id: 1, path: '/media/movie.mkv', size: 1024, warnings: [] }],
   }} as never)
+  vi.spyOn(jobsApi, 'get').mockResolvedValue({data:{id:26,status:'queued'}} as never)
   const queue = vi.spyOn(mediaApi, 'queueBatch').mockResolvedValue({data: { id: 26 }} as never)
   renderWithClient(<MemoryRouter initialEntries={['/files?search=movie']}><FilesPage /></MemoryRouter>)
   await userEvent.click(await screen.findByText('File tools'))
@@ -366,4 +367,24 @@ it('names the matched title and season number on a saved dub drill-down instead 
   expect(screen.getByRole('button',{name:'Remove filter Season 2'})).toBeVisible()
   expect(screen.getByText('Optional audio · English · missing')).toBeVisible()
   expect(mediaApi.getFiles).toHaveBeenCalledWith(expect.objectContaining({show_id:25,season_id:16}))
+})
+
+it.each(['audio', 'follow'])('clears the subtitle-only status when selecting %s coverage', async kind => {
+  const user = userEvent.setup()
+  vi.spyOn(mediaApi, 'getStats').mockResolvedValue({data:{coverage:[
+    {kind:'subtitle',language:'en'}, {kind,language:'ja'},
+  ]}} as never)
+  vi.spyOn(mediaApi,'views').mockResolvedValue({data:[]} as never)
+  vi.spyOn(scanApi,'getLocations').mockResolvedValue({data:[]} as never)
+  renderWithClient(<MemoryRouter initialEntries={['/files?coverage_kind=subtitle&coverage_language=en&coverage_status=unchecked']}>
+    <Location /><FilesPage /></MemoryRouter>)
+  await user.click(await screen.findByText(/More filters & saved views/))
+  await waitFor(() => expect(screen.getByLabelText('Language coverage')).toHaveValue('subtitle-en'))
+  expect(screen.getByLabelText('Availability')).toHaveValue('unchecked')
+  await user.selectOptions(screen.getByLabelText('Language coverage'), kind + '-ja')
+  expect(screen.getByLabelText('Availability')).toHaveValue('')
+  expect(screen.getByLabelText('Current URL')).not.toHaveTextContent('coverage_status')
+  expect(mediaApi.getFiles).toHaveBeenLastCalledWith(expect.objectContaining({
+    coverage_kind:kind,coverage_language:'ja',coverage_status:undefined,
+  }))
 })

@@ -158,7 +158,10 @@ class MediaScanner:
             if managed and await scan_state_manager.is_cancel_requested(user_id):
                 return None
             try:
-                existing = await db.scalar(select(MediaFile).where(MediaFile.file_path == file_path, MediaFile.user_id == user_id))
+                match = (await db.execute(select(MediaFile, Show.media_type, Show.is_anime)
+                    .outerjoin(Show, (Show.id == MediaFile.show_id) & (Show.user_id == user_id))
+                    .where(MediaFile.file_path == file_path, MediaFile.user_id == user_id))).first()
+                existing = match[0] if match else None
                 before = await asyncio.to_thread(os.stat, file_path)
                 location = Path(file_path)
                 grouped = self._sidecars.get(location.parent)
@@ -166,12 +169,11 @@ class MediaScanner:
                 external = await asyncio.to_thread(sidecar_tracks, file_path, names) if names != [] else []
                 needs_subtitles = existing and external_changed(existing, external)
                 if existing and (existing.english_subtitles is None or existing.subtitle_tracks is None):
-                    policy = self.policy(file_path, existing.show_id)
+                    policy = self.policy(file_path, existing.show_id, match.media_type)
                     if policy.profile:
-                        needs_subtitles = needs_subtitles or policy.needs_inventory(existing, False)
+                        needs_subtitles = needs_subtitles or policy.needs_inventory(existing, bool(match.is_anime))
                     elif policy.preferences.require_english_subtitles_anime:
-                        needs_subtitles = needs_subtitles or await db.scalar(select(Show.is_anime).where(
-                            Show.id == existing.show_id, Show.user_id == user_id))
+                        needs_subtitles = needs_subtitles or match.is_anime
                 if (incremental and existing and not needs_subtitles and existing.analysis_version == ANALYSIS_VERSION
                         and (not self.plex_revision or (existing.plex_match or {}).get("revision") == self.plex_revision)
                         and existing.last_modified == datetime.fromtimestamp(before.st_mtime) and existing.file_size == before.st_size
@@ -488,7 +490,7 @@ async def run_scan(locations, location_media_types, user_id, incremental=True, u
     """Persist valid files, but reconcile only a complete, uncancelled local scan."""
     await scan_state_manager.update_status(user_id, is_running=True, outcome="running", files_scanned=0,
         files_total=0, files_removed=0, current_file=None, started_at=datetime.now(timezone.utc), finished_at=None,
-        errors=[], warnings=[], error_count=0, warning_count=0)
+        errors=[], warnings=[], warning_paths={}, warning_files={}, changes={}, error_count=0, warning_count=0)
     failed = False
     try:
         if plex_warning:

@@ -95,7 +95,6 @@ async def test_ambiguity_warning_survives_job_and_scan_state_reset(queue, monkey
     assert job.status == "completed_with_warnings"
     assert job.progress["warning_count"] == 1 and job.progress["error_count"] == 0
     autofix.assert_not_called()
-    await scan_state_manager.reset()
     status = (await queue.client.get("/api/scan/status")).json()
     assert status["warnings"] == job.progress["warnings"]
     assert str(source) in status["warnings"][0]
@@ -103,6 +102,19 @@ async def test_ambiguity_warning_survives_job_and_scan_state_reset(queue, monkey
     assert saved["progress"]["warnings"] == status["warnings"]
     assert saved["warning_files"] == status["warning_files"] and "0" in status["warning_files"]
     assert status["outcome"] == "completed_with_warnings" and status["changes"]["failed"] == 0
+
+    # Start another job without clearing the in-memory state. Its first warning
+    # is global and must not reuse the previous scan's file at position zero.
+    monkeypatch.setattr("app.core.encryption.decrypt_value", Mock(side_effect=ValueError("offline")))
+    await enqueue_scan(queue)
+    second = await execute_next(queue)
+    assert second.status == "completed_with_warnings"
+    assert "Stored Plex credentials" in second.progress["warnings"][0]
+    await scan_state_manager.reset()
+    latest = (await queue.client.get("/api/scan/status")).json()
+    assert latest["job_id"] == second.id and latest["warning_files"] == {}
+    assert (await queue.client.get(f"/api/jobs/{second.id}")).json()["warning_files"] == {}
+    assert (await queue.client.get(f"/api/jobs/{job.id}")).json()["warning_files"] == saved["warning_files"]
 
 
 @pytest.mark.asyncio

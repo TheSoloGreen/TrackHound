@@ -135,3 +135,27 @@ def test_missing_mount_is_not_evidence_a_backup_was_deleted(tmp_path, monkeypatc
     path = str(tmp_path / "offline" / "sample.mkv")
     entry = SimpleNamespace(path=path, evidence={"backup": path + ".bak"})
     assert recovery.availability(entry) == {"source": "unavailable", "backup": "unavailable"}
+
+
+@pytest.mark.asyncio
+async def test_rescan_verification_warning_survives_history_retention(queue, recovery_case, monkeypatch):
+    from app.core import jobs
+
+    monkeypatch.setattr(jobs, "HISTORY_LIMIT", 1)
+    edit_id = recovery_case.entry.id
+    warning = "Catalog refreshed. The previous edit could not be verified. Keep any backup for manual review."
+    async with queue.sessions() as db:
+        rescan = Job(user_id=queue.user.id, kind="rescan_file", status="completed", finished_at=datetime(2025, 1, 2),
+                     payload={"edit_id": edit_id}, result={"message": warning, "secret": "private-test-value"})
+        latest = Job(user_id=queue.user.id, kind="scan", status="completed", finished_at=datetime(2025, 1, 3))
+        db.add_all([rescan, latest])
+        await db.commit()
+        for archived in (False, True):
+            entry, = (await queue.client.get("/api/jobs/edits/history", params={"edit_id": edit_id})).json()["items"]
+            row = next(j for j in entry["jobs"] if j["id"] == rescan.id)
+            assert bool(row.get("archived")) == archived
+            assert row["message"] == warning and not entry["reverified_by"]
+            assert "private-test-value" not in str(entry)
+            if not archived:
+                await queue.manager.prune_history(db, queue.user.id)
+                await db.commit()

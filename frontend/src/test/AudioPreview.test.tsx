@@ -122,3 +122,14 @@ it('keeps zxx available for manual review while starting on dialogue and highlig
     ['/api/media/files/1/tracks/1/sample', 25], ['/api/media/files/1/tracks/3/sample', 25],
   ])
 })
+
+it('shows a catalog-corrected zxx tag as dialogue in the selector and verification row', async () => {
+  setup(100000, {...mediaFile, audio_tracks:[
+    {...mediaFile.audio_tracks[0], language_raw:'zxx', language:'en', verified_language:'en', role:'main'},
+    mediaFile.audio_tracks[1],
+  ]})
+  expect(await screen.findByLabelText('Sample audio track')).toHaveValue('1')
+  expect(screen.getByLabelText('Verified language for track 1')).toBeVisible()
+  expect(screen.getByText(/Catalog verification English/)).toBeVisible()
+  expect(screen.queryByText(/Music only/)).toBeNull()
+})

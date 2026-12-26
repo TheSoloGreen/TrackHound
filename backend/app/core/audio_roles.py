@@ -15,7 +15,10 @@ def audio_role(track: dict) -> str:
         return "music"
     # ISO 639-2 zxx explicitly denotes non-linguistic content. An untagged
     # track (und) remains uncertain dialogue and must still get reviewed.
-    if str(track.get("language_raw") or track.get("language") or "").strip().casefold() == "zxx":
+    # Only an explicit, still-current listening decision can correct that tag.
+    # A measured language (e.g. inferred from the title) is not confirmation.
+    if (str(track.get("language_raw") or track.get("language") or "").strip().casefold() == "zxx"
+            and not normalize_language(track.get("verified_language"))):
         return "music"
     return "main"
 

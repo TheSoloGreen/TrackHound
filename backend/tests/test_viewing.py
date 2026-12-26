@@ -53,26 +53,25 @@ def test_independent_dialogue_and_override_order_and_no_optional_replacements():
                         follow_audio=["en"], follow_subtitles=["es"], check_default=False)
     book = PolicyBook(AudioPreferences(), ViewingRules(account=ProfileRules(name="Inventory"), anime=rule))
     path = "/test/shows/anime/show.mkv"
-    file = SimpleNamespace(file_path=path, show_id=4, show=SimpleNamespace(is_anime=True),
+    file = SimpleNamespace(file_path=path, show_id=4, show=SimpleNamespace(is_anime=True, media_type="anime"),
         source_identity=[1], analysis_version=1, audio_tracks=[
             SimpleNamespace(language_raw="jpn", verified_language=None, title=None)],
         subtitle_tracks=[dict(language="fr", source="embedded", title="Signs only", dialogue=False, is_forced=True)],
         external_subtitles="missing")
-    book.media_types[4] = "anime"
-    assert book.resolve(path, 4).source == "anime"
-    issues, _, coverage, _ = evaluate_evidence(file, book.resolve(path, 4), [track("ja")], True)
+    assert book.for_file(file).source == "anime"
+    issues, _, coverage, _ = evaluate_evidence(file, book.for_file(file), [track("ja")], True)
     assert [i.code for i in issues] == ["MISSING_SUBTITLES_FR"]
     assert coverage["optional_sub", "es"] == "missing"
     file.subtitle_tracks.append(dict(language="fr", source="external", dialogue=True))
-    assert not evaluate_evidence(file, book.resolve(path, 4), [track("ja")], True)[0]
+    assert not evaluate_evidence(file, book.for_file(file), [track("ja")], True)[0]
     with pytest.raises(Skip, match="meets"):
         proposal(file, book, True)
     from pathlib import Path
     book.folders[Path("/test")] = profile_engine(ProfileRules(name="Parent"), "folder")
     book.folders[Path("/test/shows")] = profile_engine(ProfileRules(name="Child"), "folder")
-    assert book.resolve(path, 4).profile.name == "Child"
+    assert book.for_file(file).profile.name == "Child"
     book.shows[4] = profile_engine(ProfileRules(name="Title"), "title")
-    assert book.resolve(path, 4).profile.name == "Title"
+    assert book.for_file(file).profile.name == "Title"
 
 
 @pytest.mark.asyncio
@@ -286,3 +285,71 @@ async def test_sqlite_setting_saves_during_a_background_write(catalog, monkeypat
         else:
             assert attempts == 2 and response.status_code == 200
             assert sorted(keys) == ["viewing_rules", "viewing_setup"] and queued == ["reevaluate"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("writes,scheduled", [(True, False), (True, True), (False, False)])
+async def test_viewing_rule_save_cannot_silently_leave_a_running_auto_edit_scan(catalog, monkeypatch, writes, scheduled):
+    from app.config import get_settings
+    from app.models.entities import UserPreference
+
+    monkeypatch.setattr(get_settings(), "media_writes_enabled", writes)
+    async with catalog.sessions() as db:
+        db.add(UserPreference(user_id=catalog.user.id, key="audio_preferences",
+                               value='{"auto_fix_english_default_non_anime":true}'))
+        scan = Job(user_id=catalog.user.id, kind="scan", status="running", payload={"scheduled":scheduled})
+        db.add(scan)
+        await db.commit()
+    client = catalog.client
+    rules = {"account": {"name": "Inventory", "required_audio": [], "check_default": False}}
+    response = await client.put("/api/settings/viewing", json=rules)
+    if writes and not scheduled:
+        assert response.status_code == 409 and "manual scan" in response.json()["detail"]
+        assert (await client.get("/api/settings")).json()["viewing_rules"] is None
+        assert (await client.delete("/api/settings")).status_code == 409
+        assert (await client.put("/api/settings/profiles/assign/folder/" + str(catalog.location.id),
+                                 json={"profile_id": None})).status_code == 409
+        async with catalog.sessions() as db:
+            assert not await db.scalar(select(Job).where(Job.kind == "reevaluate"))
+            (await db.get(Job, scan.id)).status = "completed"
+            await db.commit()
+        response = await client.put("/api/settings/viewing", json=rules)
+    assert response.status_code == 200 and response.json()["viewing_rules"]["account"]["name"] == "Inventory"
+
+
+def test_verified_dialogue_blocks_an_unnecessary_replacement():
+    from app.core.analyzer import ANALYSIS_VERSION
+
+    book = PolicyBook(AudioPreferences(), ViewingRules(account=ProfileRules(name="English", required_audio=["en"])))
+    correction = SimpleNamespace(title=None, verified_language="en", language_raw="zxx")
+    file = SimpleNamespace(file_path="/test/movie.mkv", show_id=4,
+        show=SimpleNamespace(is_anime=False, media_type="movie"), source_identity=[1],
+        analysis_version=ANALYSIS_VERSION, subtitle_tracks=[], audio_tracks=[
+            SimpleNamespace(language_raw="jpn", verified_language=None, title=None), correction])
+    with pytest.raises(Skip, match="meets"):
+        proposal(file, book, False)
+    correction.title = "Isolated score"
+    with pytest.raises(Skip, match="conflicting"):
+        proposal(file, book, False)
+
+
+@pytest.mark.asyncio
+async def test_loading_type_rules_does_not_read_the_whole_title_catalog(catalog, monkeypatch):
+    from app.core.profiles import load_policies
+    from app.core.user_settings import load_user_settings
+    from sqlalchemy import event
+
+    async with catalog.sessions() as db:
+        settings = await load_user_settings(db, catalog.user.id)
+        settings.viewing_rules = ViewingRules(account=ProfileRules(name="Standard"), movie=ProfileRules(name="Films"))
+        queries = []
+        connection = (await db.connection()).sync_connection
+        def record(conn, cursor, statement, parameters, context, executemany):
+            queries.append(" ".join(statement.lower().split()))
+        event.listen(connection, "before_cursor_execute", record)
+        try:
+            book = await load_policies(db, catalog.user.id, settings)
+        finally:
+            event.remove(connection, "before_cursor_execute", record)
+        assert not any(" from shows " in query for query in queries)
+        assert book.resolve("/test.mkv", 12345, "movie").profile.name == "Films"

@@ -15,7 +15,7 @@ from app.api.schedules import router as schedules_router
 from app.api.managers import router as managers_router
 from app.api.plex import router as plex_router
 from app.api.profiles import router as profiles_router
-from app.core.user_settings import load_user_settings
+from app.core.user_settings import load_user_settings, settings_for_rule_change
 from app.core import jobs
 from app.core.reevaluation import evaluation_status, reevaluation_payload, preview_rules
 from app.models.viewing import ViewingRules
@@ -97,7 +97,7 @@ async def save_viewing(body: ViewingRules, current_user: Annotated[User, Depends
                        db: Annotated[AsyncSession, Depends(get_db)]):
     uid = current_user.id
     async with jobs.job_manager.write_admission(db, uid, "settings"):
-        before = await load_user_settings(db, uid)
+        before = await settings_for_rule_change(db, uid)
         await set_user_preference(db, uid, "viewing_rules", body.model_dump_json())
         await set_user_preference(db, uid, "viewing_setup", "true")
         await db.flush()
@@ -127,7 +127,7 @@ async def update_settings(
     """Update user settings."""
     user_id = current_user.id
     async with jobs.job_manager.write_admission(db, user_id, "settings"):
-        before = await load_user_settings(db, user_id)
+        before = await settings_for_rule_change(db, user_id)
         for key in ("audio_preferences", "anime_detection", "file_extensions"):
             value = getattr(updates, key)
             if value is not None:
@@ -150,7 +150,7 @@ async def reset_settings(
     """Reset all settings to defaults."""
     user_id = current_user.id
     async with jobs.job_manager.write_admission(db, user_id, "settings"):
-        before = await load_user_settings(db, user_id)
+        before = await settings_for_rule_change(db, user_id)
         await db.execute(delete(UserPreference).where(UserPreference.user_id == user_id,
             UserPreference.key.in_(("audio_preferences", "anime_detection", "file_extensions", "viewing_rules"))))
         after = await load_user_settings(db, user_id)

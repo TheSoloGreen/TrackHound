@@ -6,6 +6,7 @@ import { apiError } from '../api/errors'
 import { refreshLibrary } from '../api/cache'
 import type { AudioTrack, AudioTrackRemovalPlan, MediaFile } from '../types'
 import { languageMessage, languageName, trackLabel, trackRole } from '../utils/languages'
+import { useQueuedJob } from '../hooks/useJobs'
 import { Reduction } from './StorageReview'
 
 function describe(t: AudioTrack) {
@@ -101,6 +102,16 @@ function Selection({file, onQueued}: Props) {
     },
     onError: () => refreshLibrary(client),
   })
+  const job = useQueuedJob(queue.data?.data.id)
+  function reviewAgain() {
+    if (!job.stopped) return
+    setKeep(all)
+    setTags([])
+    setChoice('')
+    acknowledge(false)
+    void refreshLibrary(client)
+    queue.reset()
+  }
   const ready = valid && !checkPending && !queue.isPending && !queue.isSuccess && keep.length > 0 && changed &&
     !unhandled && (!lostDefault || acknowledged) && (defaultOnly ? access.set_default_audio :
       access.remove_audio_tracks && matches && !preview.error && (!tags.length || access.set_default_audio))
@@ -124,7 +135,15 @@ function Selection({file, onQueued}: Props) {
   }
   if (access.remove_audio_tracks && base.isLoading) return <p role="status">Checking the file and current tracks…</p>
   if (!valid) return <Blocked file={file} reason={apiError(base.error, 'File or tracks changed. Rescan before editing.')} retry={() => void base.refetch()} />
-  if (queue.isSuccess) return <p role="status">Job #{queue.data.data.id} queued. <Link className="action-link" to={'/jobs?job=' + queue.data.data.id}>Check progress</Link></p>
+  if (queue.isSuccess) return <div className="space-y-2">
+    <p role="status">Job #{queue.data.data.id} {job.label}. <Link className="action-link" to={'/jobs?job=' + queue.data.data.id}>Check progress</Link></p>
+    {job.unavailable && <button className="action-link" onClick={() => void job.refetch()}>Check job again</button>}
+    {job.stopped && <>
+      {job.error && <p role="alert">{job.error}</p>}
+      <p>Check the file and preserve any backup before trying again.</p>
+      <button className="secondary" onClick={reviewAgain}>Review tracks again</button>
+    </>}
+  </div>
   return <div className="space-y-3">
     {access.remove_audio_tracks && <>
       <div className="flex flex-wrap gap-3 items-center">

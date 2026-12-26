@@ -1,11 +1,13 @@
-import { screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { authApi } from '../api/client'
 import { useAuth } from '../hooks/useAuth'
 import AuthenticationSettings from '../components/AuthenticationSettings'
 import BuildVersion from '../components/BuildVersion'
-import { renderWithClient } from './helpers'
+import { deferred, renderWithClient } from './helpers'
+import { useQueryClient, type QueryClient } from '@tanstack/react-query'
+import SessionProvider from '../components/SessionProvider'
 
 beforeEach(() => { vi.restoreAllMocks(); localStorage.clear() })
 
@@ -54,4 +56,44 @@ it('displays the running server version and revision, including the full revisio
   vi.spyOn(authApi, 'getBuildInfo').mockResolvedValue({ data: { version: '0.2.0', revision: 'abc123def4567890' } } as never)
   renderWithClient(<BuildVersion />)
   expect(await screen.findByText('TrackHound v0.2.0 · abc123def456')).toHaveAttribute('title', 'Container revision: abc123def4567890')
+})
+
+it('drops cached media and waits for a new identity on tab switches and expired sessions', async () => {
+  localStorage.setItem('token', 'first')
+  vi.spyOn(authApi, 'getConfig').mockResolvedValue({ data: { mode: 'login' } } as never)
+  const second = deferred<Awaited<ReturnType<typeof authApi.getCurrentUser>>>()
+  const me = vi.spyOn(authApi, 'getCurrentUser')
+    .mockResolvedValueOnce({data:{id:1,username:'first'}} as never)
+    .mockReturnValueOnce(second.promise)
+  let active!: QueryClient
+  function Inspect() {
+    active = useQueryClient()
+    return <Session />
+  }
+  render(<SessionProvider><Inspect /></SessionProvider>)
+  expect(await screen.findByText('Library for first; login required')).toBeVisible()
+  const original = active
+  original.setQueryData(['editHistory', 0], [{path:'private-file'}])
+  original.setQueryData(['dubs'], ['private-title'])
+  act(() => {
+    localStorage.setItem('token','second')
+    window.dispatchEvent(new StorageEvent('storage',{key:'token',newValue:'second'}))
+  })
+  expect(screen.queryByText(/first/)).toBeNull()
+  await waitFor(() => expect(me).toHaveBeenCalledTimes(2))
+  expect(original.getQueryCache().getAll()).toHaveLength(0)
+  expect(active).not.toBe(original)
+  original.setQueryData(['dubs'], ['stale-response'])
+  expect(active.getQueryData(['dubs'])).toBeUndefined()
+  expect(active.getQueryData(['editHistory', 0])).toBeUndefined()
+  second.resolve({data:{id:2,username:'second'}} as never)
+  expect(await screen.findByText('Library for second; login required')).toBeVisible()
+  const rotated = active
+  act(() => {
+    localStorage.removeItem('token')
+    window.dispatchEvent(new StorageEvent('storage',{key:'token',newValue:null}))
+  })
+  expect(await screen.findByText('Sign in required')).toBeVisible()
+  expect(rotated.getQueryCache().getAll()).toHaveLength(0)
+  expect(me).toHaveBeenCalledTimes(2)
 })

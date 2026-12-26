@@ -10,7 +10,7 @@ from app.api.auth import get_current_user
 from app.core import jobs
 from app.core.profiles import ProfileRules
 from app.core.reevaluation import reevaluation_payload
-from app.core.user_settings import load_user_settings
+from app.core.user_settings import load_user_settings, settings_for_rule_change
 from app.models.database import get_db
 from app.models.entities import ProfileAssignment, ReviewProfile, ScanLocation, Show, User
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -64,6 +64,7 @@ async def create(rules: ProfileRules, user: Account, db: Database):
 async def update(profile_id: int, rules: ProfileRules, user: Account, db: Database):
     uid = user.id
     async with jobs.job_manager.write_admission(db, uid, "settings"):
+        await settings_for_rule_change(db, uid)
         profile = await owned(db, uid, profile_id)
         if profile.rules != rules.model_dump():
             profile.rules = rules.model_dump()
@@ -75,6 +76,7 @@ async def update(profile_id: int, rules: ProfileRules, user: Account, db: Databa
 async def delete_profile(profile_id: int, user: Account, db: Database):
     uid = user.id
     async with jobs.job_manager.write_admission(db, uid, "settings"):
+        await settings_for_rule_change(db, uid)
         await db.delete(await owned(db, uid, profile_id))
         await refresh(db, uid)
     return {"id": profile_id}
@@ -85,6 +87,7 @@ async def assign(target: Literal["title", "folder"], target_id: int, request: As
     uid = user.id
     model, field = (Show, "show_id") if target == "title" else (ScanLocation, "location_id")
     async with jobs.job_manager.write_admission(db, uid, "settings"):
+        await settings_for_rule_change(db, uid)
         if not await db.scalar(select(model.id).where(model.id == target_id, model.user_id == uid)):
             raise HTTPException(404, "Profile target not found.")
         current = await db.scalar(select(ProfileAssignment).where(getattr(ProfileAssignment, field) == target_id))

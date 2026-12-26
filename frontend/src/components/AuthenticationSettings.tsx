@@ -23,6 +23,8 @@ export default function AuthenticationSettings() {
     try {
       await authApi.setConfig({ mode: selected, ...(enabling ? { username, password } : {}) })
       localStorage.removeItem('token')
+      // A shared instance may have no token to remove in the other tabs.
+      localStorage.setItem('trackhound-auth-policy', String(Date.now()))
       window.dispatchEvent(new StorageEvent('storage', { key: 'token', newValue: null }))
       setPassword(''); setConfirmation(''); setMode(null)
       // Refetch policy and identity together; None always uses the shared owner.

@@ -14,10 +14,12 @@ export function extraFilters(params: URLSearchParams): FileFilters {
     return Number.isSafeInteger(value) && value > 0 ? value : undefined
   }
   const text = (key: string) => params.get(key)?.trim() || undefined
+  const kind = text('coverage_kind') as Coverage['kind'] | undefined
+  const status = text('coverage_status') as Coverage['status'] | undefined
   return {
     location_id: id('location_id'), show_id: id('show_id'), season_id: id('season_id'),
-    coverage_kind: text('coverage_kind') as Coverage['kind'] | undefined,
-    coverage_language: text('coverage_language'), coverage_status: text('coverage_status') as Coverage['status'] | undefined,
+    coverage_kind: kind, coverage_language: text('coverage_language'),
+    coverage_status: status === 'unchecked' && !kind?.includes('sub') ? undefined : status,
     information: params.get('information') === 'true' || undefined,
     language: languageCode(text('language') || '') || text('language'), codec: text('codec'), channels: id('channels'),
     default_status: text('default_status'), sort: text('sort'), direction: text('direction'),
@@ -53,6 +55,7 @@ export default function ReviewFilters({ filters }: { filters: FileFilters }) {
       if (value) {
         next.set('coverage_kind', kind)
         next.set('coverage_language', lang)
+        if (!kind.includes('sub') && next.get('coverage_status') === 'unchecked') next.delete('coverage_status')
         if (filters.issue_category === 'scan_failed') {
           next.delete('issue_category')
           next.delete('has_issues')

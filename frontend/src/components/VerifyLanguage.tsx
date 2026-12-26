@@ -6,6 +6,7 @@ import { Link } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { mediaApi } from '../api/client'
 import { apiError } from '../api/errors'
+import { useQueuedJob } from '../hooks/useJobs'
 import { refreshLibrary } from '../api/cache'
 import type { AudioTrack, MediaFile } from '../types'
 
@@ -24,14 +25,18 @@ function LanguageDecision({ file, track, active }: { file: MediaFile; track: Aud
     mutationFn: async (key: string) => (await mediaApi.writeTag(file.id, index, key)).data,
     onSuccess: () => client.invalidateQueries({ queryKey: ['jobs'] }),
   })
+  const job = useQueuedJob(write.data?.id)
   const busy = preview.isPending || save.isPending || write.isPending
   const error = save.error || preview.error || write.error
   const review = preview.data
   return <fieldset aria-current={active ? 'true' : undefined}
-    className={'min-w-0 rounded-lg p-2 space-y-2 ' + (active ? 'ring-2 ring-orange-500 bg-orange-500/5' : '')} disabled={busy || write.isSuccess}>
+    className={'min-w-0 rounded-lg p-2 space-y-2 ' + (active ? 'ring-2 ring-orange-500 bg-orange-500/5' : '')} disabled={busy || (write.isSuccess && !job.stopped)}>
     <legend className="font-medium">{active && 'Selected sample · '}#{index} · {trackLabel(track)} · {track.title || track.codec}</legend>
     <p className="muted">File tag {track.language_raw || 'unset'}{trackRole(track) !== 'Music only' && ' · Detected ' + languageName(track.measured_language)}
       {verified && ' · Catalog verification ' + languageName(verified)}</p>
+    {trackRole(track) === 'Music only' && verified && <p className="muted">
+      The track title still marks this as music. It cannot satisfy a dialogue rule or trigger an automatic replacement.
+    </p>}
     <div className="flex flex-wrap gap-3 items-center">
       <LanguageInput label={'Verified language for track ' + index} value={value} onChange={v => {setValue(v); preview.reset()}} />
       <button disabled={!code || code === verified} onClick={() => code && save.mutate(code)}
@@ -49,7 +54,8 @@ function LanguageDecision({ file, track, active }: { file: MediaFile; track: Aud
       </div>
     </div>}
     {error && <p role="alert">{apiError(error, 'Could not verify this language. Refresh the file and try again.')}</p>}
-    {write.data && <Link to="/jobs" className="underline">View job #{write.data.id} and recovery options</Link>}
+    {write.data && <p><Link to={'/jobs?job=' + write.data.id} className="underline">View job #{write.data.id} and recovery options</Link> · {job.label}</p>}
+    {job.stopped && <button className="action-link" onClick={() => {preview.reset(); write.reset()}}>Review tag again</button>}
   </fieldset>
 }
 

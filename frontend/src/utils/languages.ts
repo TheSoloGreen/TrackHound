@@ -21,10 +21,10 @@ export function languageMessage(message: string) {
       (_, codes: string) => 'Need main audio in one of ' + languageList(codes.split(', ')))
 }
 
-export function trackRole(track: Pick<AudioTrack, 'role' | 'language_raw' | 'title'>) {
+export function trackRole(track: Pick<AudioTrack, 'role' | 'language_raw' | 'title' | 'verified_language'>) {
   if (track.role === 'commentary') return 'Commentary'
   if (track.role === 'audio_description') return 'Audio description'
-  if (track.role === 'music' || track.language_raw?.trim().toLowerCase() === 'zxx') return 'Music only'
+  if (track.role === 'music' || (!track.verified_language && track.language_raw?.trim().toLowerCase() === 'zxx')) return 'Music only'
   return 'Dialogue'
 }
 export function trackLabel(track: AudioTrack) {
