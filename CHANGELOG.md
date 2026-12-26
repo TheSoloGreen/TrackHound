@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.1
+
+- If only the staged MKV timestamp changes during the first checksum, TrackHound independently repeats the edit from the original. Both outputs and a stable reread must match before verification continues. This check needs an anonymous temporary file on the media volume. Allow extra time on remote shares.
+- Backup review can verify a delayed timestamp against the recorded SHA-256. Confirmation is tied to the exact files reviewed. Another change invalidates the review.
+- Jobs distinguishes a missing backup, changed content or identity, and permission errors. A rejected deletion confirmation now leaves a failed history entry with its reason, even when no work was queued.
+- A missing backup alone provides no evidence of who removed it. Check the mount and edit history before retrying.
+
+Use `ghcr.io/thesologreen/trackhound:1.4.1` with your existing data and keys. No database migration is needed from v1.4.0. Finish pending recovery jobs before upgrading and reopen any old reviews. Keep older backups without verification evidence. Test a disposable MKV first and check playback before confirming deletion.
+
 ## 1.4.0
 
 - Use **Files → Edit audio tracks** to remove unwanted tracks, choose a retained default and write verified language tags in one job with one original backup.

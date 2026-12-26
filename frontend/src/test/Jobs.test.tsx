@@ -102,6 +102,50 @@ it('only queues backup deletion with the separate deletion key after explicit co
   expect(remove).toHaveBeenCalledWith(3, 'delete')
 })
 
+it.each(['Backup is missing.', 'Backup changed or is unsafe.', 'Permission denied for backup.'])(
+  'shows the specific backup review failure and offers no destructive action for %s', async detail => {
+    vi.spyOn(jobsApi, 'list').mockResolvedValue({ data: { items: [], total: 0 } } as never)
+    vi.spyOn(jobsApi, 'history').mockResolvedValue({ data: { items: [{
+      id: 3, job: 1, stage: 'completed', path: '/media/movie.mkv', kind: 'remove_audio',
+      flags: [true], backup: '/media/movie.mkv.bak', verified_output: true, created_at: job.created_at,
+    }] } } as never)
+    vi.spyOn(jobsApi, 'review').mockRejectedValue({ isAxiosError: true, response: { data: { detail } } })
+    renderWithClient(<MemoryRouter><JobsPage /></MemoryRouter>)
+    await userEvent.click(screen.getByText(/Edit history and backup recovery/))
+    await userEvent.click(await screen.findByText('Review backup'))
+    expect(await screen.findByRole('alert')).toHaveTextContent(detail)
+    expect(screen.queryByText('Delete backup')).toBeNull()
+    expect(screen.queryByText('Confirm restore')).toBeNull()
+  })
+
+it('shows verified late timestamps and refreshes rejected deletions without keeping stale confirmations', async () => {
+  const rejected = { ...job, kind: 'delete_backup', status: 'failed', result: { rejected: true },
+    error: 'Backup deletion rejected for edit #3. Backup is missing.' }
+  vi.spyOn(jobsApi, 'list').mockResolvedValueOnce({ data: { items: [], total: 0 } } as never)
+    .mockResolvedValue({ data: { items: [rejected], total: 1 } } as never)
+  vi.spyOn(jobsApi, 'history').mockResolvedValue({ data: { items: [{
+    id: 3, job: 1, stage: 'completed', path: '/media/movie.mkv', kind: 'remove_audio',
+    flags: [true], backup: '/media/movie.mkv.bak', verified_output: true, created_at: job.created_at,
+  }] } } as never)
+  vi.spyOn(jobsApi, 'review').mockResolvedValue({ data: { key: 'restore', delete_key: 'delete', size: 42,
+    missing: false, timestamp_verified: true } } as never)
+  vi.spyOn(jobsApi, 'deleteBackup').mockRejectedValue({ isAxiosError: true,
+    response: { data: { detail: 'Deletion rejected (job #11). Backup is missing.' } } })
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
+  renderWithClient(<MemoryRouter><JobsPage /></MemoryRouter>)
+  await userEvent.click(screen.getByText(/Edit history and backup recovery/))
+  await userEvent.click(await screen.findByText('Review backup'))
+  expect(await screen.findByText(/SHA-256 checksum matches/)).toBeVisible()
+  await userEvent.click(screen.getByText('Delete backup'))
+  expect(await screen.findByText(/Deletion rejected \(job #11\)/)).toBeVisible()
+  expect(await screen.findByText('#11 · Backup deletion · rejected')).toBeVisible()
+  expect(screen.queryByText('Delete backup')).toBeNull()
+  expect(screen.queryByText('Confirm restore')).toBeNull()
+  await userEvent.click(screen.getByText('Review backup'))
+  expect(await screen.findByText('Delete backup')).toBeVisible()
+  expect(screen.queryByText(/Deletion rejected \(job #11\)/)).toBeNull()
+})
+
 it('requires a separate review and confirmation before queuing a restore', async () => {
   vi.spyOn(jobsApi, 'list').mockResolvedValue({ data: { items: [], total: 0 } } as never)
   vi.spyOn(jobsApi, 'history').mockResolvedValue({ data: { items: [{

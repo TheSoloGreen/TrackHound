@@ -6,6 +6,7 @@ import errno
 import os
 import logging
 from pathlib import Path
+from threading import Lock
 import shutil
 import stat
 import sys
@@ -20,6 +21,7 @@ from app.core.job_context import current_job
 from app.models.entities import EditRecord, MediaFile
 
 logger = logging.getLogger(__name__)
+_review_hash_lock = Lock()
 
 
 def identity(path):
@@ -251,6 +253,10 @@ async def owned_edit(db, user_id, edit_id):
     return entry, media
 
 
+class ChecksumMismatch(ValueError):
+    """The file bytes do not match the checksum recorded at edit time."""
+
+
 def check_content(path, expected, digest, *, settle=False):
     """Only allow mtime drift with a stable, pinned, byte-identical file."""
     current = _check_copy(path.lstat(), expected, str(path), allow_mtime=settle)
@@ -262,7 +268,7 @@ def check_content(path, expected, digest, *, settle=False):
     with os.fdopen(os.open(path, flags), "rb") as stream:
         _check_copy(os.fstat(stream.fileno()), current, "opened file")
         if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
-            raise ValueError("SHA-256 mismatch")
+            raise ChecksumMismatch("SHA-256 mismatch")
         _check_copy(os.fstat(stream.fileno()), current, "hashed file")
     _check_copy(path.lstat(), current, "verified path")
     if current != expected:
@@ -290,6 +296,15 @@ def verify_install(entry, before, after):
         raise HTTPException(409, "Edited file or backup changed. Preserve both and review manually.") from exc
 
 
+def review_key(action, entry, file_id, actual, backup):
+    """Bind each action independently to the owned edit, catalog target and reviewed files."""
+    e = entry.evidence
+    evidence = (action, entry.user_id, entry.id, entry.kind, entry.stage, file_id, entry.path, actual, backup,
+                e["original"], e.get("output"), e.get("backup_identity"), e.get("scanned"),
+                e.get("backup_sha256"), e.get("output_sha256"))
+    return hashlib.sha256(str(evidence).encode()).hexdigest()
+
+
 def cleanup_eligible(entry, media, actual):
     from app.core.analyzer import FAILED_ANALYSIS
     e = entry.evidence
@@ -303,45 +318,55 @@ def _check_private_directory(path, fd):
     if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
             or info.st_mode & 0o022 or not os.path.samestat(info, path.lstat())
             or path.resolve(strict=True) != path):
-        raise ValueError("Cannot isolate backup in a protected directory")
+        raise PermissionError(errno.EPERM, "Cannot isolate backup in a protected directory")
 
 
-def delete_verified_backup(entry, media, reviewed):
+def delete_verified_backup(entry, media, reviewed, confirmed_backup=None):
     """Never unlink a shared .bak name. Isolate it and verify again before disposal."""
     from app.core.audio_fixer import _edit_lock
     source = Path(entry.path)
     backup = Path(entry.path + ".bak")
     e = entry.evidence
+    if confirmed_backup is None:
+        confirmed_backup = e.get("backup_identity")
     with _edit_lock:
-        if not cleanup_eligible(entry, media, reviewed) or validate_restore(entry) != reviewed:
+        if not cleanup_eligible(entry, media, reviewed) or validate_restore(entry, confirmed_backup) != reviewed:
             raise HTTPException(409, "Edit or backup changed. Review again.")
         directory = fd = None
         try:
             if not sys.platform.startswith("linux"):
                 raise HTTPException(409, "Verified deletion requires the Linux container.")
-            check_content(source, reviewed, e["output_sha256"])
-            check_content(backup, e["backup_identity"], e["backup_sha256"])
+            with _recovery_check(entry, "Edited file"):
+                check_content(source, reviewed, e["output_sha256"])
+            with _recovery_check(entry, "Backup"):
+                check_content(backup, confirmed_backup, e["backup_sha256"])
             directory = Path(tempfile.mkdtemp(prefix=".trackhound-", dir=source.parent))
             fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             _check_private_directory(directory, fd)
             isolated = directory / "original.bak"
             checkpoint("deleting", entry.id, temporary=str(isolated))
-            if validate_restore(entry) != reviewed or directory.resolve(strict=True) != directory:
+            if validate_restore(entry, confirmed_backup) != reviewed or directory.resolve(strict=True) != directory:
                 raise ValueError("Path changed before cleanup")
             _check_private_directory(directory, fd)
-            _install_missing(backup, isolated, e["backup_identity"], destination_fd=fd)
+            with _recovery_check(entry, "Backup"):
+                _install_missing(backup, isolated, confirmed_backup, destination_fd=fd)
             # A swapped file must survive even if another process raced the rename.
-            check_content(isolated, e["backup_identity"], e["backup_sha256"])
-            check_content(source, reviewed, e["output_sha256"])
+            with _recovery_check(entry, "Isolated backup"):
+                check_content(isolated, confirmed_backup, e["backup_sha256"])
+            with _recovery_check(entry, "Edited file"):
+                check_content(source, reviewed, e["output_sha256"])
             _check_private_directory(directory, fd)
             if source.resolve(strict=True) != source or not get_settings().media_writes_enabled:
                 raise ValueError("Source or permission changed")
             _check_copy(os.stat(isolated.name, dir_fd=fd, follow_symlinks=False),
-                        e["backup_identity"], "isolated backup")
+                        confirmed_backup, "isolated backup")
             os.unlink(isolated.name, dir_fd=fd)
             checkpoint("deleted", entry.id, temporary=None)
         except (ValueError, OSError, RuntimeError) as exc:
-            logger.exception("Backup cleanup stopped edit=%s directory=%s", entry.id, directory)
+            backup_log.exception("Backup cleanup stopped edit=%s directory=%s", entry.id, directory)
+            if isinstance(exc, PermissionError) or getattr(exc, "errno", None) == errno.EROFS:
+                raise HTTPException(409, "Permission denied during cleanup. Check mount access, private directory "
+                                         "permissions and the backup paths in edit history.") from exc
             raise HTTPException(409, "Cleanup stopped. Check the original and temporary backup paths in edit history.") from exc
         finally:
             if fd is not None:
@@ -353,7 +378,30 @@ def delete_verified_backup(entry, media, reviewed):
                     logger.warning("Inspect retained cleanup directory %s", directory)
 
 
-def validate_restore(entry):
+@contextmanager
+def _recovery_check(entry, label):
+    """Keep OS details in the server log and distinguish actionable failures in Jobs."""
+    try:
+        yield
+    except (OSError, RuntimeError, ValueError) as exc:
+        backup_log.exception("Recovery check failed edit=%s component=%s path=%r errno=%s expected_output=%s "
+                             "expected_backup=%s", entry.id, label, entry.path, getattr(exc, "errno", None),
+                             entry.evidence.get("output"), entry.evidence.get("backup_identity"))
+        if isinstance(exc, FileNotFoundError):
+            detail = f"{label} is missing. Check the mount and the paths in edit history."
+        elif isinstance(exc, PermissionError) or getattr(exc, "errno", None) == errno.EROFS:
+            detail = f"Permission denied for {label.lower()}. Check the container and mount permissions."
+        elif isinstance(exc, ChecksumMismatch):
+            detail = f"{label} changed. The SHA-256 checksum differs from the edit record. Preserve both files."
+        elif isinstance(exc, (ValueError, BackupVerificationError)):
+            detail = f"{label} changed or is unsafe. Preserve both files and review manually."
+        else:
+            detail = f"Could not verify {label.lower()}. Check the mount and container log."
+        raise HTTPException(409, detail) from exc
+
+
+def recovery_files(entry, *, confirmed_backup=None):
+    """Review drift against the journal, or enforce an exact previously confirmed identity."""
     source = Path(entry.path)
     backup = Path(str(source) + ".bak")
     evidence = entry.evidence
@@ -362,24 +410,62 @@ def validate_restore(entry):
     if (entry.kind not in ("remove_audio", "language_tag", "default_audio") or entry.stage not in ("completed", "interrupted", "review")
             or evidence.get("backup") != str(backup) or not evidence.get("output")):
         raise HTTPException(409, "This edit has no eligible backup.")
-    try:
-        if (source.suffix.lower() != ".mkv" or source.resolve(strict=False) != source
-                or not source.is_relative_to(media_access.MEDIA_ROOT)
-                or not os.access(source.parent, os.W_OK | os.X_OK)):
-            raise ValueError("Unsafe source path or unwritable parent")
-        saved = identity(backup)
-        if saved != evidence.get("backup_identity", evidence["original"]):
-            raise ValueError(f"Backup identity changed to {saved}")
+    recorded = evidence.get("backup_identity", evidence.get("original"))
+    for expected in (recorded, evidence.get("original"), evidence["output"]):
+        if not isinstance(expected, list) or len(expected) != 4 or any(type(value) is not int for value in expected):
+            raise HTTPException(409, "This edit has incomplete file identity records. Preserve the backup.")
+    with _recovery_check(entry, "Media path"):
+        if (source.suffix.lower() != ".mkv" or not source.is_relative_to(media_access.MEDIA_ROOT)
+                or source.resolve(strict=False) != source):
+            raise ValueError("Unsafe source path")
+        if not stat.S_ISDIR(source.parent.stat().st_mode):
+            raise ValueError("Expected a media directory")
+        if not os.access(source.parent, os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, "Cannot write to media folder")
+    with _recovery_check(entry, "Backup"):
+        saved = _check_copy(backup.lstat(), recorded, "backup", allow_mtime=True)
+        if confirmed_backup is not None and confirmed_backup != saved:
+            raise ValueError(f"Backup changed after review: {saved}")
+        if not os.access(backup, os.R_OK):
+            raise PermissionError(errno.EACCES, "Cannot read backup")
+        if saved != recorded:
+            if not evidence.get("backup_sha256") or not evidence.get("backup_identity"):
+                raise HTTPException(409, "Backup timestamp changed. This edit has no recorded checksum to verify it. "
+                                         "Preserve the backup and review manually.")
+            if confirmed_backup is None:
+                # Never update the journal from a preview. The worker checks the
+                # confirmed identity and hashes the backup again before acting.
+                if not _review_hash_lock.acquire(blocking=False):
+                    raise HTTPException(409, "Another backup checksum is being verified. Please retry shortly.")
+                try:
+                    check_content(backup, saved, evidence["backup_sha256"])
+                finally:
+                    _review_hash_lock.release()
+                backup_log.info("Verified late backup mtime by SHA-256 edit=%s recorded=%s verified=%s",
+                                entry.id, recorded, saved)
+    if not get_settings().media_writes_enabled:
+        raise HTTPException(403, "Media editing is disabled by the server administrator.")
+    with _recovery_check(entry, "Edited file"):
+        if source.resolve(strict=False) != source:
+            raise ValueError("Media path redirected during verification")
         try:
-            actual = identity(source)
+            info = source.lstat()
         except FileNotFoundError:
-            actual = None
-        if actual is not None and (actual != evidence["output"] or not os.access(source, os.W_OK)):
-            raise ValueError(f"Output identity or permissions changed, actual={actual}")
-    except (OSError, RuntimeError, ValueError) as exc:
-        logger.exception("Recovery check failed edit=%s path=%s expected output=%s backup=%s", entry.id, source, evidence["output"], evidence.get("backup_identity"))
-        raise HTTPException(409, "File or backup changed, inaccessible or outside the media root. Review manually.") from exc
-    return actual
+            actual = None  # A restore may create a missing file. Cleanup always needs the scanned output.
+        else:
+            actual = _check_copy(info, evidence["output"], "edited file")
+            if not os.access(source, os.W_OK):
+                raise PermissionError(errno.EACCES, "Cannot write edited file")
+    with _recovery_check(entry, "Backup"):
+        _check_copy(backup.lstat(), saved, "reviewed backup")
+    return actual, saved
+
+
+def validate_restore(entry, confirmed_backup=None):
+    # Without an explicit confirmation, require the exact journal identity.
+    if confirmed_backup is None:
+        confirmed_backup = entry.evidence.get("backup_identity", entry.evidence["original"])
+    return recovery_files(entry, confirmed_backup=confirmed_backup)[0]
 
 
 def _install_missing(copy, source, staged, *, destination_fd=None):
@@ -416,7 +502,7 @@ def _install_missing(copy, source, staged, *, destination_fd=None):
         raise OSError(errno.EIO, "Restored file identity changed")
 
 
-def restore(entry, reviewed):
+def restore(entry, reviewed, confirmed_backup=None):
     from app.core.audio_fixer import _check_remux_space, _probe_mkv, _edit_lock, AudioTrackRemovalError
     source = Path(entry.path)
     backup = Path(str(source) + ".bak")
@@ -424,25 +510,28 @@ def restore(entry, reviewed):
     if not _edit_lock.acquire(blocking=False):
         raise HTTPException(409, "Another edit is running.")
     try:
-        if validate_restore(entry) != reviewed:
+        if validate_restore(entry, confirmed_backup) != reviewed:
             raise HTTPException(409, "The target changed after review.")
-        _check_remux_space(source.parent, backup.stat().st_size + (reviewed[2] if reviewed else 0))
+        with _recovery_check(entry, "Backup"):
+            backup_size = backup.lstat().st_size
+        _check_remux_space(source.parent, backup_size + (reviewed[2] if reviewed else 0))
         with working_directory(source) as directory:
             copy = directory / "restore.tmp"
-            staged = copy_working_file(backup, copy)
+            with _recovery_check(entry, "Backup"):
+                staged = copy_working_file(backup, copy)
+                if entry.evidence.get("backup_sha256"):
+                    check_content(copy, staged, entry.evidence["backup_sha256"])
             if copy.stat().st_size != entry.evidence["original"][2] or not _probe_mkv(str(copy)).audio:
                 raise HTTPException(409, "Backup verification failed.")
-            if entry.evidence.get("backup_sha256"):
-                check_content(copy, staged, entry.evidence["backup_sha256"])
-            if identity(copy) != staged or validate_restore(entry) != reviewed:
+            if identity(copy) != staged or validate_restore(entry, confirmed_backup) != reviewed:
                 raise HTTPException(409, "The target changed during restore.")
             checkpoint("restoring", entry.id, saved=str(saved) if reviewed else None)
-            if validate_restore(entry) != reviewed:
+            if validate_restore(entry, confirmed_backup) != reviewed:
                 raise HTTPException(409, "The target changed before replacement.")
             if reviewed:
                 retained = preserve_exclusive(source, saved, reviewed)
                 if (identity(copy) != staged or identity(saved) != retained or saved.lstat().st_nlink != 1
-                        or source.lstat().st_nlink != 1 or validate_restore(entry) != reviewed):
+                        or source.lstat().st_nlink != 1 or validate_restore(entry, confirmed_backup) != reviewed):
                     raise HTTPException(409, "The file changed during restore. Inspect the retained copy.")
                 copy.replace(source)
             elif identity(copy) != staged:

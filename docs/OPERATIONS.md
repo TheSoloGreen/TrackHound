@@ -319,7 +319,20 @@ analysis. Rescan the file before another edit.
 
 TrackHound opens the staged file before the MKV tool runs and keeps that
 handle open to read the finished file in full for a SHA-256 baseline.
-This lets a remote share refresh timestamps on the first subsequent open.
+If only the timestamp changes during this first read, the checksum alone
+cannot rule out a rewrite of bytes that TrackHound had yet to read.
+TrackHound checks the source again, repeats the edit once on a separate
+temporary file and requires that checksum to match. Remuxes use a unique
+deterministic seed per edit so the check can reproduce the bytes.
+Default and language edits start the second pass from a fresh copy of
+the original. The Linux container writes the extra copy through an open
+file descriptor on the media volume. It must have no directory links.
+If the mount cannot provide this, the edit stops with the original intact.
+A late timestamp on the extra copy allows one more matching read.
+TrackHound closes that copy and requires another matching, timestamp-stable
+read of the first output before probing it. The container logs the job ID
+and the outcome. Allow time for one extra edit and two or three more reads.
+The temporary verification copy uses space reserved for the later backup.
 If the modification time changes during the short settling window afterwards,
 TrackHound requires stable timestamps and a second matching hash before probing.
 If only the staged modification time changes at the final check after backup,
@@ -328,11 +341,10 @@ one. The log records `late staged mtime verified by SHA-256` on success.
 TrackHound saves the updated file identity for recovery and rechecks the
 source, backup and staged file before replacement. Any further drift stops
 the edit. This extra read can take time on a remote share.
-Allow extra time for large files on slow shares. Changes during the first hash
-or the probe stop the edit. If this happens, keep the original and any backup.
-Record the job ID, stage and changed fields from Jobs and the corresponding
-container log entry. For example, `after hash: mtime_ns` means the timestamp
-changed before TrackHound could establish a reliable baseline.
+A change of file, size or link count, a checksum mismatch, or a change
+during the stable reread or probe stops the edit. Keep the original and any
+backup. Record the job ID, stage and changed fields from Jobs and the
+corresponding container log entry.
 
 A writable SMB share can allow creating and writing files while denying
 changes to timestamps or permissions. TrackHound checks the working file's
@@ -359,6 +371,20 @@ During the immediate post-edit refresh, a late modification time can be accepted
 only for the same single-link file with the same size and matching SHA-256.
 An unstable analysis is discarded and repeated once. Recovery uses the updated
 identities only after the new analysis succeeds.
+
+**Review backup** checks the recorded path again. If only the backup
+timestamp changed, review and confirmation each verify the full backup
+against its recorded SHA-256. This can take several minutes. Reviews leave
+the journal unchanged. Both actions bind confirmation to the observed
+backup identity. A further change requires another review. Missing files,
+a changed backup and permission problems have separate messages. Check
+the share and any temporary path before drawing conclusions about a missing
+backup. The recorded path alone cannot establish who removed a file.
+
+A confirmed deletion refused before queue admission appears in Jobs as
+**rejected** with the reason and job number. No deletion runs for that
+request. Opening or cancelling a review creates no job. Old confirmation
+keys expire on upgrade, so finish pending restores and deletions first.
 
 Check playback before choosing **Review backup → Delete backup**. Stop other
 writers first. Confirming queues permanent deletion for this edit only.

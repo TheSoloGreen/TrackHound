@@ -70,7 +70,7 @@ def write_verified_tag(file, track, key):
             command = ["mkvpropedit", str(work), "--edit", f"track:a{index + 1}",
                        "--set", "language=" + plan["language"]]
             output, after, fingerprint = write_and_probe_staged(
-                work, created, _probe_mkv, command, DEFAULT_EDIT_TIMEOUT_SECONDS)
+                work, created, _probe_mkv, command, DEFAULT_EDIT_TIMEOUT_SECONDS, source=source, original=original)
             if (len(after.audio) != len(before.audio) or after.other_tracks != before.other_tracks
                     or after.channels != before.channels or after.roles != before.roles
                     or after.chapters != before.chapters or before.defaults != after.defaults

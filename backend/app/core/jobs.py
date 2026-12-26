@@ -329,19 +329,20 @@ class JobManager:
         async with async_session_maker() as db:
             user = await db.get(User, user_id)
             if kind in ("restore", "delete_backup"):
-                from app.core.recovery import owned_edit, restore, delete_verified_backup, cleanup_eligible
+                from app.core.recovery import owned_edit, restore, delete_verified_backup, cleanup_eligible, review_key
                 entry, target = await owned_edit(db, user_id, payload["edit_id"])
                 if target.id != payload["file_id"]:
                     raise HTTPException(409, "Catalog changed since review.")
                 await db.commit()
+                reviewed, backup = payload["reviewed"], payload.get("confirmed_backup")
+                if not backup or review_key(kind, entry, target.id, reviewed, backup) != payload.get("key"):
+                    raise HTTPException(409, "Backup review expired. Review the edit again.")
                 if kind == "delete_backup":
-                    from app.api.jobs import deletion_key
-                    if (not cleanup_eligible(entry, target, payload["reviewed"])
-                            or deletion_key(entry, payload["reviewed"]) != payload["key"]):
-                        raise HTTPException(409, "Backup review expired.")
-                    await asyncio.to_thread(delete_verified_backup, entry, target, payload["reviewed"])
+                    if not cleanup_eligible(entry, target, reviewed):
+                        raise HTTPException(409, "Backup is no longer eligible for deletion.")
+                    await asyncio.to_thread(delete_verified_backup, entry, target, reviewed, backup)
                     return {"message": "Verified backup deleted. Edited file retained."}, "completed"
-                saved = await asyncio.to_thread(restore, entry, payload["reviewed"])
+                saved = await asyncio.to_thread(restore, entry, reviewed, backup)
                 try:
                     await media._refresh_media_file_analysis(db, target, user)
                     await db.commit()

@@ -8,9 +8,11 @@ import json
 import logging
 import os
 from pathlib import Path
+import secrets
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from threading import Lock
@@ -82,7 +84,7 @@ def _check_source(source, expected):
         raise AudioTrackRemovalError("Source changed, linked or unsafe. Review and rescan before editing.")
 
 
-def _check_staged(work, expected, stage, info=None, *, settling=False):
+def _check_staged(work, expected, stage, info=None, *, settling=False, expected_links=1):
     """Compare one stat result, including type and link count, without following links."""
     info = work.lstat() if info is None else info
     actual = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
@@ -91,7 +93,7 @@ def _check_staged(work, expected, stage, info=None, *, settling=False):
                if old != new and not (settling and name == "mtime_ns")]
     if not stat.S_ISREG(info.st_mode):
         changes.append("file type")
-    if info.st_nlink != 1:
+    if info.st_nlink != expected_links:
         changes.append("link count")
     if changes:
         job = current_job.get()
@@ -116,7 +118,59 @@ def _digest(stream, size):
     return digest.digest()
 
 
-def write_and_probe_staged(work, created, probe, command, timeout):
+def _run_writer(command, timeout, **kwargs):
+    subprocess.run(command, check=True, capture_output=True, text=command[0] == "mkvmerge", timeout=timeout, **kwargs)
+
+
+def _corroborate_hash(source, original, command, timeout, size, fingerprint):
+    """An unstable first pass may have read rewritten bytes. Reproduce the edit independently."""
+    if sys.platform != "linux":
+        raise AudioTrackRemovalError("Cannot independently verify a staged timestamp change (after hash: mtime_ns) "
+                                     "outside the Linux container. The original was retained.")
+    _check_source(source, original)
+    _check_remux_space(source.parent, max(size, original[2]))
+    remux = command[0] == "mkvmerge"
+    # Never publish or unlink a verification copy by a shared name. The
+    # anonymous file disappears when its last descriptor closes.
+    with tempfile.TemporaryFile(dir=source.parent, prefix=".trackhound-check-") as reference:
+        fd = reference.fileno()
+        reservation = os.fstat(fd)
+        expected = [reservation.st_dev, reservation.st_ino, 0, reservation.st_mtime_ns]
+
+        def check_reference(stage, *, settling=True):
+            return _check_staged(f"verification copy for {source}", expected, stage, os.fstat(fd),
+                                 settling=settling, expected_links=0)
+
+        check_reference("reference reservation")
+        if not remux:
+            # mkvpropedit needs another unedited copy, never a copy of the suspect output.
+            with source.open("rb") as reader:
+                _check_staged(source, original, "reference input", os.fstat(reader.fileno()))
+                shutil.copyfileobj(reader, reference, length=1024 * 1024)
+                reference.flush()
+                _check_staged(source, original, "reference input", os.fstat(reader.fileno()))
+            expected[2] = original[2]
+        check_reference("reference before writer")
+        repeat = command.copy()
+        repeat[2 if remux else 1] = f"/proc/self/fd/{fd}"
+        _run_writer(repeat, timeout, pass_fds=(fd,))
+        os.fsync(fd)
+        expected[2] = size
+        # The verification copy may also see a late timestamp. Require a
+        # matching digest on every pass and one complete, stable read.
+        for attempt in range(2):
+            expected = check_reference("reference output")
+            if _digest(reference, size) != fingerprint:
+                raise AudioTrackRemovalError(
+                    "Staged content differs from the independent edit (after hash: mtime_ns, SHA-256 mismatch). "
+                    "The original was retained.")
+            if check_reference("reference hash", settling=attempt == 0) == expected:
+                break
+            logger.warning("Verification copy mtime changed for %r. Rechecking once.", str(source))
+        _check_source(source, original)
+
+
+def write_and_probe_staged(work, created, probe, command, timeout, *, source, original):
     """Pin the working file before writing so the first post-write open can refresh SMB metadata."""
     with edit_step("Synchronizing the staged MKV", work):
         # A newly closed, empty mkstemp reservation has no payload yet.
@@ -128,8 +182,7 @@ def write_and_probe_staged(work, created, probe, command, timeout):
             opened = _check_staged(work, created, "open before writer", os.fstat(fd), settling=empty)
             _check_staged(work, opened, "before writer")
             with edit_step(f"Starting {command[0]}", work):
-                subprocess.run(command, check=True, capture_output=True, text=command[0] == "mkvmerge",
-                               timeout=timeout)
+                _run_writer(command, timeout)
             # The writer may change size and timestamp, never the file identity.
             first = os.fstat(fd)
             pinned = [*created[:2], first.st_size, first.st_mtime_ns]
@@ -139,17 +192,23 @@ def write_and_probe_staged(work, created, probe, command, timeout):
                 raise AudioTrackRemovalError("The remuxed file is empty. The original was retained.")
             if os.name == "posix":
                 os.fsync(fd)
-            # A change before we have a stable digest cannot be distinguished
-            # from a same-size rewrite of bytes we haven't read yet.
             _check_staged(work, pinned, "before hash", os.fstat(fd))
             _check_staged(work, pinned, "before hash")
             fingerprint = _digest(stream, first.st_size)
-            _check_staged(work, pinned, "after hash", os.fstat(fd))
-            _check_staged(work, pinned, "after hash")
+            hashed = _check_staged(work, pinned, "after hash", os.fstat(fd), settling=True)
+            seen = _check_staged(work, pinned, "after hash", settling=True)
+            unstable = hashed != pinned or seen != pinned
+            if unstable:
+                job = current_job.get()
+                logger.warning("Media edit job=%s staged mtime changed during initial hash path=%r "
+                               "before=%s descriptor=%s path_mtime=%s. Reproducing edit to verify SHA-256",
+                               job.job_id if job else None, str(work), pinned[3], hashed[3], seen[3])
+                with edit_step("Independently verifying the staged MKV", work):
+                    _corroborate_hash(source, original, command, timeout, first.st_size, fingerprint)
             # Reopen before probing so remote attributes can refresh. Only mtime
             # may settle here. Never retry or adopt a new identity during a probe.
-            previous = first.st_mtime_ns
-            drift = False
+            previous = seen[3]
+            drift = unstable
             for _ in range(5):
                 time.sleep(0.1)
                 with os.fdopen(os.open(work, flags), "rb") as reader:
@@ -171,6 +230,10 @@ def write_and_probe_staged(work, created, probe, command, timeout):
                         logger.error("Staged content changed while settling %s", work)
                         raise AudioTrackRemovalError("Staged content changed before verification. The original was retained.")
                     _check_staged(work, current, "after rehash", os.fstat(reader.fileno()))
+                _check_staged(work, current, "after rehash")
+                if unstable:
+                    logger.warning("Media edit job=%s initial SHA-256 verified by independent edit and stable rehash path=%r",
+                                   job.job_id if job else None, str(work))
             _check_staged(work, current, "before probe", os.fstat(fd))
             _check_staged(work, current, "before probe")
             inventory = probe(str(work))
@@ -266,7 +329,7 @@ def set_default_track_by_index(file_path: str, audio_tracks: list[dict], track_i
             for i, flag in enumerate(flags):
                 command.extend(["--edit", f"track:a{i + 1}", "--set", f"flag-default={int(flag)}"])
             output, after, fingerprint = write_and_probe_staged(
-                work, created, _probe_mkv, command, DEFAULT_EDIT_TIMEOUT_SECONDS)
+                work, created, _probe_mkv, command, DEFAULT_EDIT_TIMEOUT_SECONDS, source=source, original=original)
             if after != replace(before, defaults=flags):
                 checkpoint("review", record)
                 raise AudioTrackRemovalError("Default-audio verification failed on the working copy. The original was retained.")
@@ -580,6 +643,7 @@ def _remove_unwanted_audio_tracks(
         "mkvmerge",
         "-o",
         str(temporary_output),
+        "--deterministic", secrets.token_hex(16),  # Unique per edit, shared only with its verification pass.
         "--audio-tracks",
         ",".join(str(inventory.audio_ids[i]) for i in kept_indices),
     ]
@@ -601,7 +665,7 @@ def _remove_unwanted_audio_tracks(
                             backup=str(backup_path) if backup_path else None,
                             original_flags=inventory.defaults, temporary=str(temporary_output))
         staged, output, fingerprint = write_and_probe_staged(
-            temporary_output, created, _probe_mkv, command, REMUX_TIMEOUT_SECONDS)
+            temporary_output, created, _probe_mkv, command, REMUX_TIMEOUT_SECONDS, source=source, original=original)
         for position, index in enumerate(kept_indices):
             if index in languages and position < len(output.audio):
                 raw = output.audio[position][2]
