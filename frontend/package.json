@@ -19,7 +19,7 @@
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.1.2",
     "axe-core": "^4.13.0",
-    "jsdom": "^27.4.0",
+    "jsdom": "^31.3.0",
     "tailwindcss": "^4.1.18",
     "typescript": "~5.9.3",
     "vite": "^7.2.4",
