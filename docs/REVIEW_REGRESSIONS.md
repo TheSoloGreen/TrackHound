@@ -6,14 +6,17 @@
    the default. Simulate a timestamp change just after replacement, including
    a delayed backup timestamp. Verify both SHA-256 values, the retained
    streams, the refreshed catalog and the edit record before reviewing cleanup.
-2. Change bytes at the same size, swap a file, add a link or move a timestamp
+2. Change bytes at the same size and timestamp, swap a file, add a link or move a timestamp
    again during verification. Check the log and confirm that no cleanup runs.
 3. Rescan a file with the prior combined edit failure. Only complete evidence,
    matching tracks and two stable checksum reads may allow a fresh review.
    Check that the failure is retained and review still requires confirmation.
+   Cancel during verification and confirm the edit stays under review. Move
+   the backup and confirm a catalog refresh cannot authorize deletion.
 4. Commit scan progress between edit preflight and admission on another SQLite
    connection. Check for one reservation, refusal of duplicate or stale requests
    and a bounded busy response with no queued job if a writer holds the lock.
+   Reuse a scan location ID with another path and check admission is rejected.
 
 ## 1.1.0 release checklist
 

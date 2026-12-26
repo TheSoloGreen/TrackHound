@@ -55,18 +55,16 @@ class JobManager:
         self.execution = None
         self.worker_lock = None
 
-    async def enqueue(self, db, user_id, kind, payload, *, selection=None):
+    async def enqueue(self, db, user_id, kind, payload, *, selection=None, locations=None):
         """Admit a standalone request after a read-only preflight."""
-        if (db.get_bind().dialect.name != "sqlite" or db.in_nested_transaction()
-                or db.new or db.dirty or db.deleted):
-            async with self.coordination:
-                return await self.enqueue_locked(db, user_id, kind, payload)
-
+        sqlite = db.get_bind().dialect.name == "sqlite"
+        retryable = sqlite and not (db.in_nested_transaction() or db.new or db.dirty or db.deleted)
         from app.api.auth import recheck_queue_auth
         for attempt in range(4):
             async with self.coordination:
                 try:
-                    await reserve_admission(db)
+                    if retryable:
+                        await reserve_admission(db)
                 except OperationalError as exc:
                     code = getattr(exc.orig, "sqlite_errorcode", None)
                     if code is None or (code & 0xff) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
@@ -88,6 +86,13 @@ class JobManager:
                             MediaFile.id == payload["file_id"], MediaFile.user_id == user_id))).one_or_none()
                         if current != selection:
                             raise HTTPException(409, "The selection is out of date. Refresh the file and review again.")
+                    if locations is not None:
+                        selected = await db.execute(select(
+                            ScanLocation.id, ScanLocation.path, ScanLocation.media_type
+                        ).where(ScanLocation.user_id == user_id, ScanLocation.enabled.is_(True),
+                                ScanLocation.id.in_(payload["location_ids"])))
+                        if set(selected) != locations:
+                            raise HTTPException(409, "Scan locations changed. Review the folders and start a new scan.")
                     return await self.enqueue_locked(db, user_id, kind, payload)
             await asyncio.sleep(0.05 * (attempt + 1))
 
@@ -353,15 +358,18 @@ class JobManager:
                 if kind == "rescan_file" and not ids:
                     raise HTTPException(404, "The file is no longer in this catalog. Refresh the library.")
             succeeded, failed, errors = 0, 0, []
+            message = None
             for file_id in ids:
                 if current_job.get().cancelled.is_set():
                     break
                 async with async_session_maker() as db:
                     user = await db.get(User, user_id)
                     try:
-                        await media.rescan_media_file(file_id, user, db)
+                        response = await media.rescan_media_file(file_id, user, db)
                         await db.commit()
                         succeeded += 1
+                        if kind == "rescan_file":
+                            message = response.message
                     except HTTPException as exc:
                         await db.rollback()
                         if current_job.get().cancelled.is_set():
@@ -371,8 +379,9 @@ class JobManager:
                             errors.append(f"File #{file_id}: {exc.detail}")
                 await self.save_progress({"files_total": len(ids), "files_scanned": succeeded + failed,
                     "succeeded": succeeded, "failed": failed, "errors": errors}, force=True)
-            outcome = "cancelled" if current_job.get().cancelled.is_set() else "completed_with_errors" if failed else "completed"
-            return {"message": f"Rescan {outcome}.", "succeeded": succeeded, "failed": failed}, outcome
+            cancelled = current_job.get().cancelled.is_set() and not (kind == "rescan_file" and succeeded)
+            outcome = "cancelled" if cancelled else "completed_with_errors" if failed else "completed"
+            return {"message": message or f"Rescan {outcome}.", "succeeded": succeeded, "failed": failed}, outcome
         async with async_session_maker() as db:
             user = await db.get(User, user_id)
             if kind in ("restore", "delete_backup"):
@@ -437,6 +446,10 @@ class JobManager:
         execution.last_progress_write = time.monotonic()
 
     async def cancel(self, db, job):
+        if job.kind == "rescan_file" and job.status == "running":
+            await db.refresh(job, with_for_update=True)
+            if job.result.get("reverified_edit"):
+                raise HTTPException(409, "The rescan already verified this edit. Check the edit history.")
         if job.status not in ACTIVE:
             raise HTTPException(409, "This job has already finished.")
         if job.status == "running" and job.kind == "backup":

@@ -24,17 +24,35 @@ async def pending_install(db, media, user_id):
     job = await db.scalar(select(Job).where(
         Job.id == entry.job_id, Job.user_id == user_id, Job.kind == entry.kind,
         Job.status == "failed", Job.error == LEGACY_INSTALL_ERROR))
-    if not job or job.payload.get("file_id") != media.id:
+    if not job or not isinstance(job.payload, dict) or job.payload.get("file_id") != media.id:
         return None
-    request = job.payload.get("request") or {}
+    request = job.payload.get("request")
     evidence = entry.evidence
-    if (request.get("keep_backup") is not True or not request.get("expected_policy_revision")
-            or not request.get("expected_last_scanned") or request.get("default_track_index") is None
+    if not isinstance(request, dict) or not isinstance(evidence, dict):
+        return None
+    indices = request.get("keep_track_indices")
+    if (not isinstance(indices, list) or any(type(i) is not int or i < 0 for i in indices)
+            or sorted(set(indices)) != evidence.get("kept")
+            or request.get("keep_backup") is not True or not request.get("expected_policy_revision")
+            or not request.get("expected_last_scanned") or type(request.get("default_track_index")) is not int
             or request["default_track_index"] != evidence.get("default_index")
-            or request.get("keep_track_indices") != evidence.get("kept")
             or request.get("write_languages") != evidence.get("languages")):
         return None
     return entry
+
+
+async def record_rescan(db, job, prior, verified):
+    """Serialize the final recovery decision with cancellation in the same transaction."""
+    active = await db.scalar(select(Job).where(
+        Job.id == job.job_id, Job.user_id == job.user_id, Job.kind == "rescan_file"
+    ).with_for_update())
+    if not active or active.status != "running" or active.cancel_requested or job.cancelled.is_set():
+        job.cancelled.set()
+        raise HTTPException(409, "Rescan cancelled. The previous edit still needs review.")
+    if verified:
+        # A later cancel must not report that this committed verification was undone.
+        active.result = {"reverified_edit": prior.id}
+        prior.stage, prior.evidence = "completed", verified
 
 
 def recheck_install(entry, before, after, tracks, job_id):

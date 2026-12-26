@@ -1,7 +1,7 @@
 """Write-ahead edit evidence and explicitly reviewed, single-worker restores."""
 import asyncio
 import hashlib
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import errno
 import os
 import logging
@@ -259,18 +259,31 @@ class ChecksumMismatch(ValueError):
     """The file bytes do not match the checksum recorded at edit time."""
 
 
-def check_content(path, expected, digest):
-    """Hash a pinned regular file with an exact, stable identity."""
-    current = _check_copy(path.lstat(), expected, str(path))
-    if not digest or path.resolve(strict=True) != path:
-        raise ValueError("Missing evidence or redirected path")
+@contextmanager
+def _pinned_reader(path, expected, label, *, refresh_on_open=False):
+    if path.resolve(strict=True) != path:
+        raise ValueError(f"Redirected {label}")
+    _check_copy(path.lstat(), expected, label)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     with os.fdopen(os.open(path, flags), "rb") as stream:
-        _check_copy(os.fstat(stream.fileno()), current, "opened file")
-        if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
-            raise ChecksumMismatch("SHA-256 mismatch")
-        _check_copy(os.fstat(stream.fileno()), current, "hashed file")
-    _check_copy(path.lstat(), current, "verified path")
+        current = _check_copy(os.fstat(stream.fileno()), expected, f"opened {label}", allow_mtime=refresh_on_open)
+        _check_copy(path.lstat(), current, label)
+        yield stream, current
+        _check_copy(os.fstat(stream.fileno()), current, f"hashed {label}")
+    _check_copy(path.lstat(), current, f"verified {label}")
+    if path.resolve(strict=True) != path:
+        raise ValueError(f"Redirected {label}")
+
+
+def _verify_digest(stream, digest, label):
+    if not digest or hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+        raise ChecksumMismatch(f"{label} SHA-256 mismatch")
+
+
+def check_content(path, expected, digest):
+    """Confirmation, cleanup and restore never accept a different timestamp."""
+    with _pinned_reader(path, expected, str(path)) as (stream, current):
+        _verify_digest(stream, digest, str(path))
     return current
 
 
@@ -285,19 +298,23 @@ def verify_installed_files(source, expected, output_digest, backup, saved, backu
             raise ValueError(f"Missing evidence or redirected {label}")
         actual = _check_copy(path.lstat(), recorded, label, allow_mtime=True)
         observed.append(actual)
-        if actual != recorded:
-            job = current_job.get()
-            backup_log.info("Media job=%s checking late %s mtime by SHA-256 path=%r expected=%s actual=%s",
-                            job.job_id if job else None, label, str(path), recorded, actual)
-            require_hash = True
+        require_hash = require_hash or actual != recorded
     if require_hash:
-        # Pin these exact observations. Do not let either file move again while
-        # reading the other, even if the second change is another timestamp.
-        for (path, _, digest, label), actual in zip(files, observed, strict=True):
-            try:
-                check_content(path, actual, digest)
-            except ChecksumMismatch as exc:
-                raise ChecksumMismatch(f"{label} SHA-256 mismatch") from exc
+        # Opening a share can itself refresh mtime. Accept at most one new
+        # value per file, before either read. Pin both files for both hashes.
+        with ExitStack() as stack:
+            readers = []
+            for i, (path, recorded, digest, label) in enumerate(files):
+                stream, opened = stack.enter_context(_pinned_reader(
+                    path, observed[i], label, refresh_on_open=observed[i] == recorded))
+                observed[i] = opened
+                readers.append((stream, digest, label))
+                if opened != recorded:
+                    job = current_job.get()
+                    backup_log.info("Media job=%s checking late %s mtime by SHA-256 path=%r expected=%s actual=%s",
+                                    job.job_id if job else None, label, str(path), recorded, opened)
+            for reader in readers:
+                _verify_digest(*reader)
     for (path, recorded, _, label), actual in zip(files, observed, strict=True):
         if path.resolve(strict=True) != path:
             raise ValueError(f"Redirected {label}")

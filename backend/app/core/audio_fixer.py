@@ -208,7 +208,6 @@ def write_and_probe_staged(work, created, probe, command, timeout, *, source, or
             # Reopen before probing so remote attributes can refresh. Only mtime
             # may settle here. Never retry or adopt a new identity during a probe.
             previous = seen[3]
-            drift = unstable
             for _ in range(5):
                 time.sleep(0.1)
                 with os.fdopen(os.open(work, flags), "rb") as reader:
@@ -216,24 +215,24 @@ def write_and_probe_staged(work, created, probe, command, timeout, *, source, or
                 current = _check_staged(work, pinned, "settling", settling=True)
                 if previous == sample[3] == current[3]:
                     break
-                drift = True
                 logger.warning("Staged mtime settling before probe for %s: %s -> %s -> %s",
                                work, previous, sample[3], current[3])
                 previous = current[3]
             else:
                 raise AudioTrackRemovalError("Staged mtime did not stabilize before verification. The original was retained.")
-            if drift:
-                with os.fdopen(os.open(work, flags), "rb") as reader:
-                    _check_staged(work, current, "before rehash", os.fstat(reader.fileno()))
-                    _check_staged(work, current, "before rehash")
-                    if _digest(reader, first.st_size) != fingerprint:
-                        logger.error("Staged content changed while settling %s", work)
-                        raise AudioTrackRemovalError("Staged content changed before verification. The original was retained.")
-                    _check_staged(work, current, "after rehash", os.fstat(reader.fileno()))
-                _check_staged(work, current, "after rehash")
-                if unstable:
-                    logger.warning("Media edit job=%s initial SHA-256 verified by independent edit and stable rehash path=%r",
-                                   job.job_id if job else None, str(work))
+            # A same-size rewrite can land in the same filesystem clock tick
+            # as the writer. Always read back through a fresh, pinned descriptor.
+            with os.fdopen(os.open(work, flags), "rb") as reader:
+                _check_staged(work, current, "before rehash", os.fstat(reader.fileno()))
+                _check_staged(work, current, "before rehash")
+                if _digest(reader, first.st_size) != fingerprint:
+                    logger.error("Staged content changed while settling %s", work)
+                    raise AudioTrackRemovalError("Staged content changed before verification. The original was retained.")
+                _check_staged(work, current, "after rehash", os.fstat(reader.fileno()))
+            _check_staged(work, current, "after rehash")
+            if unstable:
+                logger.warning("Media edit job=%s initial SHA-256 verified by independent edit and stable rehash path=%r",
+                               job.job_id if job else None, str(work))
             _check_staged(work, current, "before probe", os.fstat(fd))
             _check_staged(work, current, "before probe")
             inventory = probe(str(work))
@@ -295,7 +294,8 @@ def publish_verified(source, work, backup, original, record, output, fingerprint
     with edit_step("Atomic replacement of the original", source, backup):
         work.replace(source)
     try:
-        installed, retained = verify_installed_files(source, output, output_digest, backup, saved, backup_digest)
+        installed, retained = verify_installed_files(
+            source, output, output_digest, backup, saved, backup_digest, require_hash=True)
     except (OSError, ValueError, RuntimeError) as exc:
         job = current_job.get()
         logger.exception("Media edit job=%s post-replacement verification failed edit=%s source=%r "

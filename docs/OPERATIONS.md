@@ -75,8 +75,9 @@ Payloads contain catalog IDs and reviewed options, never saved Plex credentials.
 Plex credentials and current preferences are loaded when work executes; write
 gates, file snapshots, ownership, and reviewed removal policies are checked again.
 Queued selections that have become stale fail for fresh review.
-On SQLite, standalone requests start a short write transaction after their
-read-only checks. A scan can keep running. If another writer holds the catalog
+On SQLite, standalone requests reserve the writer after their read-only checks.
+TrackHound rechecks the session and the selected file or enabled scan folders
+before admitting work. If another writer holds the catalog
 through four attempts, the request returns HTTP 503 and no job is queued.
 Wait briefly and retry. A selection that changed during admission requires
 fresh review. Retrying the lock never repeats a media operation.
@@ -338,8 +339,9 @@ TrackHound closes that copy and requires another matching, timestamp-stable
 read of the first output before probing it. The container logs the job ID
 and the outcome. Allow time for one extra edit and two or three more reads.
 The temporary verification copy uses space reserved for the later backup.
-If the modification time changes during the short settling window afterwards,
-TrackHound requires stable timestamps and a second matching hash before probing.
+After the short settling window TrackHound reopens the staged file and requires
+stable timestamps and a second matching hash before probing, even when a
+same-size rewrite could have happened within a single filesystem clock tick.
 If only the staged modification time changes at the final check after backup,
 TrackHound reopens the file and compares a fresh SHA-256 hash with the first
 one. The log records `late staged mtime verified by SHA-256` on success.
@@ -372,9 +374,10 @@ ownership restrictions.
 A successful replacement and a successful library refresh are separate steps.
 If the edit journal says completed but Jobs reports a failed refresh, preserve
 both files, rescan and check the resulting tracks before deciding what to do.
-Immediately after replacement and during the post-edit scan, TrackHound checks
-the installed MKV and original backup. A late modification time triggers full
-SHA-256 reads of both files. Both must stay at their recorded paths with one
+Immediately after replacement, TrackHound reads the installed MKV and original
+backup and verifies both SHA-256 checksums. A late modification time during
+the post-edit scan triggers another full read of both files. Allow extra time
+on remote shares. Both files must stay at their recorded paths with one
 link, the same device, inode and size, and a stable timestamp throughout the
 reads. An unstable analysis is discarded and repeated once. The journal records
 the verified identities. Cleanup still needs a successful post-edit scan.
@@ -388,8 +391,10 @@ checksums and confirms the retained tracks, default and requested language
 tags. **Jobs → Edit history and backup recovery** shows the verifying rescan.
 The original job remains failed. This rescan writes no media and queues no
 deletion. Library scans, interrupted edits, unrelated errors and missing
-evidence cannot promote a review. If verification fails, keep both files
-for manual review and check the log for the job and edit numbers.
+evidence cannot promote a review. If the current MKV is stable but backup
+verification fails, the catalog can still refresh. Jobs warns that the old
+edit needs manual review. Keep both files and check the log for the job and
+edit numbers. Cancelling before verification commits leaves the review open.
 
 **Review backup** checks the recorded path again. If only the backup
 timestamp changed, review and confirmation each verify the full backup
