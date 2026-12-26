@@ -7,14 +7,15 @@ from typing import Annotated, Literal
 from pydantic import BaseModel
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import case, func, select
+from sqlalchemy import select, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.auth import get_current_user
-from app.core.jobs import ACTIVE, job_manager, utcnow
+from app.core.jobs import job_manager, utcnow
+from app.core.job_history import jobs_page, timeline
 from app.models.database import get_db
 from app.models.entities import EditRecord, Job, User
-from app.core.recovery import owned_edit, recovery_files, cleanup_eligible, review_key
+from app.core.recovery import owned_edit, recovery_files, cleanup_eligible, review_key, availability
 from app.models.schemas import JobListResponse, JobResponse
 
 router = APIRouter()
@@ -32,15 +33,10 @@ async def catalog_idle(current_user: Annotated[User, Depends(get_current_user)],
 @router.get("", response_model=JobListResponse)
 async def list_jobs(current_user: Annotated[User, Depends(get_current_user)],
                     db: Annotated[AsyncSession, Depends(get_db)],
-                    offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100)):
-    scope = Job.user_id == current_user.id
-    total = await db.scalar(select(func.count(Job.id)).where(scope))
-    latest_finished = await db.scalar(select(func.max(Job.finished_at)).where(scope))
-    jobs = (await db.scalars(select(Job).where(scope).order_by(
-        case((Job.status == "running", 0), (Job.status == "queued", 1), else_=2),
-        case((Job.status.in_(ACTIVE), Job.id), else_=0),
-        Job.finished_at.desc().nulls_last(), Job.id.desc()).offset(offset).limit(limit))).all()
-    return JobListResponse(items=jobs, total=total, latest_finished_at=latest_finished)
+                    offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100),
+                    search: str = Query("", max_length=256), attention: bool = False,
+                    job_id: int | None = Query(None, ge=1)):
+    return await jobs_page(db, current_user.id, offset, limit, search, attention, job_id)
 
 
 async def owned_job(db, user_id, job_id):
@@ -53,7 +49,10 @@ async def owned_job(db, user_id, job_id):
 @router.get("/{job_id}", response_model=JobResponse)
 async def get_job(job_id: int, current_user: Annotated[User, Depends(get_current_user)],
                   db: Annotated[AsyncSession, Depends(get_db)]):
-    return await owned_job(db, current_user.id, job_id)
+    page = await jobs_page(db, current_user.id, 0, 1, job_id=job_id)
+    if not page.items:
+        raise HTTPException(404, "Job not found")
+    return page.items[0]
 
 
 @router.post("/{job_id}/cancel", response_model=JobResponse)
@@ -68,19 +67,32 @@ async def cancel_job(job_id: int, current_user: Annotated[User, Depends(get_curr
 @router.get("/edits/history")
 async def edit_history(current_user: Annotated[User, Depends(get_current_user)],
                        db: Annotated[AsyncSession, Depends(get_db)],
-                       offset: int = Query(0, ge=0), job_id: int | None = None):
-    filters = [EditRecord.user_id == current_user.id]
+                       offset: int = Query(0, ge=0), job_id: int | None = None,
+                       edit_id: int | None = None, file_id: int | None = None):
+    uid = current_user.id
+    filters = [EditRecord.user_id == uid]
+    if edit_id is not None:
+        filters.append(EditRecord.id == edit_id)
+    if file_id is not None:
+        from app.models.entities import MediaFile
+        filters.append(EditRecord.path == select(MediaFile.file_path).where(
+            MediaFile.user_id == uid, MediaFile.id == file_id).scalar_subquery())
     if job_id is not None:
-        filters.append(EditRecord.job_id == job_id)
+        job = await owned_job(db, uid, job_id)
+        filters.append(or_(EditRecord.job_id == job_id, EditRecord.id == job.payload.get("edit_id"),
+                           EditRecord.evidence["reverified_by"].as_integer() == job_id))
     entries = (await db.scalars(select(EditRecord).where(*filters)
         .order_by(EditRecord.id.desc()).offset(offset).limit(26))).all()
-    return {"more": len(entries) > 25, "items": [
-        {"id": row.id, "job": row.job_id, "path": row.path, "stage": row.stage, "kind": row.kind,
-         "created_at": row.created_at, "flags": row.evidence.get("original_flags", []),
-         "reverified_by": row.evidence.get("reverified_by"),
-         "saved": row.evidence.get("saved"), "temporary": row.evidence.get("temporary"),
-         "backup": row.evidence.get("backup"), "verified_output": bool(row.evidence.get("output"))}
-        for row in entries[:25]]}
+    return {"more": len(entries) > 25, "items": await timeline(db, uid, entries[:25])}
+
+
+@router.get("/edits/{edit_id}/availability")
+async def edit_availability(edit_id: int, current_user: Annotated[User, Depends(get_current_user)],
+                            db: Annotated[AsyncSession, Depends(get_db)]):
+    entry, _ = await owned_edit(db, current_user.id, edit_id)
+    await db.commit()
+    result = await asyncio.to_thread(availability, entry)
+    return {**result, "checked_at": utcnow()}
 
 
 @router.get("/edits/{edit_id}/review")
@@ -89,7 +101,7 @@ async def review_restore(edit_id: int, current_user: Annotated[User, Depends(get
     entry, media = await owned_edit(db, current_user.id, edit_id)
     await db.commit()  # Release the read transaction before a potentially long checksum.
     actual, backup = await asyncio.to_thread(recovery_files, entry)
-    return {"delete_key": review_key("delete_backup", entry, media.id, actual, backup) if cleanup_eligible(entry, media, actual) else None,
+    return {"checked_at": utcnow(), "delete_key": review_key("delete_backup", entry, media.id, actual, backup) if cleanup_eligible(entry, media, actual) else None,
             "key": review_key("restore", entry, media.id, actual, backup), "missing": actual is None, "size": entry.evidence["original"][2],
             "timestamp_verified": backup != entry.evidence.get("backup_identity", entry.evidence["original"])}
 
@@ -162,7 +174,8 @@ async def queue_restore(edit_id: int, request: RestoreRequest,
 async def scan_changes(job_id: int, current_user: Annotated[User, Depends(get_current_user)],
                        db: Annotated[AsyncSession, Depends(get_db)],
                        state: Literal["all", "changes", "failed", "missing", "added", "changed", "skipped",
-                                      "unchanged", "new", "resolved", "english"] = "changes",
+                                      "unchanged", "new", "resolved", "english", "audio"] = "changes",
+                       language: str | None = Query(None, pattern="^[a-z]{2}$"),
                        offset: int = Query(0, ge=0)):
     from app.core.scan_history import counts, DETAIL_RUNS
     from app.models.entities import MediaFile, ScanOutcome as Outcome
@@ -176,6 +189,8 @@ async def scan_changes(job_id: int, current_user: Annotated[User, Depends(get_cu
         filters.append(Outcome.new_count > 0)
     elif state == "resolved":
         filters.append(Outcome.resolved_count > 0)
+    elif state == "audio":
+        filters.append(Outcome.audio_added[language].as_boolean().is_(True) if language else Outcome.audio_added.is_not(None))
     elif state == "english":
         filters.append(Outcome.dub_arrived.is_(True))
     elif state != "all":
@@ -183,10 +198,15 @@ async def scan_changes(job_id: int, current_user: Annotated[User, Depends(get_cu
     page = select(Outcome).where(*filters).order_by(Outcome.id).offset(offset).limit(51)
     rows = (await db.scalars(page)).all()
     # Resolve links by current account and path. IDs can be reused after a reset.
-    files = {path: file_id for path, file_id in (await db.execute(select(
-        MediaFile.file_path, MediaFile.id).where(MediaFile.user_id == current_user.id,
+    from app.core.issue_filters import NEEDS_REVIEW
+    files = {path: (file_id, review) for path, file_id, review in (await db.execute(select(
+        MediaFile.file_path, MediaFile.id, NEEDS_REVIEW).where(MediaFile.user_id == current_user.id,
         MediaFile.file_path.in_([row.path for row in rows])))).all()}
     totals = job.result.get("changes") or await counts(db, job.id)
-    return {"totals": totals, "retention": DETAIL_RUNS, "more": len(rows) > 50, "items": [
-        dict(path=row.path, state=row.state, file_id=files.get(row.path), new_issues=row.new_issues,
-             resolved=row.resolved, english_added=row.dub_arrived) for row in rows[:50]]}
+    retained = bool(rows) or bool(await db.scalar(select(Outcome.id).where(Outcome.job_id == job.id).limit(1)))
+    expired = not retained and job.finished_at is not None and bool(
+        sum(totals.get(key, 0) for key in ("succeeded", "failed", "skipped", "missing")))
+    return {"totals": totals, "retention": DETAIL_RUNS, "expired": expired, "more": len(rows) > 50, "items": [
+        dict(path=row.path, state=row.state, file_id=files.get(row.path, (None,))[0],
+             currently_flagged=files[row.path][1] if row.path in files else None, new_issues=row.new_issues,
+             resolved=row.resolved, english_added=row.dub_arrived, audio_added=sorted(row.audio_added or {})) for row in rows[:50]]}

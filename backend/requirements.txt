@@ -99,7 +99,7 @@ asyncpg==0.32.0 \
 certifi==2026.11.20 \
     --hash=sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f \
     --hash=sha256:af1cb240a8133f105aa52684a3a3258339d7f2fd0bd4e2812698ff5cf5588c4e
-cffi==2.1.1 \
+cffi==2.1.1 ; platform_python_implementation != 'PyPy' \
     --hash=sha256:046bfc24911b37851ee1b51aab8bffe713d89c68c6a057b09484ce9fd5f69b4e \
     --hash=sha256:06c72bb76605a4b0cd0aad6930b69d4baf7dd5d806cfc409b824191099700e66 \
     --hash=sha256:0beceaabe56af686895136a2de78db54ecd8e4046b236b8fd6d6cb61389e9bf2 \
@@ -439,9 +439,6 @@ cryptography==51.0.1 \
     --hash=sha256:f6fd4281d300fcdae8e26c8de037ad750eebba51a167199542d3b231992945eb \
     --hash=sha256:f9c18c710877eb0207015c39cc5bb13d923072e3410fa21c0f8dbccd78ca4ef7 \
     --hash=sha256:fe98363c62de07fa9ac1644432df4981eeefede15d14284b75dd365493b0a4dd
-ecdsa==0.19.2 \
-    --hash=sha256:62635b0ac1ca2e027f82122b5b81cb706edc38cd91c63dda28e4f3455a2bf930 \
-    --hash=sha256:840f5dc5e375c68f36c1a7a5b9caad28f95daa65185c9253c0c08dd952bb7399
 fastapi==0.168.4 \
     --hash=sha256:20f79c987662b83fffef28c71b4893335f5019638e05ab99d9da7c836bed107a \
     --hash=sha256:93a769d406576581ac037d6f4b6a16f065b6a010f4749175a11a20506cafaf66
@@ -817,10 +814,7 @@ opentelemetry-api==1.46.1 \
 plexapi==4.18.3 \
     --hash=sha256:6c34977ccf7057b204aa5d904f15ff41ea8831df05fedf51432adaa3124d7551 \
     --hash=sha256:d59948f1f4b345a58a46e189bfccc7dadd86a6266ec2c97cd072a113a2d3c81d
-pyasn1==0.6.5 \
-    --hash=sha256:4017b0fce125096b8573b39c989fdb1a4b19cf761e683398184550fea0e66587 \
-    --hash=sha256:6b11616a6bcf3a40e635f082bb232fa57b5e0dd7f517bd7ddd69ec3794508a47
-pycparser==3.12 \
+pycparser==3.12 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy' \
     --hash=sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e \
     --hash=sha256:f03387877eab82ce01bbdfd0ba7252ee55a90b1c708d5129e2ce915475cf1db6
 pydantic==2.14.4 \
@@ -970,6 +964,9 @@ pydantic-core==2.50.5 \
 pydantic-settings==2.16.4 \
     --hash=sha256:4847e7bee4579e8cc3c74beb22e462807270811e6aaadb4d07271a481e9daa75 \
     --hash=sha256:673acf91cd87e608bdebb9fe45796ba643714357299f9484642d5601b145b508
+pyjwt==2.15.1 \
+    --hash=sha256:42d59d631f7768a1028a64c7ff581a9bf7519804daf91fc5b6c56e30eec5e193 \
+    --hash=sha256:4f259e80cdfb6b3fc18a7de51fd1ef9ec79652f25019bae68975ca2468a34df8
 pymediainfo==8.0.0 \
     --hash=sha256:0346ae28ee64096dcafa0032fd33cd18d4e2b6f5a394eccd98d23b242e1d20ed \
     --hash=sha256:442af455875f31fe37cf3754d963c21e5c3a5c6ad538626dbc7037313a78579b \
@@ -981,9 +978,6 @@ pymediainfo==8.0.0 \
 python-dotenv==1.2.4 \
     --hash=sha256:42269a8a5b3fd54ffa6f3d84b18abed50064717576b4ecf03dc4a55d8aa04fdc \
     --hash=sha256:f0d53e69935a851c0dcc78f3ab7aaccd8cabef0b92382b576b824212902873c0
-python-jose[cryptography]==3.5.0 \
-    --hash=sha256:abd1202f23d34dfad2c3d28cb8617b90acf34132c7afd60abd0b0b7d3cb55771 \
-    --hash=sha256:fb4eaa44dbeb1c26dcc69e4bd7ec54a1cb8dd64d3b4d81ef08d90ff453f2b01b
 pyyaml==6.0.4 \
     --hash=sha256:070c22b6f490d6cc30912be9fb9ab1af9c752769b39b53616f6510c3f038ee6a \
     --hash=sha256:0a3a351f04dc124f9357512bdb80ac37cd1750cf1371da33e7cbb96d80ac865f \
@@ -1063,13 +1057,7 @@ pyyaml==6.0.4 \
 requests==2.34.2 \
     --hash=sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0 \
     --hash=sha256:f288924cae4e29463698d6d60bc6a4da69c89185ad1e0bcc4104f584e960b9ed
-rsa==4.9.1 \
-    --hash=sha256:68635866661c6836b8d39430f97a996acbd61bfa49406748ea243539fe239762 \
-    --hash=sha256:e7bdbfdb5497da4c07dfd35530e1a902659db6ff241e39d9953cad06ebd0ae75
-six==1.17.0 \
-    --hash=sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274 \
-    --hash=sha256:ff70335d468e7eb6ec65b95b99d3a2836546063f63acc5171de367e834932a81
-sqlalchemy[asyncio]==2.1.10 \
+sqlalchemy==2.1.10 \
     --hash=sha256:00be316a58033765b73b1a863275a973c14c21e0ea0800cca0c7e82f5ef4132c \
     --hash=sha256:00e8ad332db1bee2f77141aade7a216355359e78707cbfec50b57de0235a35ea \
     --hash=sha256:03096bcc6a05bb25b34ff6f8c33eb2a6289b613761845f5ee7b3e6e80eac901f \
@@ -1154,10 +1142,10 @@ typing-inspection==0.4.5 \
 urllib3==2.8.0 \
     --hash=sha256:0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3 \
     --hash=sha256:63bf2ead4c879426ebf22ef2a781eeb4aa3b4ae798a0435506f8687fd5bb9b63
-uvicorn[standard]==0.58.0 \
+uvicorn==0.58.0 \
     --hash=sha256:438461e63406d4d7688c70cfe5b83ac9bbb3dae0554e653fe4d154c64665603e \
     --hash=sha256:fa388b2da85283ab6fe2d656cff2c5e067c510b10db907ef71b5903deca4c62f
-uvloop==0.24.0 \
+uvloop==0.24.0 ; platform_python_implementation != 'PyPy' and sys_platform != 'cygwin' and sys_platform != 'win32' \
     --hash=sha256:021c94e41ec70a78f3d4f473e537291d01e2908fe1f73bd2c242d7bc0c469bf2 \
     --hash=sha256:06e00a1e65db34189c5ad61e6242a8a4584b0c3c40f1af10896559cedc6b6fa6 \
     --hash=sha256:077d7f132432a1f29181694ef9e87a12d9b5dd9bc4787e93ea561debaee4a4fd \

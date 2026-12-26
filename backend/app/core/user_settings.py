@@ -6,6 +6,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 
 from app.models.entities import UserPreference
+from app.models.viewing import ViewingRules
 from app.models.schemas import AudioPreferences, AnimeDetectionSettings, UserSettingsResponse, normalize_file_extensions
 
 
@@ -26,6 +27,8 @@ async def load_user_settings(db, user_id: int) -> UserSettingsResponse:
         except (ValueError, TypeError):
             pass
     return UserSettingsResponse(
+        viewing_rules=ViewingRules.model_validate_json(saved["viewing_rules"]) if "viewing_rules" in saved else None,
+        setup_complete="viewing_setup" in saved or "viewing_rules" in saved or "audio_preferences" in saved,
         audio_preferences=model("audio_preferences", AudioPreferences),
         anime_detection=model("anime_detection", AnimeDetectionSettings),
         file_extensions=extensions,

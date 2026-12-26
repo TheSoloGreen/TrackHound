@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react'
+import { folderName } from '../utils/folders'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { settingsApi, type ManagerMapping, type ManagerServer } from '../api/client'
@@ -29,7 +30,7 @@ type Context = {
 
 const serviceName = { sonarr: 'Sonarr', radarr: 'Radarr' }
 
-export function Managers({ folders }: { folders: ScanLocation[] }) {
+export function Managers({ folders, legacy = true }: { folders: ScanLocation[]; legacy?: boolean }) {
   const { data, isLoading, isError } = useQuery<Manager[]>({ queryKey: ['managers'],
     queryFn: async () => (await settingsApi.managers()).data })
   return <section className="panel p-6 space-y-4">
@@ -37,12 +38,18 @@ export function Managers({ folders }: { folders: ScanLocation[] }) {
     <p className="text-sm">Check file quality and missing episodes from a title. Connections are read-only unless you enable automatic requests.</p>
     {isLoading && <p>Loading connections…</p>}
     {isError && <p role="alert">Could not load connections.</p>}
-    {data?.map(item => <ManagerForm key={item.service} item={item} folders={folders} />)}
+    {data?.map(item => <ManagerForm key={item.service} item={item} folders={folders} legacy={legacy} />)}
   </section>
 }
 
-function ManagerForm({ item, folders }: { item: Manager; folders: ScanLocation[] }) {
+function ManagerForm({ item, folders, legacy }: { item: Manager; folders: ScanLocation[]; legacy: boolean }) {
   const [editing, setEditing] = useState(false)
+  const opener = useRef<HTMLButtonElement>(null)
+  const wasEditing = useRef(false)
+  useEffect(() => {
+    if (wasEditing.current && !editing) opener.current?.focus()
+    wasEditing.current = editing
+  }, [editing])
   const client = useQueryClient()
   const label = serviceName[item.service]
   const refresh = async () => {
@@ -59,7 +66,7 @@ function ManagerForm({ item, folders }: { item: Manager; folders: ScanLocation[]
           {item.name !== label && item.name + ' · '}{item.host && item.host + ':' + item.port + item.url_base}
         </p>}
       </div>
-      {item.can_edit && <button className="secondary" disabled={remove.isPending} onClick={() => setEditing(true)}>
+      {item.can_edit && <button ref={opener} aria-label={item.connected ? 'Edit ' + label : undefined} className="secondary" disabled={remove.isPending} onClick={() => setEditing(true)}>
         {item.connected ? 'Edit' : 'Add ' + label}
       </button>}
     </div>
@@ -69,11 +76,11 @@ function ManagerForm({ item, folders }: { item: Manager; folders: ScanLocation[]
       <p className="break-all">{mapping.root} → {folders.find(f => f.id === mapping.location_id)?.path || 'Folder unavailable'}</p>
       {(mapping.automated || (item.replacement_access && !item.changed)) && <details>
         <summary className="cursor-pointer mt-2 text-[var(--accent)]">Automatic requests · {mapping.automated ? 'On' : 'Off'}</summary>
-        <ReplacementOptions key={String(mapping.automated) + mapping.root + item.host + item.port + item.url_base} item={{ ...item, ...mapping }} />
+        <ReplacementOptions legacy={legacy} key={String(legacy) + mapping.automated + mapping.root + item.host + item.port + item.url_base} item={{ ...item, ...mapping }} />
       </details>}
     </div>)}
     {!item.can_edit && <p className="text-sm">The instance owner manages server addresses.</p>}
-    {item.connected && <button className="text-sm underline" disabled={remove.isPending} onClick={() => {
+    {item.connected && <button aria-label={'Disconnect ' + label} className="text-sm underline" disabled={remove.isPending} onClick={() => {
       if (window.confirm('Disconnect ' + label + ' and remove its mappings, request history and saved manager details? Media stays unchanged.')) remove.mutate()
     }}>Disconnect</button>}
     {remove.error && <p role="alert">{apiError(remove.error, 'Could not disconnect.')}</p>}
@@ -172,7 +179,7 @@ function ServerEditor({ item, folders, close, refresh }: {
                   </select></label>
                   <label>TrackHound folder<select required value={p.location_id || ''} onChange={e => pair(i,{location_id:Number(e.target.value)})}>
                     <option value="">Choose a folder</option>
-                    {folders.map(f => <option key={f.id} value={f.id} disabled={pairs.some((v,j) => j !== i && v.location_id === f.id)}>{f.label} · {f.path}</option>)}
+                    {folders.map(f => <option key={f.id} value={f.id} disabled={pairs.some((v,j) => j !== i && v.location_id === f.id)}>{folderName(f)} · {f.path}</option>)}
                   </select></label>
                 </div>
                 {pairs.length > 1 && <button type="button" className="mt-1 underline" onClick={() => setPairs(pairs.filter((_,j) => i !== j))}>Remove mapping</button>}
@@ -232,9 +239,9 @@ type Preview = {
   more: boolean
 }
 
-function ReplacementOptions({ item }: { item: Manager & Mapping }) {
+function ReplacementOptions({ item, legacy }: { item: Manager & Mapping; legacy: boolean }) {
   const client = useQueryClient()
-  const [dubs, setDubs] = useState(item.include_dubs)
+  const [dubs, setDubs] = useState(legacy && item.include_dubs)
   const [page, setPage] = useState(0)
   const preview = useMutation({
     mutationFn: async (offset: number): Promise<Preview> =>
@@ -250,18 +257,18 @@ function ReplacementOptions({ item }: { item: Manager & Mapping }) {
   return <div className="my-4 space-y-3 rounded-lg border p-4 text-sm dark:border-gray-700">
     <h3 className="font-medium">Automatic audio replacements · {item.automated ? 'On' : 'Off'}</h3>
     {item.automated ? <>
-      <p>{item.include_dubs ? 'Includes optional anime dubs.' : 'Required audio only.'} See <Link className="underline" to="/jobs">Jobs</Link> for outcomes.</p>
+      <p>{item.include_dubs && legacy ? 'Includes English dubs for anime using classic preferences.' : 'Required audio only. Followed languages never trigger requests.'} See <Link className="underline" to="/jobs">Jobs</Link> for outcomes.</p>
       <button className="secondary" disabled={busy} onClick={() => save.mutate(false)}>Turn off requests</button>
       <p>Turning this off stops checks. Downloads already sent to the manager may still finish.</p>
     </> : <>
       <p>Check this mapped library hourly for missing dialogue. Each check can request one approved release.
         The manager may replace the original on import, even when TrackHound media editing is off.</p>
-      <label className="flex items-start gap-2">
+      {legacy ? <label className="flex items-start gap-2">
         <input type="checkbox" checked={dubs} disabled={busy} onChange={e => {
           setDubs(e.target.checked); preview.reset(); save.reset(); setPage(0)
         }} />
-        Also seek English dubs for anime while keeping Japanese audio
-      </label>
+        Also seek English dubs for anime while keeping Japanese audio for titles using classic preferences
+      </label> : <p>Only missing required audio can trigger a request. Following a dub is for tracking only.</p>}
       <button className="secondary" disabled={busy} onClick={() => preview.mutate(0)}>Preview eligible files</button>
       {preview.data && <>
         <p>Local candidates only. The manager must confirm the file, monitoring, queue and release languages.

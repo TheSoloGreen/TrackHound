@@ -2,22 +2,23 @@
 
 # TrackHound
 
-TrackHound checks local movies and shows for audio and subtitle issues. See which anime gained an English dub, review uncertain tracks and keep the original tags intact. Plex, Sonarr and Radarr are optional.
+TrackHound checks local movies and shows for audio and subtitle issues. Choose the languages you need, follow optional dubs in your files and listen to uncertain tracks before deciding what to change. Plex, Sonarr and Radarr are optional.
 
 [Release notes](CHANGELOG.md) · [Scan rules](docs/SCANNING.md) · [Backup and recovery](docs/OPERATIONS.md) · [Architecture and issue status](docs/IMPLEMENTATION_PROGRESS.md)
 
-**Upgrading an existing installation?** Follow the [post-upgrade checklist](docs/OPERATIONS.md#post-upgrade-checklist). Save the previous image, catalog and both keys first. Keep media mounted read-only during the upgrade. Check `/api/info` for `1.4.2` and the intended revision after recreating the container. A full scan fills in new episode, subtitle and file identity evidence.
+**Upgrading an existing installation?** Follow the [post-upgrade checklist](docs/OPERATIONS.md#post-upgrade-checklist). Save the previous image, catalog and both keys first. Keep media mounted read-only during the upgrade. Check `/api/info` for `1.5.0` and the intended revision after recreating the container. A full scan fills in new episode, subtitle and file identity evidence.
 
 ## What you can do
 
 | Goal | Where to go |
 | --- | --- |
 | Start a scan or see files that need attention | **Overview → Review issues** or **Start Scan** |
-| Find a new dub | **Jobs → Scan history → English audio added** |
+| Choose what to flag or follow | **Settings → Preferences → What should need review?** |
+| Find a newly available dub | **Overview → English by title and season** (or your chosen language) or **Jobs → Scan history** |
 | Require different languages for a show or folder | **Settings → Profiles**, then assign the profile |
-| Filter by track, save a view or export evidence | **Files → More filters & saved views** and the export controls |
+| Filter by track, save a view or export evidence | **Files → More filters & saved views** and **File tools → Export filtered files** |
 | Verify a language after listening | Open a file and choose **Verify spoken language** |
-| Preview a batch or compare exact copies | **Files → Select files** or **Storage** |
+| Preview a batch or compare exact copies | **Files → File tools → Select files** or **Find duplicates** |
 | Choose Plex libraries and map their paths | **Account → Server, libraries & folder mapping** |
 | Connect a manager or schedule read-only scans | **Settings → Integrations** or **Schedules** |
 | Run diagnostics, back up or reset the catalog | **Settings → Maintenance** |
@@ -37,7 +38,27 @@ The server uses FFmpeg on demand. The browser keeps the current scene in memory 
 
 ### Published image
 
-The stable image is `ghcr.io/thesologreen/trackhound:1.4.2`. For an existing installation, preserve `/app/data`, your keys, database settings, user permissions and media paths. See [upgrades and rollback](docs/OPERATIONS.md) before recreating it.
+The stable image is `ghcr.io/thesologreen/trackhound:1.5.0`. For an existing installation, preserve `/app/data`, your keys, database settings, user permissions and media paths. See [upgrades and rollback](docs/OPERATIONS.md) before recreating it.
+
+For a fresh, local SQLite install, create a private folder containing `compose.yaml` and `.env`. Generate two different values with `openssl rand -hex 32` and save them as `SECRET_KEY` and `ENCRYPTION_KEY` in `.env`. Keep a secure copy of both. Replace the sample host paths below with an empty, persistent data folder writable by UID/GID 1000 and an existing media folder readable by that user. Keep the folders separate.
+
+```yaml
+services:
+  trackhound:
+    image: ghcr.io/thesologreen/trackhound:1.5.0
+    ports:
+      - "127.0.0.1:8383:8000"
+    environment:
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Set ENCRYPTION_KEY in .env}
+      CORS_ORIGINS: http://localhost:8383
+      MEDIA_WRITES_ENABLED: "false"
+    volumes:
+      - /srv/trackhound-data:/app/data
+      - /srv/media/movies:/media/movies:ro
+```
+
+Run `docker compose up -d` and visit [TrackHound on this computer](http://localhost:8383). This example listens on the host only. **None** shares owner access with everyone who can reach the service. Before allowing access from another device, require login, restrict the network, and set the port binding and `CORS_ORIGINS` for the address you use. [Unraid setup](#docker-deployment-unraid) also supports a saved container template.
 
 ### Build from source with Docker Compose
 
@@ -60,25 +81,17 @@ docker compose up -d --build
 
 ### Finding your way around
 
-Start in **Settings → Folders**, add a scan location, then open **Overview**
-and select **Start Scan**. Use **Review issues** to see flagged files.
-Select a file to check its tracks or add a note. **Settings → Preferences**
-controls audio rules, anime detection and file types. **Settings → Maintenance**
-provides manual audio checks and catalog reset. TrackHound starts in dark mode.
-Use the sun or moon in the header to save a theme on this device.
+1. On **Overview**, select **Choose viewing preferences** or **Skip setup**. Either choice works without Plex, Sonarr or Radarr. You can return to **Settings → Preferences** later.
+2. Start with **Inventory only**, **Preferred audio**, **Subtitles first**, **Dual audio** or **Custom**. Search for a language by name and use **Add**. Use **Preview changes**, read the before and after counts, then **Apply viewing rules**. This queues a catalog check. It does not enable editing, scheduled scans or downloads.
+3. Go to **Settings → Folders → Add Scan Location**. Choose the container folder (for example `/media/movies`), select its type, give it a recognizable name and choose **Add**. Rename it later without changing the path, mappings or saved filters.
+4. Return to **Overview → Start Scan**. When the scan finishes, open **Review issues**. A file can have several reasons. Compare its applied rule with the dialogue, default and subtitle evidence. Use **Jobs** to check warnings, see new issues or find a particular file by name.
+5. Under **Settings → Maintenance**, run diagnostics and **Back up now**. Verify the recorded checksum on a copy kept off the server. A [catalog backup](docs/OPERATIONS.md#managed-catalog-backups) excludes your keys and media. Keep separate copies and [rehearse recovery](docs/OPERATIONS.md#restoring-a-managed-snapshot) before allowing writes.
 
 ### Watch subbed anime first
 
-In **Settings → Preferences**, select **Use Sub first** and **Save preferences**.
-This requires Japanese audio and English subtitles, makes English audio optional,
-and adds English to the languages kept in suggested edits. Saving queues a
-recheck of saved results. Once it finishes, run a normal scan to check older
-anime files for subtitles.
+**Subtitles first** requires Japanese dialogue and English dialogue subtitles and follows optional English audio. To use that combination for anime alone, choose your account default, expand **Separate rules for movies, TV or anime**, select **Add Anime** and use **Choose preset**. Preview and apply. Existing **Sub first** users keep their settings and saved views on upgrade.
 
-On Overview, **Missing English dub** lists anime files without a known English
-main track, even if they pass all your rules. **Has English dub** lists files
-ready for a dubbed rewatch. **Dub unknown** separates ambiguous audio tags.
-These lists reflect your last scan and do not check online release schedules.
+Under **Overview**, open **English by title and season** for the new rules. A title may pass review while a followed dub is missing. **Unknown** means TrackHound needs better evidence. **Jobs → Scan history** links to audio detected after a previously recorded absence. These results describe local files. They cannot tell you whether a dub has been released elsewhere.
 
 TrackHound checks embedded subtitle metadata and matching SRT, ASS, SSA, SUP and VTT
 files such as Episode.en.srt and Episode.eng.sdh.ass. It lists forced tracks and signs-only labels separately from full dialogue. If an embedded track is both default and forced without an explicit supplemental label, check dialogue coverage in playback. TrackHound cannot verify translation quality or detect subtitles
@@ -110,7 +123,7 @@ accounts. Local scanning works without a Plex connection.
 ### Confirming a container update
 
 The footer on every page, including Login, displays the running server's version
-and build revision, for example `TrackHound v1.4.2 · abc123def456`. Hover over the
+and build revision, for example `TrackHound v1.5.0 · abc123def456`. Hover over the
 label for the full revision. `/api/info` returns the same values without caching;
 `/api/health` also includes them. Published images embed the Git commit of the
 merged build, so successive builds are distinguishable even within one release.
@@ -178,6 +191,8 @@ uvicorn app.main:app --reload
 ```
 
 #### Frontend
+
+Use Node.js 24 and npm, matching the build container and CI.
 
 ```bash
 cd frontend
@@ -311,8 +326,8 @@ permission; removing tracks also needs directory write permission and enough fre
 space for two additional copies plus 64 MiB.
 
 The UI reports why an edit is unavailable, and the API checks access again before
-writing. Track removal starts with your saved keep-language preferences and asks
-you to review the exact tracks. It preserves the original as `<filename>.mkv.bak`
+writing. Single-file edits start with all tracks kept. Choose **Use suggested removals**
+to apply your keep rules, or uncheck individual tracks. Confirm the exact changes. It preserves the original as `<filename>.mkv.bak`
 and refuses to overwrite an existing backup. Default-audio changes also keep a backup and
 verify a working copy before replacing the original. See [recovery and editing limits](docs/OPERATIONS.md).
 
@@ -320,7 +335,7 @@ verify a working copy before replacing the original. See [recovery and editing l
 
 Expand a file in **Files → Edit audio tracks**. Check which tracks to keep,
 choose a retained main track as the default and select any verified language
-tags to write. Use **Keep all** if you only want metadata changes. Verify
+tags to write. **Keep all** reverses track removal choices. Verify
 spoken languages in the catalog first. Review the exact changes under
 **Apply audio changes**. The worker queues one edit with one original backup.
 
@@ -333,7 +348,7 @@ hashes require manual review. Never discard a backup based on job status alone.
 
 ### Before you change tracks
 
-**Verify in catalog** updates checks and dub status only. **Preview MKV tag change** and **Confirm MKV change** form a separate, opt-in physical operation. **Select files** lets you preview at most 100 files, including exact track choices and required space. Batch removal keeps the original as a `.bak`, protects unknown and default audio and skips selections that would introduce new policy issues. Review outcomes and recovery paths under Jobs.
+**Verify in catalog** updates checks and dub status only. **Preview MKV tag change** and **Confirm MKV change** form a separate, opt-in physical operation. **File tools → Select files** lets you preview at most 100 files, including exact track choices and required space. Batch removal keeps the original as a `.bak`, protects unknown and default audio and skips selections that would introduce new policy issues. Review outcomes and recovery paths under Jobs.
 
 ## API Documentation
 
@@ -342,6 +357,10 @@ When running, visit `/docs` for interactive API documentation (Swagger UI).
 API clients that remove tracks by index must send `expected_last_scanned` from
 the file response or `GET /api/media/files/{id}/audio-tracks/plan`. A stale or
 missing revision is rejected so indices from an older scan cannot be reused.
+
+## Feedback
+
+[Report an issue](https://github.com/TheSoloGreen/TrackHound/issues/new) with the running version, browser or device, steps, expected behavior and actual result. Use an invented example. Remove real titles, library names, usernames, paths, addresses, tokens and keys from text, screenshots and logs. Keep media, full diagnostics, databases and configuration files private. See the [usability and release checks](docs/REVIEW_REGRESSIONS.md#150-viewing-and-usability-checks).
 
 ## Contributing Without Merge Conflicts
 

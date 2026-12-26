@@ -36,9 +36,13 @@ async def test_profiles_crud_precedence_reevaluation_and_isolation(catalog):
     await execute_next(catalog)
     current = await cached_file(catalog)
     assert current.profile_snapshot["source"] == "folder"
+    url = f"/api/media/files/{current.id}"
+    assert (await client.get(url)).json()["evaluated_rule"]["profile_id"] == folder
     assert {i.code for i in current.issue_records} == {"MISSING_JAPANESE", "UNKNOWN_SUBTITLES"}
     assert (await client.put(assign_title, json={"profile_id": title})).status_code == 200
     assert (await client.get("/api/settings/evaluation")).json()["files_pending"] == 1
+    pending = (await client.get(url)).json()
+    assert "profile_id" not in pending["evaluated_rule"] and pending["next_rule"]["profile_id"] == title
     await execute_next(catalog)
     assert (await client.get("/api/settings/evaluation")).json()["files_current"] == 1
     assert not (await cached_file(catalog)).has_issues

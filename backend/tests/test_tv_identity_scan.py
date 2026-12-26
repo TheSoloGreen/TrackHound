@@ -26,7 +26,7 @@ async def test_ambiguous_file_warns_skips_autofix_and_does_not_disable_other_mat
     autofix = Mock(side_effect=lambda path, audio, is_anime, **kwargs: audio)
     monkeypatch.setattr(scanner.MediaScanner, "_auto_fix_default_track", staticmethod(autofix))
     status = await run(library, token="synthetic")
-    assert status.outcome == "completed_with_errors" and status.error_count == 0
+    assert status.outcome == "completed_with_warnings" and status.error_count == 0
     assert status.warning_count == 1 and str(ambiguous) in status.warnings[0]
     assert "2 titles" in status.warnings[0] and "not applied" in status.warnings[0]
     assert len(await files(library)) == 2
@@ -92,7 +92,7 @@ async def test_ambiguity_warning_survives_job_and_scan_state_reset(queue, monkey
     monkeypatch.setattr(scanner.MediaScanner, "_auto_fix_default_track", autofix)
     await enqueue_scan(queue)
     job = await execute_next(queue)
-    assert job.status == "completed_with_errors"
+    assert job.status == "completed_with_warnings"
     assert job.progress["warning_count"] == 1 and job.progress["error_count"] == 0
     autofix.assert_not_called()
     await scan_state_manager.reset()
@@ -101,6 +101,8 @@ async def test_ambiguity_warning_survives_job_and_scan_state_reset(queue, monkey
     assert str(source) in status["warnings"][0]
     saved = (await queue.client.get(f"/api/jobs/{job.id}")).json()
     assert saved["progress"]["warnings"] == status["warnings"]
+    assert saved["warning_files"] == status["warning_files"] and "0" in status["warning_files"]
+    assert status["outcome"] == "completed_with_warnings" and status["changes"]["failed"] == 0
 
 
 @pytest.mark.asyncio

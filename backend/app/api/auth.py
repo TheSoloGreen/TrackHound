@@ -10,7 +10,7 @@ from typing import Annotated
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from jose import JWTError, jwt
+import jwt
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -142,16 +142,19 @@ async def get_authenticated_user(
 
     try:
         payload = jwt.decode(
-            credentials.credentials, settings.secret_key, algorithms=[settings.algorithm]
+            credentials.credentials, settings.secret_key, algorithms=[settings.algorithm],
+            options={"require": ["sub", "exp"]},
         )
         user_id: str = payload.get("sub")
-        if user_id is None:
+        if not isinstance(user_id, str) or type(payload["exp"]) is not int:
             raise credentials_exception
-    except JWTError:
+    except (jwt.PyJWTError, ValueError, TypeError, OverflowError):
         raise credentials_exception
 
     try:
         uid = int(user_id)
+        if not 0 < uid <= 2**63 - 1:
+            raise credentials_exception
     except (ValueError, TypeError):
         raise credentials_exception
     result = await db.execute(select(User).where(User.id == uid))
@@ -497,15 +500,14 @@ async def update_account(request: AccountUpdate,
 @router.post("/logout")
 async def logout(
     user: Annotated[User, Depends(get_authenticated_user)],
-    credentials: Annotated[HTTPAuthorizationCredentials, Depends(security)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Revoke only this signed session, including pre-upgrade tokens."""
-    token = credentials.credentials
-    expires = jwt.get_unverified_claims(token)["exp"]  # already authenticated above
+    # Reuse the exact signed session verified by get_authenticated_user.
+    _, _, _, digest, expires = db.info["queue_auth"]
     await db.execute(delete(RevokedSession).where(RevokedSession.expires < int(time.time())))
     await db.execute(text("INSERT INTO revoked_sessions (digest, expires) VALUES (:digest, :expires) "
                           "ON CONFLICT (digest) DO NOTHING"),
-                     {"digest": _session_digest(token), "expires": expires})
+                     {"digest": digest, "expires": expires})
     await db.commit()
     return {"message": "Successfully logged out"}

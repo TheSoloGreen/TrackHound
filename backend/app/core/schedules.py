@@ -74,6 +74,8 @@ def send(channel, event):
             headers.update({"Content-Type": "text/plain; charset=utf-8", "Title": "TrackHound scan"})
             data = (f"Scan #{event['job_id']} {event['outcome'].replace('_', ' ')}. "
                     f"{event['new_issues']} new issues, {event['errors']} errors. Review Jobs for details.")
+            if event.get("audio_added"):
+                data += " New audio " + ", ".join(f"{lang.upper()} ({count})" for lang, count in event["audio_added"].items()) + "."
         path = (parsed.path or "/") + ("?" + parsed.query if parsed.query else "")
         client.request("POST", path, body=data.encode(), headers=headers)
         return 200 <= client.getresponse().status < 300
@@ -87,14 +89,15 @@ async def preference(db, uid):
 
 
 def event_for(job_id, outcome, result):
-    if outcome not in ("completed", "completed_with_errors", "failed", "interrupted"):
+    if outcome not in ("completed", "completed_with_warnings", "completed_with_errors", "failed", "interrupted"):
         return None
     changes = result.get("changes", {})
     errors = max(result.get("errors", 0), changes.get("failed", 0), int(outcome in ("failed", "interrupted")))
     new = changes.get("new_issues", 0)
-    if not (new or errors):
+    arrivals = changes.get("audio_added")
+    if not (new or errors or arrivals):
         return None
-    return dict(job_id=job_id, outcome=outcome, new_issues=new, errors=errors)
+    return dict(job_id=job_id, outcome=outcome, new_issues=new, errors=errors, **({"audio_added": arrivals} if arrivals else {}))
 
 
 async def record(db, uid, job_id, outcome, result, now):

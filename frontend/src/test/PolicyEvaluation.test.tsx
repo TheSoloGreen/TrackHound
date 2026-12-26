@@ -28,6 +28,6 @@ it('links active jobs and preserves an actionable load error/retry', async () =>
   await userEvent.click(screen.getByRole('button', { name: 'Retry policy status' }))
   expect(await screen.findByRole('status')).toHaveTextContent('Job #5: running')
   expect(screen.getByRole('button', { name: 'Recheck saved results' })).toBeDisabled()
-  expect(screen.getByRole('link', { name: 'View policy job' })).toHaveAttribute('href', '/jobs')
+  expect(screen.getByRole('link', { name: 'View policy job' })).toHaveAttribute('href', '/jobs?job=5')
   expect(read).toHaveBeenCalledTimes(2)
 })

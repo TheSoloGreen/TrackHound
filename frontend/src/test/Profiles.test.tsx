@@ -16,8 +16,8 @@ it('saves custom profile rules and assigns a folder without media writes', async
     <ProfileChoice id={20} target="title" label="Title profile" /></>)
   await user.click(screen.getByRole('button', { name: 'New profile' }))
   await user.type(screen.getByLabelText('Profile name'), 'Original audio')
-  await user.type(screen.getByLabelText('Required audio'), 'ja')
-  await user.type(screen.getByLabelText('Dialogue subtitles'), 'en')
+  await user.type(screen.getByLabelText('Required audio'), 'Japanese{Enter}')
+  await user.type(screen.getByLabelText('Dialogue subtitles'), 'en{Enter}')
   list.mockResolvedValue({ data: [profile] } as never)
   await user.click(screen.getByRole('button', { name: 'Save profile' }))
   await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({

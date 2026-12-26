@@ -53,6 +53,24 @@ def test_special_tracks_never_satisfy_main_audio_or_automatic_selection():
         {"index": 0, "language": None, "title": "Commentary", "is_default": True}])
 
 
+def test_nonlinguistic_tag_stays_out_of_dialogue_even_without_a_title():
+    from app.core.anime import dub_status
+
+    primary = {"index": 0, "language": "ja", "is_default": True}
+    score = {"index": 1, "language_raw": "zxx", "language": None, "title": None}
+    unknown = {"index": 2, "language_raw": "und", "language": None}
+    engine = PreferenceEngine(AudioPreferences(require_dual_audio_anime=False))
+    assert audio_role(score) == "music"
+    assert audio_role(unknown) == "main"
+    assert audio_role(dict(score, title="Director commentary")) == "commentary"
+    assert engine.evaluate([primary, score], True) == []
+    assert dub_status([primary, score]) == "missing"
+    assert dub_status([primary, score, unknown]) == "unknown"
+    assert engine.evaluate_detailed([primary, score, unknown], True)[0].details["track_indices"] == [2]
+    assert select_main_track([dict(score, language="en")], "en") is None
+    assert build_keep_audio_track_indices([score]) == [1]
+
+
 def editable(monkeypatch, source):
     monkeypatch.setattr(get_settings(), "media_writes_enabled", True)
     monkeypatch.setattr(media_access, "MEDIA_ROOT", source.parent)

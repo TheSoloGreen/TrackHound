@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { LoaderCircle, Pause, Play, SkipForward } from 'lucide-react'
+import { trackLabel, trackRole } from '../utils/languages'
 import { api } from '../api/client'
 import type { MediaFile } from '../types'
 
@@ -36,21 +37,23 @@ export function AudioPreviewSetting({ shared }: { shared: boolean }) {
   </div>
 }
 
-export function AudioPreview({ file }: { file: MediaFile }) {
+type PlayerProps = { file: MediaFile; onSample?: (index: number | undefined) => void }
+
+export function AudioPreview({ file, onSample }: PlayerProps) {
   const { data, isError } = useQuery({ ...policy, refetchInterval: 30000 })
-  return data?.enabled && !isError ? <Player file={file} /> : null
+  return data?.enabled && !isError ? <Player file={file} onSample={onSample} /> : null
 }
 
 function clock(seconds: number) {
   return Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0')
 }
 
-function Player({ file }: { file: MediaFile }) {
+function Player({ file, onSample }: PlayerProps) {
   const client = useQueryClient()
   const duration = Math.max(0, (file.duration_ms ?? 0) / 1000)
   const last = Math.max(0, Math.ceil(duration) - 1)
   const [start, setStart] = useState(Math.max(0, Math.floor(Math.min(duration / 4, duration - 15))))
-  const [track, setTrack] = useState(file.audio_tracks[0].track_index)
+  const [track, setTrack] = useState((file.audio_tracks.find(t => trackRole(t) === 'Dialogue') || file.audio_tracks[0]).track_index)
   const [state, setState] = useState<'idle' | 'loading' | 'playing' | 'paused'>('idle')
   const [elapsed, setElapsed] = useState(0)
   const [error, setError] = useState('')
@@ -70,11 +73,12 @@ function Player({ file }: { file: MediaFile }) {
 
   useEffect(() => {
     const cache = clips.current
-    return () => { stop(); cache.clear() }
+    return () => { stop(); cache.clear(); onSample?.(undefined) }
   }, [])
 
   async function play(index: number, position: number) {
     stop()
+    onSample?.(index)
     setElapsed(0)
     setError('')
     setState('loading')
@@ -155,7 +159,7 @@ function Player({ file }: { file: MediaFile }) {
       <select aria-label="Sample audio track" value={track} className="min-w-0 max-w-full flex-[1_1_10rem] rounded-lg border bg-white p-2 dark:bg-gray-900"
         onChange={e => { const index = Number(e.target.value); setTrack(index); void play(index, start) }}>
         {file.audio_tracks.map(t => <option key={t.id} value={t.track_index}>
-          #{t.track_index} · {t.title || t.language_raw || 'Untagged'} {t.codec}
+          #{t.track_index} · {trackLabel(t)} {t.title} {t.codec}
         </option>)}
       </select>
       {duration > 15 && <button type="button" className="inline-flex items-center gap-1" onClick={() => changeScene(nextStart)}>

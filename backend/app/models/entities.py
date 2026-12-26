@@ -198,6 +198,8 @@ class MediaFile(Base):
     source_identity: Mapped[Optional[list]] = mapped_column(JSON(none_as_null=True))
     language_reviews: Mapped[Optional[list[dict]]] = mapped_column(JSON(none_as_null=True))
     profile_snapshot: Mapped[Optional[dict]] = mapped_column(JSON(none_as_null=True))
+    legacy_rule: Mapped[Optional[dict]] = mapped_column(JSON(none_as_null=True))
+    information: Mapped[Optional[list]] = mapped_column(JSON(none_as_null=True))
     subtitle_tracks: Mapped[Optional[list[dict]]] = mapped_column(JSON(none_as_null=True))
     english_subtitles: Mapped[Optional[str]] = mapped_column(String(16))
     external_subtitles: Mapped[Optional[str]] = mapped_column(String(16))
@@ -219,6 +221,25 @@ class MediaFile(Base):
     issue_records: Mapped[list["MediaIssue"]] = relationship(
         "MediaIssue", cascade="all, delete-orphan", lazy="selectin", order_by="MediaIssue.code"
     )
+
+    coverage: Mapped[list["MediaCoverage"]] = relationship(
+        "MediaCoverage", cascade="all, delete-orphan", lazy="selectin",
+        order_by="(MediaCoverage.kind, MediaCoverage.language)"
+    )
+
+
+class MediaCoverage(Base):
+    """One status per selected language, separate from review failures."""
+
+    __tablename__ = "media_coverage"
+    __table_args__ = (Index("ix_coverage_lookup", "kind", "language", "status", "media_file_id"),)
+    media_file_id: Mapped[int] = mapped_column(ForeignKey("media_files.id", ondelete="CASCADE"), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(24), primary_key=True)
+    language: Mapped[str] = mapped_column(String(8), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+
+    def public(self):
+        return {"kind": self.kind, "language": self.language, "status": self.status}
 
 
 class MediaIssue(Base):
@@ -336,6 +357,7 @@ class EditRecord(Base):
     kind: Mapped[str] = mapped_column(String(32))
     stage: Mapped[str] = mapped_column(String(32))
     evidence: Mapped[dict] = mapped_column(JSON)
+    past_jobs: Mapped[Optional[list]] = mapped_column(JSON(none_as_null=True))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
 
 
@@ -371,6 +393,7 @@ class ScanOutcome(Base):
     new_count: Mapped[int] = mapped_column(Integer, default=0)
     resolved_count: Mapped[int] = mapped_column(Integer, default=0)
     dub_arrived: Mapped[bool] = mapped_column(Boolean, default=False)
+    audio_added: Mapped[Optional[dict]] = mapped_column(JSON(none_as_null=True))
 
 
 class ManagerConnection(Base):

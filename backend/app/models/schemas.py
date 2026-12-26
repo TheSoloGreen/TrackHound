@@ -8,6 +8,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.models.viewing import ViewingRules
+
 
 MEDIA_ROOT = Path("/media").resolve()
 
@@ -106,7 +108,7 @@ class ScanLocationCreate(BaseModel):
     """Create a new scan location."""
 
     path: str
-    label: str
+    label: str = Field(min_length=1, max_length=255, pattern=r"\S")
     media_type: ScanMediaType = ScanMediaType.TV
     enabled: bool = True
 
@@ -120,7 +122,7 @@ class ScanLocationCreate(BaseModel):
 class ScanLocationUpdate(BaseModel):
     """Update an existing scan location."""
 
-    label: Optional[str] = None
+    label: Optional[str] = Field(None, min_length=1, max_length=255, pattern=r"\S")
     media_type: Optional[ScanMediaType] = None
     enabled: Optional[bool] = None
 
@@ -164,6 +166,11 @@ class JobResponse(BaseModel):
     kind: str
     target_file_id: Optional[int] = None
     target_show_id: Optional[int] = None
+    target_name: str | None = None
+    target_title: str | None = None
+    edit_ids: list[int] = Field(default_factory=list)
+    stage: str | None = None
+    warning_files: dict[int, int] = Field(default_factory=dict)
     status: str
     progress: dict
     result: dict
@@ -205,9 +212,12 @@ class ScanStatus(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     error_count: int = 0
     warning_count: int = 0
+    warning_paths: dict[int, str] = Field(default_factory=dict)
+    warning_files: dict[int, int] = Field(default_factory=dict)
+    changes: dict = Field(default_factory=dict)
     files_removed: int = 0
     finished_at: Optional[datetime] = None
-    outcome: Literal["idle", "running", "completed", "completed_with_errors", "cancelled", "failed"] = "idle"
+    outcome: Literal["idle", "running", "completed", "completed_with_warnings", "completed_with_errors", "cancelled", "failed"] = "idle"
 
 
 class ScanStartRequest(BaseModel):
@@ -301,6 +311,11 @@ class MediaFileResponse(BaseModel):
     plex_match: Optional[dict] = None
     language_reviews: list[dict] = Field(default_factory=list)
     profile_snapshot: dict | None = None
+    evaluated_rule: dict | None = None
+    next_rule: dict | None = None
+    rule_status: Literal["current", "pending", "needs_scan"] | None = None
+    coverage: list[dict] = Field(default_factory=list)
+    information: list[dict] = Field(default_factory=list)
     subtitle_tracks: list[SubtitleTrack] | None = None
     english_subtitles: Optional[str] = None
     analysis_version: Optional[int] = None
@@ -443,6 +458,8 @@ class UserSettingsResponse(BaseModel):
     """User settings response."""
 
     audio_preferences: AudioPreferences
+    viewing_rules: ViewingRules | None = None
+    setup_complete: bool = False
     anime_detection: AnimeDetectionSettings
     file_extensions: list[str] = [".mkv", ".mp4", ".avi", ".m4v"]
 
@@ -462,7 +479,7 @@ class UserSettingsUpdate(BaseModel):
         return normalize_file_extensions(extensions) if extensions is not None else None
 
 
-IssueCategory = Literal["scan_failed", "missing_required_audio", "preferred_not_default", "missing_english", "missing_japanese", "missing_dual_audio", "unknown_language", "preferred_codec"]
+IssueCategory = Literal["scan_failed", "missing_required_audio", "preferred_not_default", "missing_english", "missing_japanese", "missing_dual_audio", "unknown_language", "preferred_codec", "quality", "supplemental", "dialogue_subtitles"]
 
 
 class LanguageReviewRequest(BaseModel):
@@ -537,6 +554,8 @@ class BulkRescanResponse(BaseModel):
 
 
 class DashboardStats(BaseModel):
+    coverage: list[dict] = Field(default_factory=list)
+    review_counts: dict[str, int] = Field(default_factory=dict)
     anime_counts: dict[str, int] = Field(default_factory=dict)
     """Dashboard statistics."""
 

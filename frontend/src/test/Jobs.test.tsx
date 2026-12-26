@@ -64,7 +64,7 @@ it('acknowledges a queued file action and links to durable progress instead of c
   renderWithClient(<MemoryRouter initialEntries={['/files?expanded=1']}><FilesPage /></MemoryRouter>)
   await userEvent.click(await screen.findByRole('button', { name: /Rescan File/i }))
   expect(await screen.findByText(/Job #11 queued/)).toBeVisible()
-  expect(screen.getByRole('link', { name: 'View progress and results in Jobs' })).toHaveAttribute('href', '/jobs')
+  expect(screen.getByRole('link', { name: 'View progress and results in Jobs' })).toHaveAttribute('href', '/jobs?job=11')
 })
 
 
@@ -174,7 +174,8 @@ it('requires a separate review and confirmation before queuing a restore', async
   const restore = vi.spyOn(jobsApi, 'restore').mockResolvedValue({ data: { id: 15 } } as never)
   renderWithClient(<MemoryRouter><JobsPage /></MemoryRouter>)
   await userEvent.click(screen.getByText(/Edit history and backup recovery/))
-  await userEvent.click(await screen.findByText('Review backup'))
+  await userEvent.click(await screen.findByText('Restore original'))
+  expect(screen.queryByText('Delete backup')).toBeNull()
   expect(await screen.findByText(/before-restore-3/)).toBeVisible()
   expect(restore).not.toHaveBeenCalled()
   await userEvent.click(screen.getByText('Confirm restore'))
@@ -196,4 +197,89 @@ it('loads owned scan details on demand and links newly available dubs to Files',
   expect(await screen.findByRole('link', {name: 'movie.mkv'})).toHaveAttribute('href', '/files?file_id=42&expanded=42')
   await userEvent.selectOptions(screen.getByRole('combobox', {name: 'Scan results for job 11'}), 'english')
   await waitFor(() => expect(changes).toHaveBeenCalledWith(11, 'english', 0))
+})
+
+it('opens an older filtered job, links to its edit and resets to the newest jobs', async () => {
+  const list = vi.spyOn(jobsApi,'list').mockResolvedValue({data:{items:[
+    {...job, id:77, kind:'remove_audio',status:'running',stage:'refreshing',target_name:'Movie A.mkv',edit_ids:[9]},
+  ],total:70}} as never)
+  const user = userEvent.setup()
+  renderWithClient(<MemoryRouter initialEntries={['/jobs?offset=50&search=Movie&attention=1']}><JobsPage /></MemoryRouter>)
+  expect(await screen.findByText('Movie A.mkv')).toBeVisible()
+  expect(list).toHaveBeenCalledWith(50,'Movie',true,undefined)
+  expect(screen.getByText(/Checking installed tracks.*elapsed/)).toBeVisible()
+  expect(screen.queryByRole('button',{name:'Cancel job #77'})).toBeNull()
+  expect(screen.getByRole('link',{name:'Edit history and backups for job 77'})).toHaveAttribute('href','/jobs?edit=9')
+  await user.click(screen.getByText('Show latest jobs'))
+  await waitFor(() => expect(list).toHaveBeenLastCalledWith(0,undefined,undefined,undefined))
+  expect(screen.getByLabelText('Find jobs')).toHaveValue('')
+  expect(screen.getByText('Needs attention')).toHaveAttribute('aria-pressed','false')
+})
+
+it('keeps an edit, later verification and failed cleanup distinct after reload', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(jobsApi, 'list').mockResolvedValue({data:{items:[],total:0}} as never)
+  const history = vi.spyOn(jobsApi,'history').mockResolvedValue({data:{items:[{
+    id:5, job:7, path:'/media/Cinema.mkv', file_id:2, backup:'/media/Cinema.mkv.bak', verified_output:true,
+    kind:'remove_audio', stage:'completed', created_at:job.created_at, flags:[true,false], reverified_by:8,
+    verified_tracks:[{index:0,language:'es',is_default:true}],
+    jobs:[{id:7,status:'failed',kind:'remove_audio'}, {id:8,status:'completed',kind:'rescan_file'},
+      {id:9,status:'failed',kind:'delete_backup',error:'Protected move failed. Preserve the backup.'}],
+  }]}} as never)
+  const check = vi.spyOn(jobsApi,'availability').mockResolvedValue({data:{
+    source:'unavailable',backup:'not_found',checked_at:job.created_at}} as never)
+  vi.spyOn(jobsApi,'review').mockResolvedValue({data:{key:'restore',delete_key:'separate',size:10}} as never)
+  const cleanup = vi.spyOn(jobsApi,'deleteBackup')
+  const restore = vi.spyOn(jobsApi,'restore')
+  const page = <MemoryRouter initialEntries={['/jobs?edit=5']}><JobsPage /></MemoryRouter>
+  const view = renderWithClient(page)
+  expect(await screen.findByText('Protected move failed. Preserve the backup.')).toBeVisible()
+  expect(history).toHaveBeenCalledWith(0,undefined,5,undefined)
+  expect(screen.getByText('Job #7')).toHaveAttribute('href','/jobs?job=7')
+  expect(screen.getByText('Job #9')).toHaveAttribute('href','/jobs?job=9')
+  expect(screen.getByText(/Verified at that scan.*Spanish/)).toBeVisible()
+  expect(check).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button',{name:/Check file locations for Cinema.mkv/}))
+  expect(await screen.findByText(/Edited path · Mount unavailable/)).toBeVisible()
+  expect(screen.getByText(/Backup · Not found/)).toBeVisible()
+  await user.click(screen.getByText('Review backup'))
+  await user.click(await screen.findByText('Close review'))
+  expect(cleanup).not.toHaveBeenCalled()
+  expect(restore).not.toHaveBeenCalled()
+  view.unmount()
+  renderWithClient(page)
+  expect(await screen.findByText('Current file and backup availability unchecked.')).toBeVisible()
+  expect(screen.queryByText('Delete backup')).toBeNull()
+})
+
+it('shows a warning-only scan snapshot separately from a later resolution', async () => {
+  vi.spyOn(jobsApi, 'list').mockResolvedValue({ data: { items: [
+    { ...job, kind: 'scan', status: 'completed_with_warnings', finished_at:job.created_at,target_file_id:null,
+      result:{changes:{new_issues:2,failed:0,succeeded:3,skipped:7}}, progress:{warning_count:1,warnings:['Plex match ambiguous']},warning_files:{0:1} },
+  ], total:1 }} as never)
+  const changes = vi.spyOn(jobsApi,'changes').mockResolvedValue({data:{items:[{
+    path:'Episode.mkv', file_id:1, state:'changed', english_added:false, resolved:[], new_issues:['MISSING_AUDIO_ES'],currently_flagged:false,
+  }],retention:20}} as never)
+  renderWithClient(<MemoryRouter initialEntries={['/jobs?job=11&scan=11&filter=new']}><JobsPage /></MemoryRouter>)
+  expect(await screen.findByText('Now clear in the catalog')).toBeVisible()
+  expect(screen.getByText('New · Missing Spanish audio')).toBeVisible()
+  expect(changes).toHaveBeenCalledWith(11,'new',0)
+  expect(screen.getByText(/Library scan · completed with warnings/)).toBeVisible()
+  expect(screen.getByText('3 checked · 7 skipped · 0 failed · 1 warning')).toBeVisible()
+  await userEvent.click(screen.getByText('Warnings (1 shown)'))
+  expect(screen.getByText('Review file #1')).toHaveAttribute('href','/files?file_id=1&expanded=1')
+  expect(screen.getByText('Account and Plex')).toHaveAttribute('href','/account')
+})
+
+it('preserves history without offering recovery actions when the catalog entry is gone', async () => {
+  vi.spyOn(jobsApi,'list').mockResolvedValue({data:{items:[],total:0}} as never)
+  vi.spyOn(jobsApi,'history').mockResolvedValue({data:{items:[{
+    id:42,job:7,path:'/media/Lost.mkv',file_id:null,backup:'/media/Lost.mkv.bak',verified_output:true,
+    kind:'remove_audio',stage:'completed',created_at:job.created_at,flags:[true,false],
+  }]}} as never)
+  renderWithClient(<MemoryRouter initialEntries={['/jobs?edit=42']}><JobsPage /></MemoryRouter>)
+  expect(await screen.findByText(/no longer in the catalog/)).toBeVisible()
+  expect(screen.queryByText('Review backup')).toBeNull()
+  expect(screen.queryByText('Restore original')).toBeNull()
+  expect(screen.queryByText('Check file locations')).toBeNull()
 })

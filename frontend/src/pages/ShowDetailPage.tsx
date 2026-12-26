@@ -7,7 +7,8 @@ import { ArrowLeft, AlertTriangle, RefreshCw } from 'lucide-react'
 import { mediaApi } from '../api/client'
 import { refreshLibrary } from '../api/cache'
 import type { ShowDetail, SeasonDetail, MediaFile, MediaType } from '../types'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
+import { trackLabel, languageMessage } from '../utils/languages'
 
 const MEDIA_TYPE_BADGE: Record<MediaType, { label: string; classes: string }> = {
   movie: {
@@ -28,7 +29,6 @@ function classificationReason(show: ShowDetail): string {
   if (show.anime_source === 'manual') {
     return show.is_anime ? 'Marked as anime manually.' : 'Marked as non-anime manually.'
   }
-  if (!show.is_anime) return 'No configured anime detection rule matched.'
   return ({
     location: 'Classified as anime by the scan location.',
     folder: 'Classified as anime by a configured folder keyword.',
@@ -56,7 +56,7 @@ function FileRow({
           : 'border-gray-200 bg-gray-50 dark:border-gray-700 dark:bg-gray-700/50'
       }`}
     >
-      <div className="flex flex-col sm:flex-row items-start justify-between gap-3">
+      <div className="flex flex-col items-start gap-3 [overflow-wrap:anywhere]">
         <div className="min-w-0">
           <p className="font-medium text-gray-900 dark:text-white [overflow-wrap:anywhere]">
             {showEpisodeNumber && file.episode_number != null && <span className="text-orange-600 mr-2">
@@ -68,13 +68,14 @@ function FileRow({
           {file.episode_review && <p className="text-sm text-orange-600">{file.episode_review}</p>}
           {file.issue_details && (
             <p className="text-sm text-red-600 dark:text-red-400 mt-1">
-              {file.issue_details}
+              {languageMessage(file.issue_details)}
             </p>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Link className="text-xs text-orange-600 underline" to={`/files?${new URLSearchParams({ file_id: String(file.id), expanded: String(file.id), return_to: location.pathname + location.search })}`}>View audio details</Link>
+          <Link data-return-id={'file-' + file.id} aria-label={'View audio details for ' + file.filename} className="text-sm action-link" to={`/files?${new URLSearchParams({ file_id: String(file.id), expanded: String(file.id), return_to: location.pathname + location.search })}`}>View audio details</Link>
           <button
+            aria-label={'Rescan ' + file.filename}
             onClick={() => onRescan(file.id)}
             disabled={isRescanning}
             className="inline-flex items-center gap-1.5 px-2 py-1 text-xs border border-gray-300 dark:border-gray-600 rounded hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50"
@@ -94,7 +95,7 @@ function FileRow({
               }`}
               title={`${track.codec} ${track.channel_layout || ''} ${track.is_default ? '(default)' : ''}`}
             >
-              {track.language?.toUpperCase() || 'UND'}
+              {trackLabel(track)}
             </span>
           ))}
         </div>
@@ -108,11 +109,21 @@ export default function ShowDetailPage() {
   const queryClient = useQueryClient()
   const [params, setParams] = useSearchParams()
   const seasonParam = params.get('season')
-  const selectedSeason = seasonParam !== null && /^\d+$/.test(seasonParam) && Number.isSafeInteger(Number(seasonParam)) ? Number(seasonParam) : null
-  const setSelectedSeason = (season: number) => setParams((previous) => { const next = new URLSearchParams(previous); next.set('season', String(season)); return next })
+  const flagged = params.get('flagged') === '1'
+  const episodes = useRef<HTMLHeadingElement>(null)
+  const setSelectedSeason = (season: number, issuesOnly = false) => {
+    const next = new URLSearchParams(params)
+    next.set('season', String(season))
+    if (issuesOnly) next.set('flagged', '1')
+    else next.delete('flagged')
+    setParams(next)
+    episodes.current?.focus({ preventScroll: true })
+    episodes.current?.scrollIntoView?.({block: 'nearest'})
+  }
   const libraryParams = new URLSearchParams(params)
   libraryParams.delete('season')
-  const libraryLink = `/library?${libraryParams}`
+  libraryParams.delete('flagged')
+  const libraryLink = '/library' + (libraryParams.size ? '?' + libraryParams : '')
   const [rescanError, setRescanError] = useState<string | null>(null)
   const [queuedJob, setQueuedJob] = useState<number | null>(null)
 
@@ -127,13 +138,16 @@ export default function ShowDetailPage() {
     enabled: !isNaN(showId),
   })
 
-  const { data: seasonDetail, isLoading: seasonLoading } = useQuery<SeasonDetail>({
+  const selectedSeason = seasonParam === null
+    ? (show?.seasons.length === 1 ? show.seasons[0].season_number : null)
+    : /^\d+$/.test(seasonParam) && Number.isSafeInteger(Number(seasonParam)) ? Number(seasonParam) : null
+  const { data: seasonDetail, isLoading: seasonLoading, isError: seasonError } = useQuery<SeasonDetail>({
     queryKey: ['season', id, selectedSeason],
     queryFn: async () => {
       const response = await mediaApi.getSeason(showId, selectedSeason!)
       return response.data
     },
-    enabled: selectedSeason !== null && !isNaN(showId) && show?.base_media_type !== 'movie',
+    enabled: selectedSeason !== null && !isNaN(showId) && !!show && show.base_media_type !== 'movie',
   })
 
   const rescanFileMutation = useMutation({
@@ -187,7 +201,7 @@ export default function ShowDetailPage() {
     return (
       <div className="text-center py-12">
         <p className="text-gray-500">Title not found</p>
-        <Link to={libraryLink} aria-label="Back to library" className="text-orange-500 hover:underline mt-2 inline-block">
+        <Link to={libraryLink} state={{ resume: true }} aria-label="Back to library" className="text-orange-500 hover:underline mt-2 inline-block">
           Back to library
         </Link>
       </div>
@@ -208,14 +222,14 @@ export default function ShowDetailPage() {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-wrap items-start gap-4">
+      <div className="grid grid-cols-[auto_minmax(0,1fr)] lg:grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-3">
         <Link
-          to={libraryLink} aria-label="Back to library"
+          to={libraryLink} state={{ resume: true }} aria-label="Back to library"
           className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg"
         >
           <ArrowLeft className="w-5 h-5 text-gray-500" />
         </Link>
-        <div className="flex-1 min-w-0 [overflow-wrap:anywhere]">
+        <div className="min-w-0 [overflow-wrap:anywhere]">
           <div className="flex flex-wrap items-center gap-3">
             <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
               {show.title}
@@ -232,19 +246,20 @@ export default function ShowDetailPage() {
               </span>
             )}
           </p>
-          <p className="text-sm text-gray-500 dark:text-gray-400 mt-1" aria-label="Classification reason">
-            {classificationReason(show)}
-          </p>
+          {(show.is_anime || show.anime_source === 'manual') &&
+            <p className="text-sm text-gray-500 dark:text-gray-400 mt-1" aria-label="Classification reason">
+              {classificationReason(show)}
+            </p>}
           <ProfileChoice target="title" id={show.id} label="Title profile" />
         </div>
-        <div className="flex items-center gap-2">
+        <div className="col-span-2 lg:col-span-1 flex flex-wrap items-center gap-2">
           <button
             onClick={() => rescanShowMutation.mutate()}
             disabled={rescanShowMutation.isPending}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-sm border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50"
           >
             <RefreshCw className={`w-4 h-4 ${rescanShowMutation.isPending ? 'animate-spin' : ''}`} />
-            Rescan Series
+            {isMovie ? 'Rescan Movie' : 'Rescan Series'}
           </button>
           {/* Preserve access to unmark after the title moves into the anime category. */}
             <button
@@ -262,7 +277,7 @@ export default function ShowDetailPage() {
       </div>
 
       <ManagedTitle id={show.id} />
-      {queuedJob && <p role="status" className="text-sm text-orange-700 dark:text-orange-400">Job #{queuedJob} queued. <Link className="underline" to="/jobs">View progress and results in Jobs</Link>.</p>}
+      {queuedJob && <p role="status" className="text-sm text-orange-700 dark:text-orange-400">Job #{queuedJob} queued. <Link className="underline" to={'/jobs?job=' + queuedJob}>View progress and results in Jobs</Link>.</p>}
       {rescanError && (
         <div className="p-4 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-lg">
           <p className="text-sm text-red-700 dark:text-red-400">{rescanError}</p>
@@ -274,7 +289,7 @@ export default function ShowDetailPage() {
         <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 p-4">
           <h2 className="font-semibold text-gray-900 dark:text-white mb-4">Files</h2>
           {show.media_files && show.media_files.length > 0 ? (
-            <div className="space-y-3 max-h-[600px] overflow-y-auto">
+            <div data-scroll-key="movies" className="space-y-3 lg:max-h-[600px] lg:overflow-y-auto">
               {show.media_files.map((file) => (
                 <FileRow
                   key={file.id}
@@ -298,28 +313,23 @@ export default function ShowDetailPage() {
             <h2 className="font-semibold text-gray-900 dark:text-white mb-4">Seasons</h2>
             <div className="space-y-2">
               {show.seasons.map((season) => (
-                <button
-                  key={season.id}
-                  onClick={() => setSelectedSeason(season.season_number)}
-                  className={`w-full flex items-center justify-between p-3 rounded-lg transition-colors ${
-                    selectedSeason === season.season_number
-                      ? 'bg-orange-100 dark:bg-orange-900/30'
-                      : 'hover:bg-gray-100 dark:hover:bg-gray-700'
-                  }`}
-                >
-                  <span className="font-medium text-gray-900 dark:text-white">
-                    {season.season_number === 0 ? 'Specials' : 'Season ' + season.season_number}
-                  </span>
-                  <div className="flex items-center gap-2 text-sm">
-                    <span className="text-gray-500">{season.episode_count} {season.episode_count === 1 ? 'ep' : 'eps'}</span>
-                    {season.issues_count > 0 && (
-                      <span className="flex items-center gap-1 text-red-500">
-                        <AlertTriangle className="w-4 h-4" />
-                        {season.issues_count}
-                      </span>
-                    )}
-                  </div>
-                </button>
+                <div key={season.id} className={'flex flex-wrap items-center rounded-lg ' +
+                  (selectedSeason === season.season_number ? 'bg-orange-100 dark:bg-orange-900/30' : 'hover:bg-gray-100 dark:hover:bg-gray-700')}>
+                  <button onClick={() => setSelectedSeason(season.season_number)}
+                    aria-pressed={selectedSeason === season.season_number && !flagged}
+                    className="flex-1 flex flex-wrap items-center justify-between gap-2 py-3 px-2 text-left">
+                    <span className="font-medium">{season.season_number === 0 ? 'Specials' : 'Season ' + season.season_number}</span>
+                    <span className="text-sm muted">{season.episode_count} {season.episode_count === 1 ? 'ep' : 'eps'}</span>
+                  </button>
+                  {season.issues_count > 0 && (
+                    <button className="flex items-center gap-1 p-2 text-sm text-red-600 dark:text-red-400 underline"
+                      aria-label={'Review ' + season.issues_count + ' flagged in ' + (season.season_number ? 'Season ' + season.season_number : 'Specials')}
+                      aria-pressed={selectedSeason === season.season_number && flagged}
+                      onClick={() => setSelectedSeason(season.season_number, true)}>
+                      <AlertTriangle aria-hidden className="w-4 h-4" />{season.issues_count} flagged
+                    </button>
+                  )}
+                </div>
               ))}
               {show.seasons.length === 0 && (
                 <p className="text-gray-500 dark:text-gray-400 text-center py-4 text-sm">
@@ -331,16 +341,22 @@ export default function ShowDetailPage() {
 
           {/* Episode List */}
           <div className="lg:col-span-2 bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 p-4">
-            <h2 className="font-semibold text-gray-900 dark:text-white mb-4">
+            <h2 ref={episodes} tabIndex={-1} className="font-semibold text-gray-900 dark:text-white mb-4">
               {selectedSeason === 0 ? 'Specials' : selectedSeason !== null ? `Season ${selectedSeason} Episodes` : 'Select a season'}
             </h2>
-            {seasonLoading ? (
+            {selectedSeason !== null && flagged && <p className="mb-3 text-sm">Flagged episodes only ·{' '}
+              <button className="action-link" onClick={() => setSelectedSeason(selectedSeason)}>Show all episodes</button>
+            </p>}
+            {seasonError || (seasonParam !== null && selectedSeason === null) ? (
+              <p role="alert">That season is unavailable. Choose a season from the list.</p>
+            ) : seasonLoading ? (
               <div className="flex items-center justify-center py-8">
                 <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-orange-500"></div>
               </div>
             ) : seasonDetail ? (
-              <div className="space-y-3 max-h-[500px] overflow-y-auto">
-                {seasonDetail.media_files.map((file) => (
+              <div key={selectedSeason + '-' + flagged} data-scroll-key={'episodes-' + selectedSeason} className="space-y-3 lg:max-h-[500px] lg:overflow-y-auto">
+                {flagged && !seasonDetail.media_files.some(file => file.has_issues) && <p role="status">No flagged episodes remain in this season.</p>}
+                {seasonDetail.media_files.filter(file => !flagged || file.has_issues).map((file) => (
                   <FileRow
                     key={file.id}
                     file={file}

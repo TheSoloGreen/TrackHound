@@ -73,8 +73,8 @@ class MediaScanner:
         self.preference_engine = PreferenceEngine(audio_preferences)
         self.policies = None
 
-    def policy(self, path, show_id):
-        return self.policies.resolve(path, show_id) if self.policies else self.preference_engine
+    def policy(self, path, show_id, media_type=None):
+        return self.policies.resolve(path, show_id, media_type) if self.policies else self.preference_engine
 
     def _get_english_default_fix_index(self, audio_tracks: list[dict]) -> Optional[int]:
         """Return the English track index to promote as default, if needed."""
@@ -244,13 +244,13 @@ class MediaScanner:
                 elif isinstance(ambiguity, PlexShowMatch) and ambiguity.ambiguous:
                     metadata_ambiguous = True
                     evidence = dict(status="ambiguous", strategy=ambiguity.strategy, candidates=ambiguity.candidate_count)
-                    await scan_state_manager.append_warning(user_id, f"{file_path}: Ambiguous Plex movie. Check mapping and year.")
+                    await scan_state_manager.append_warning(user_id, f"{file_path}: Ambiguous Plex movie. Check mapping and year.", path=file_path)
                 else:
                     evidence = {"status": "unmatched"}
             except AmbiguousPlexMatch as error:
                 evidence = dict(status="ambiguous", strategy=error.match.strategy, candidates=error.match.candidate_count)
                 metadata_ambiguous = True
-                await scan_state_manager.append_warning(user_id, f"{file_path}: {error}")
+                await scan_state_manager.append_warning(user_id, f"{file_path}: {error}", path=file_path)
             except Exception as error:
                 logger.warning("Plex enrichment disabled for this scan (%s)", type(error).__name__)
                 self.plex_connector = None
@@ -332,7 +332,7 @@ class MediaScanner:
         elif show and (self.plex_failed or prepared.get("metadata_ambiguous")) and self.anime_detection.use_plex_genres and show.anime_source == "plex_genre" and not is_anime:
             is_anime, source = show.is_anime, "plex_genre"
 
-        policy = self.policy(file_path, show.id if show else None)
+        policy = self.policy(file_path, show.id if show else None, "anime" if is_anime else base_type)
         scheduled = current_job.get() and current_job.get().scheduled
         prior_match = existing.plex_match if existing else None
         if not prepared.get("plex_match") and prior_match:

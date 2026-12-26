@@ -47,6 +47,10 @@ Before replacing the image, finish Jobs and follow [the backup steps above](#bef
 6. Check **Overview → Subtitles not checked** if present. Follow the count to the affected files and inspect **Subtitles** on a sample file. An empty inventory means the scan found no tracks. An unchecked inventory still needs a physical scan. **Settings → Maintenance → Audio checks** can recheck stored audio without reading media.
 7. Sonarr, Radarr and webhook or ntfy notifications are optional. Configure each only if wanted in **Integrations** or **Schedules**. A disconnected optional service is expected on a local-only installation.
 
+### Upgrading to 1.5.0
+
+Migration `0026_viewing_rules` adds account setup state, language coverage, applied rule evidence, scan arrivals and retained edit outcomes. Existing accounts keep their preferences, profiles, folder identities and saved views. Setup is skippable for new accounts. Check **Settings → Preferences** before changing rules. Run **Recheck saved results** for older cached analyses and use a scan for missing evidence. Verify one known title and one saved filter. To roll back, restore the earlier image, matching pre-upgrade database and original keys together.
+
 ## Durable jobs
 
 Run exactly one application process/container per catalog. The supplied Docker
@@ -69,8 +73,9 @@ independently and reports failures without discarding the other files.
 The worker runs FIFO across accounts. Each account may have 100 queued/running
 jobs; a repeated job for the same file/title or a second library scan is rejected.
 The latest 200 terminal outcomes per account are retained. Open **Jobs → Scan history**
-to filter per-file changes for up to 20 recent scans. The English audio filter
-shows new local dubs. Missing or unreadable files never count as resolved issues.
+to filter per-file changes for up to 20 recent scans. Filter for audio added in the languages you follow or require. Existing English links keep their original meaning. Historical results may differ from current file flags. Warning-only scans show **Completed with warnings**. Review warning links and check failed files separately. **Needs attention** can locate older problems by title, filename or job number.
+
+**Edit history and backup recovery** links edits to verification, restore and cleanup attempts. Summaries of related outcomes are retained when detailed jobs expire. Older outcomes already discarded before this upgrade cannot be reconstructed. Missing or unreadable files never count as resolved issues.
 Payloads contain catalog IDs and reviewed options, never saved Plex credentials.
 Plex credentials and current preferences are loaded when work executes; write
 gates, file snapshots, ownership, and reviewed removal policies are checked again.
@@ -122,7 +127,7 @@ Notifications start off. Set `SCAN_WEBHOOK_URL` or `NTFY_URL` on the server,
 optionally with `SCAN_WEBHOOK_TOKEN` or `NTFY_TOKEN`, and recreate the container.
 Use a trusted HTTPS URL, including the topic for [ntfy](https://docs.ntfy.sh/publish/).
 Each account chooses one configured channel or Off. The recipient gets a job
-number, outcome and counts of new issues and errors. No filenames, media paths
+number, outcome and counts of new issues and errors. When a tracked audio language becomes available, the payload also includes its language code and file count. No filenames, media paths
 or account credentials appear in the payload. No alerts are sent for an
 unchanged, successful scan. Failed sends retry after 1, 5 and 30 minutes.
 Use the job ID to deduplicate deliveries. Look under Schedules for failures.
@@ -165,7 +170,7 @@ schedules and alerts before decommissioning an account.
 **Off by default.** Sonarr or Radarr can download and replace media even if TrackHound has read-only mounts. Keep independent backups and review the manager’s upgrade, quality and recycling settings first. Use trusted services and protect access to TrackHound. Anyone with access to a shared owner session can approve requests when the server permits them.
 
 1. Map the server folders and run a full scan first. In **Settings → Integrations**, edit the server, test the connection, select **Allow automatic requests on this server** and save. This alone starts no downloads. Each title keeps its existing Sonarr or Radarr quality profile.
-2. Open **Automatic requests** under the intended folder mapping. Optionally enable the anime dub choice. With Sub first, Japanese dialogue and English subtitles remain required and missing English dubs stay outside Review. The separate dub choice lets the manager seek releases declaring both Japanese and English audio.
+2. Open **Automatic requests** under the intended folder mapping. Classic account preferences offer a separate anime dub switch. With classic Sub first, that explicit approval can seek Japanese and English audio together. A title, folder or new viewing rule ignores this switch. Followed languages never authorize a request. A previously enabled plan checks the current required languages on its next run. Turn requests off before changing rules if you want to review candidates again.
 3. Choose **Preview eligible files**. This checks local evidence only. Review the candidates and skips. **Enable library requests** applies to current and future files throughout that mapping. Changing the dub choice requires a new preview.
 4. **Jobs → Audio replacement** reports the filename, missing languages and search or verification outcome. Turn off requests in **Integrations** to stop future checks. Manage any download already submitted in the manager.
 
@@ -280,7 +285,7 @@ removes audio, writes language tags or edits subtitles.
   **Preview MKV tag change** checks the original, space and existing backup.
   **Confirm MKV change** writes a copy, verifies the target and other tracks,
   preserves the original as `.bak` and reanalyzes the result.
-- **Files → Select files** accepts 1–100 matching files. Check the per-file
+- **Files → File tools → Select files** accepts 1–100 matching files. Check the per-file
   target or keep/remove list, skipped files, backup paths and space per volume.
   Free-space checks budget twice the file size plus 64 MiB per ready edit.
   Batch removal preserves defaults, untagged/unknown audio and main dialogue.
@@ -289,7 +294,7 @@ removes audio, writes language tags or edits subtitles.
 - Batches run sequentially and can stop between files. They are not atomic.
   Check every result and its recovery link. A failed final analysis can follow
   a completed physical write. Rescan before deciding whether to retry.
-- **Storage** estimates bytes from bitrate and duration. Backup space and
+- **Files → File tools → Find duplicates** covers the entire catalog. The storage report estimates bytes from bitrate and duration. Backup space and
   remux overhead affect actual savings. Optional SHA-256 checks read same-size
   candidates in 1 MiB chunks at the chosen limit. Review duplicate paths
   manually. There is no automatic deletion.
@@ -307,7 +312,7 @@ tracks by type, codec, language and name, compares chapter entry counts, and
 checks that the source has not changed. These checks cannot detect corruption
 inside a stream or changes to chapter text or timestamps. The **Edit audio tracks** panel can
 combine removals, a new default and verified language corrections into one
-job. The removal endpoint accepts `default_track_index` and `write_languages`
+job. The editor starts with every track kept and existing flags intact. Choosing **Use suggested removals** or unchecking a track changes that selection. Confirm the resulting default or explicitly accept its loss before proceeding. The removal endpoint accepts `default_track_index` and `write_languages`
 (for example `{"1":"en"}`) along with explicit keep indices, scan time and
 policy revision. All indices refer to the file before editing. Include all
 active verified languages or clear the decisions first. The worker checks
@@ -396,6 +401,8 @@ verification fails, the catalog can still refresh. Jobs warns that the old
 edit needs manual review. Keep both files and check the log for the job and
 edit numbers. Cancelling before verification commits leaves the review open.
 
+**Check file locations** reports current path metadata and a timestamp without authorizing an action. An unavailable mount cannot prove that a backup was removed. A successful edit and a failed cleanup are separate outcomes. For a blocked move, retain the backup and inspect the mount and any temporary path. A checksum error requires preserving both files and investigating their contents.
+
 **Review backup** checks the recorded path again. If only the backup
 timestamp changed, review and confirmation each verify the full backup
 against its recorded SHA-256. This can take several minutes. Reviews leave
@@ -410,7 +417,7 @@ A confirmed deletion refused by the file safety checks appears in Jobs as
 request. Opening or cancelling a review creates no job. Old confirmation
 keys expire on upgrade, so finish pending restores and deletions first.
 
-Check playback before choosing **Review backup → Delete backup**. Stop other
+**Keep edited file** leaves the backup in place when you close the review. **Restore original** opens its own confirmation. Check playback before choosing **Review backup → Delete backup**. Stop other
 writers first. Confirming queues permanent deletion for this edit only.
 The worker rechecks ownership, write access, catalog identity and hashes of
 the edited MKV and original backup. It moves the backup into a unique directory

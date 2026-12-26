@@ -52,17 +52,18 @@ async def profiles(user: Account, db: Database):
 
 @router.post("", status_code=201)
 async def create(rules: ProfileRules, user: Account, db: Database):
-    profile = ReviewProfile(user_id=user.id, rules=rules.model_dump())
-    db.add(profile)
-    await db.commit()
+    uid = user.id
+    async with jobs.job_manager.write_admission(db, uid, "settings"):
+        profile = ReviewProfile(user_id=uid, rules=rules.model_dump())
+        db.add(profile)
+        await db.commit()
     return dict(id=profile.id, **profile.rules)
 
 
 @router.put("/{profile_id}")
 async def update(profile_id: int, rules: ProfileRules, user: Account, db: Database):
     uid = user.id
-    async with jobs.job_manager.coordination:
-        await db.commit()
+    async with jobs.job_manager.write_admission(db, uid, "settings"):
         profile = await owned(db, uid, profile_id)
         if profile.rules != rules.model_dump():
             profile.rules = rules.model_dump()
@@ -73,8 +74,7 @@ async def update(profile_id: int, rules: ProfileRules, user: Account, db: Databa
 @router.delete("/{profile_id}")
 async def delete_profile(profile_id: int, user: Account, db: Database):
     uid = user.id
-    async with jobs.job_manager.coordination:
-        await db.commit()
+    async with jobs.job_manager.write_admission(db, uid, "settings"):
         await db.delete(await owned(db, uid, profile_id))
         await refresh(db, uid)
     return {"id": profile_id}
@@ -84,8 +84,7 @@ async def delete_profile(profile_id: int, user: Account, db: Database):
 async def assign(target: Literal["title", "folder"], target_id: int, request: Assignment, user: Account, db: Database):
     uid = user.id
     model, field = (Show, "show_id") if target == "title" else (ScanLocation, "location_id")
-    async with jobs.job_manager.coordination:
-        await db.commit()
+    async with jobs.job_manager.write_admission(db, uid, "settings"):
         if not await db.scalar(select(model.id).where(model.id == target_id, model.user_id == uid)):
             raise HTTPException(404, "Profile target not found.")
         current = await db.scalar(select(ProfileAssignment).where(getattr(ProfileAssignment, field) == target_id))

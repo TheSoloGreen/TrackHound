@@ -1,3 +1,4 @@
+import { folderName } from '../utils/folders'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { settingsApi } from '../api/client'
@@ -63,9 +64,9 @@ function ScheduleForm({ folder, plan }: { folder: ScanLocation; plan?: Schedule 
   })
   const changed = Number(hours) !== (plan?.interval_hours ?? 0) || incremental !== (plan?.incremental ?? true)
   return <div className="border-t dark:border-gray-700 pt-3 space-y-2">
-    <p className="font-semibold break-all">{folder.label} · {folder.path}</p>
+    <p className="font-semibold break-all">{folderName(folder)} · {folder.path}</p>
     <div className="flex flex-wrap gap-3 items-center">
-      <label>Repeat <select aria-label={'Schedule for ' + folder.label} className="field" value={hours} disabled={!folder.enabled && !plan}
+      <label>Repeat <select aria-label={'Schedule for ' + folderName(folder)} className="field" value={hours} disabled={!folder.enabled && !plan}
         onChange={e => setHours(e.target.value)}>
         <option value="0">Off</option>
         {Array.from(new Set([1, 3, 6, 12, 24, 48, 168, ...(plan ? [plan.interval_hours] : [])])).map(h =>

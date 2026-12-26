@@ -8,7 +8,7 @@ from sqlalchemy import select, and_, func, or_
 
 from app.core.analyzer import normalize_language
 from app.core.issue_filters import NEEDS_REVIEW, SCAN_FAILED, issue_predicate
-from app.models.entities import AudioTrack, MediaFile, Show, Season, ScanLocation
+from app.models.entities import AudioTrack, MediaFile, Show, Season, ScanLocation, MediaCoverage
 from app.models.schemas import IssueCategory
 
 
@@ -36,6 +36,10 @@ class FileCriteria(BaseModel):
     media_type: Literal["tv", "movie", "anime"] | None = None
     file_id: PositiveInt | None = None
     anime_filter: AnimeFilter | None = None
+    coverage_kind: Literal["follow", "audio", "subtitle", "optional_sub"] | None = None
+    coverage_language: str | None = Field(None, pattern="^[a-z]{2}$")
+    coverage_status: Literal["available", "missing", "unknown", "unchecked"] | None = None
+    information: bool | None = None
     location_id: PositiveInt | None = None
     language: str | None = Field(None, min_length=1, max_length=50)
     codec: str | None = Field(None, min_length=1, max_length=50)
@@ -64,6 +68,18 @@ class FileCriteria(BaseModel):
         if self.anime_filter:
             filters.extend((MediaFile.show.has(and_(Show.user_id == uid, Show.is_anime.is_(True))),
                             ANIME_FILTERS[self.anime_filter]))
+        if self.coverage_kind or self.coverage_language or self.coverage_status:
+            coverage = []
+            if self.coverage_kind:
+                coverage.append(MediaCoverage.kind == self.coverage_kind)
+            if self.coverage_language:
+                coverage.append(MediaCoverage.language == self.coverage_language)
+            if self.coverage_status:
+                coverage.append(MediaCoverage.status == self.coverage_status)
+            filters.extend((~SCAN_FAILED, MediaFile.coverage.any(and_(*coverage))))
+        if self.information is not None:
+            filters.extend((~SCAN_FAILED, MediaFile.information.is_not(None) if self.information
+                            else MediaFile.information.is_(None)))
         if self.file_id:
             filters.append(MediaFile.id == self.file_id)
         if self.location_id:

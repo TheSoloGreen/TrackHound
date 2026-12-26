@@ -93,12 +93,28 @@ main :is(button,select) { overflow-wrap: anywhere; }
 @media (max-width: 940px) {
   .main-nav a { padding-inline: 9px; gap: 5px; }
 }
-@media (max-width: 767px) {
+main#content:focus { outline: none; }
+main :is(a,button,input,select,summary,textarea) { scroll-margin-block: 38px 14px; }
+.action-link { color: var(--accent); font-weight: 550; }
+.action-link:hover { text-decoration: underline; }
+.muted { color: var(--muted); }
+.subtle { background: var(--soft); }
+.chip { display: inline-flex; align-items: center; gap: 6px; background: var(--soft); color: inherit; border-radius: 8px; font-size: 13px; padding: 5px 9px; }
+@media (max-width: 929px) {
+  :root { --nav-space: calc(76px + env(safe-area-inset-bottom, 0px)); scroll-padding-block-end: var(--nav-space); }
+  .app-frame { padding-bottom: var(--nav-space); }
   .main-nav {
     position: fixed; inset: auto 0 0; z-index: 40; background: var(--surface);
     border-top: 1px solid var(--line); padding: 6px 1vw calc(6px + env(safe-area-inset-bottom));
   }
   .main-nav a { flex: 1; flex-direction: column; font-size: 11px; padding: 7px 0; }
+  .app-header > div { gap: 4px; }
+}
+@media (max-width: 359px) {
+  .app-header > div > a { font-size: 16px; gap: 4px; }
+  .app-header .icon-btn { padding-inline: 6px; min-width: 33px; }
+}
+@media (max-width: 767px) {
   main .p-6 { padding: 16px; }
   main button { min-height: 38px; }
 }

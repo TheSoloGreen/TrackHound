@@ -13,6 +13,10 @@ def audio_role(track: dict) -> str:
         return "audio_description"
     if re.search(r"\b(?:music[ _-]+only|isolated[ _-]+(?:music|score)|score[ _-]+only)\b", title):
         return "music"
+    # ISO 639-2 zxx explicitly denotes non-linguistic content. An untagged
+    # track (und) remains uncertain dialogue and must still get reviewed.
+    if str(track.get("language_raw") or track.get("language") or "").strip().casefold() == "zxx":
+        return "music"
     return "main"
 
 

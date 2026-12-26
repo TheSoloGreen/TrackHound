@@ -1,7 +1,7 @@
-# TrackHound 1.4.2 implementation and architecture
+# TrackHound 1.5.0 implementation and architecture
 
 The [review roadmap #88](https://github.com/TheSoloGreen/TrackHound/issues/88) lists the acceptance criteria.
-Use the [release notes](../CHANGELOG.md#142) for upgrades and the [workflow runs](https://github.com/TheSoloGreen/TrackHound/actions) for build results.
+Use the [release notes](../CHANGELOG.md#150) for upgrades and the [workflow runs](https://github.com/TheSoloGreen/TrackHound/actions) for build results.
 Check `/api/info` or the footer to identify a running installation.
 
 ## Delivery record
@@ -19,12 +19,13 @@ Check `/api/info` or the footer to identify a running installation.
 | [#94](https://github.com/TheSoloGreen/TrackHound/pull/94) · 1.0.0 | [#78](https://github.com/TheSoloGreen/TrackHound/issues/78) [#79](https://github.com/TheSoloGreen/TrackHound/issues/79) [#83](https://github.com/TheSoloGreen/TrackHound/issues/83) | Scan changes, reviewed batches, verified audio languages and optional MKV tags |
 | [#94](https://github.com/TheSoloGreen/TrackHound/pull/94) · 1.0.0 | [#80](https://github.com/TheSoloGreen/TrackHound/issues/80) [#84](https://github.com/TheSoloGreen/TrackHound/issues/84) [#85](https://github.com/TheSoloGreen/TrackHound/issues/85) | Scheduled scans, change alerts, Sonarr/Radarr context, diagnostics and verified backups |
 | [#94](https://github.com/TheSoloGreen/TrackHound/pull/94) · 1.0.0 | [#71](https://github.com/TheSoloGreen/TrackHound/issues/71) [#73](https://github.com/TheSoloGreen/TrackHound/issues/73) [#74](https://github.com/TheSoloGreen/TrackHound/issues/74) | Hashed requirements, updated operating instructions and [MIT license](../LICENSE) |
+| [1.5.0](https://github.com/TheSoloGreen/TrackHound/milestone/3) | #110–113, #129–144 | Account viewing rules and setup, optional dub coverage, navigation, edit safety and linked job history |
 
 ## How the parts fit together
 
 - **Web app.** FastAPI on Uvicorn serves the API and compiled single-page application. React 19, TypeScript, React Router 7, TanStack Query, Axios, Tailwind CSS 4 and Lucide make up the UI. Vite 7 builds it. The project owns the components under [frontend/src](../frontend/src).
-- **Storage.** SQLAlchemy 2 uses async sessions with SQLite via aiosqlite or PostgreSQL via asyncpg. Alembic upgrades the database at startup. Pydantic validates settings, requests and reusable filters. Start from [the models](../backend/app/models) and [API routes](../backend/app/api). A 0.6.0 catalog advances from revision 0012 through 0023 on first start.
-- **Media.** [The scanner](../backend/app/core/scanner.py) discovers files, reconciles optional Plex metadata and runs PyMediaInfo in a disposable process. The shared [preference engine](../backend/app/core/preference_engine.py) evaluates saved evidence. A title profile overrides the nearest assigned folder, which overrides account preferences. The dashboard aggregates the resulting records. Files, exports and batch previews share [filter predicates](../backend/app/core/review.py).
+- **Storage.** SQLAlchemy 2 uses async sessions with SQLite via aiosqlite or PostgreSQL via asyncpg. Alembic upgrades the database at startup. Pydantic validates settings, requests and reusable filters. Start from [the models](../backend/app/models) and [API routes](../backend/app/api). A 0.6.0 catalog advances from revision 0012 through 0026 on first start.
+- **Media.** [The scanner](../backend/app/core/scanner.py) discovers files, reconciles optional Plex metadata and runs PyMediaInfo in a disposable process. The shared [preference engine](../backend/app/core/preference_engine.py) evaluates saved evidence. A title profile overrides the nearest assigned folder, which takes priority over a media type rule and the account default. The dashboard aggregates the resulting records. Files, exports and batch previews share [filter predicates](../backend/app/core/review.py).
 - **Background work.** A [single worker](../backend/app/core/jobs.py) owns a database-backed queue, schedules, retries, scans, cached checks, editing, hashing and backups. A SQLite file lock or PostgreSQL advisory lock protects the catalog. History, per-file outcomes and edit recovery records have different lifetimes. See [scan behavior](SCANNING.md).
 - **External services.** Plex provides optional authentication, metadata and artwork. Sonarr and Radarr supply read-only context on explicit refresh. Version 1.1.0 adds separately approved [replacement requests](OPERATIONS.md#automatic-audio-replacements), consistent subtitle inventory, explicit Plex selection and per-file review reasons. Notifications send scan counts to a server-selected webhook or ntfy topic. Default installations require none of these services.
 

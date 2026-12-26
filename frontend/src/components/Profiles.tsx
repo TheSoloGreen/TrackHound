@@ -1,3 +1,8 @@
+import RuleFields, { inventory } from './RuleFields'
+import { languageList } from '../utils/languages'
+import { ruleSummary } from './RuleDetails'
+import { refreshLibrary } from '../api/cache'
+import { folderName } from '../utils/folders'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { profilesApi } from '../api/client'
@@ -10,8 +15,8 @@ function useProfiles() {
 
 function useRefreshProfiles() {
   const client = useQueryClient()
-  return () => Promise.all(['profiles', 'audioEvaluation', 'jobs', 'trackRemovalPlan'].map(key =>
-    client.invalidateQueries({ queryKey: [key] })))
+  return () => Promise.all([refreshLibrary(client), ...['profiles', 'audioEvaluation', 'jobs'].map(key =>
+    client.invalidateQueries({ queryKey: [key] }))])
 }
 
 export function ProfileChoice({ target, id, label }: { target: 'title' | 'folder'; id: number; label: string }) {
@@ -23,7 +28,7 @@ export function ProfileChoice({ target, id, label }: { target: 'title' | 'folder
   const current = data.find(p => (target === 'title' ? p.show_ids : p.location_ids).includes(id))
   return <div className="text-sm mt-2">
     <label className="flex flex-wrap items-center gap-2">{label}
-      <select className="field" disabled={assign.isPending} value={current?.id ?? ''} onChange={e => assign.mutate(e.target.value)}>
+      <select className="field min-w-0 max-w-full" disabled={assign.isPending} value={current?.id ?? ''} onChange={e => assign.mutate(e.target.value)}>
         <option value="">{target === 'folder' ? 'Inherit preferences' : 'Use folder or preferences'}</option>
         {data.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
       </select>
@@ -35,76 +40,60 @@ export function ProfileChoice({ target, id, label }: { target: 'title' | 'folder
 
 function ProfileEditor({ profile, close }: { profile?: ReviewProfile; close: () => void }) {
   const refresh = useRefreshProfiles()
+  const [rule, setRule] = useState<ProfileRules>(() => {
+    if (!profile) return { ...inventory, name: '' }
+    const {id: _id, location_ids: _locations, show_ids: _shows, ...settings} = profile
+    return settings
+  })
   const save = useMutation({
-    mutationFn: (form: FormData) => {
-      const field = (key: string) => String(form.get(key) || '').trim()
-      const list = (key: string) => field(key).split(',').map(value => value.trim()).filter(Boolean)
-      return profilesApi.save({
-        name: field('name'), required_audio: list('audio'), required_subtitles: list('subtitles'),
-        keep_languages: list('keep'), default_language: field('language') || null,
-        check_default: form.has('check'), commentary: field('commentary'),
-        preferred_codecs: list('codecs'), min_channels: Number(field('channels')) || null,
-      }, profile?.id)
-    },
+    mutationFn: () => profilesApi.save(rule, profile?.id),
     onSuccess: async () => { await refresh(); close() },
   })
   return <form className="space-y-4 border-t border-gray-500/20 pt-4 text-sm" onSubmit={event => {
     event.preventDefault()
-    save.mutate(new FormData(event.currentTarget))
+    if (!save.isPending && rule.name.trim()) save.mutate()
   }}>
-    <label className="block">Profile name<input className="block field w-full mt-1" name="name" required maxLength={64}
-      placeholder="Subbed anime" defaultValue={profile?.name} /></label>
-    <p className="text-gray-500">Separate language codes with commas. Leave a requirement blank to accept any language.</p>
-    <div className="fields">
-      <label>Required audio<input name="audio" placeholder="ja" defaultValue={profile?.required_audio.join(', ')} /></label>
-      <label>Dialogue subtitles<input name="subtitles" placeholder="en" defaultValue={profile?.required_subtitles.join(', ')} /></label>
-      <label>Also keep audio<input name="keep" defaultValue={profile?.keep_languages.join(', ') ?? 'en, und'} /></label>
-      <label>Default language<input name="language" placeholder="Any" defaultValue={profile?.default_language ?? ''} /></label>
-    </div>
-    <label className="flex items-center gap-2"><input type="checkbox" name="check" defaultChecked={profile?.check_default ?? true} />Check the default audio track</label>
-    <details className="file-action">
-      <summary>Commentary and audio quality</summary>
-      <div className="fields">
-        <label>Commentary<select name="commentary" defaultValue={profile?.commentary ?? 'by_language'}>
-          <option value="by_language">Follow language rules</option><option value="keep">Always keep</option>
-          <option value="review">Keep and flag for review</option>
-        </select></label>
-        <label>Preferred codecs<input name="codecs" placeholder="AAC, FLAC" defaultValue={profile?.preferred_codecs.join(', ')} /></label>
-        <label>Minimum channels<input type="number" name="channels" min="1" max="64" defaultValue={profile?.min_channels ?? ''} /></label>
-      </div>
-    </details>
-    <p className="text-gray-500">Suggestions keep required, preferred default and unknown audio. Profiles never automatically edit files.</p>
-    {save.error && <p role="alert">{apiError(save.error, 'Could not save this profile.')}</p>}
-    <button className="primary mr-2" disabled={save.isPending}>Save profile</button>
-    <button className="secondary" type="button" onClick={close}>Cancel</button>
+    <fieldset className="min-w-0 space-y-4" disabled={save.isPending}>
+      <label className="block">Profile name<input className="block field w-full mt-1" required maxLength={64}
+        placeholder="Subbed anime" value={rule.name} onChange={e => setRule({...rule, name: e.target.value})} /></label>
+      <RuleFields rule={rule} onChange={changes => {setRule({...rule, ...changes}); save.reset()}} />
+      <ProfileSummary rules={rule} />
+      <p className="muted">Suggestions protect unknown audio. Saving only rechecks the catalog.</p>
+      {save.error && <p role="alert">{apiError(save.error, 'Could not save this profile.')}</p>}
+      <button className="primary mr-2" disabled={!rule.name.trim()}>Save profile</button>
+      <button className="secondary" type="button" onClick={close}>Cancel</button>
+    </fieldset>
   </form>
 }
 
 export function ProfileSummary({ rules }: { rules: ProfileRules }) {
-  return <span className="text-gray-500 text-sm">
-    Audio {rules.required_audio.join(', ') || 'any'} · Subtitles {rules.required_subtitles.join(', ') || 'any'}
-    {rules.check_default && ' · Default ' + (rules.default_language || 'any main track')}
-    {rules.min_channels && ' · ' + rules.min_channels + '+ channels'}
-    {rules.preferred_codecs.length > 0 && ' · ' + rules.preferred_codecs.join(', ')}
-    {' · Keep ' + rules.keep_languages.join(', ')}
-    {rules.commentary !== 'by_language' && ' · ' + (rules.commentary === 'keep' ? 'Keep' : 'Review') + ' commentary'}
+  const {required, optional} = ruleSummary(rules)
+  return <span className="muted text-sm [overflow-wrap:anywhere]">
+    {required}{optional && ' · Following ' + optional}
+    {' · Keep ' + languageList(rules.keep_languages)}
+    {rules.commentary === 'keep' && ' · Keep commentary'}
   </span>
 }
 
-export default function Profiles({ locations }: { locations: ScanLocation[] }) {
+export default function Profiles({ locations, selectedId }: { locations: ScanLocation[]; selectedId?: number }) {
   const [editing, setEditing] = useState<ReviewProfile | 'new' | null>(null)
   const { data, error } = useProfiles()
   const refresh = useRefreshProfiles()
   const remove = useMutation({ mutationFn: profilesApi.remove, onSuccess: refresh })
+  const selected = data?.find(p => p.id === selectedId)
+  const rows = selected ? [selected, ...data!.filter(p => p.id !== selectedId)] : data
   return <section className="panel p-6 space-y-4">
     <h2 className="font-semibold text-lg">Review profiles</h2>
     <p className="text-sm text-gray-500">Choose rules for a folder here or for a single title in Library.
       A title profile takes priority, then the closest assigned folder. Other files use Preferences.</p>
     {(error || remove.error) && <p role="alert">{apiError(error || remove.error, 'Could not update profiles.')}</p>}
-    {data?.map(profile => <div key={profile.id} className="flex flex-wrap items-center gap-2">
-      <div className="flex-1 min-w-40"><h3 className="font-medium">{profile.name}</h3><ProfileSummary rules={profile} /></div>
-      <button className="secondary" disabled={!!editing} onClick={() => setEditing(profile)}>Edit</button>
-      <button className="text-orange-600 text-sm" disabled={!!editing || remove.isPending} onClick={() => {
+    {selectedId && data && !selected && <p role="status">The linked profile is no longer available. Check the current assignments.</p>}
+    {rows?.map(profile => <div key={profile.id} id={'profile-' + profile.id} tabIndex={-1} className="flex flex-wrap items-center gap-2">
+      <div className="flex-1 min-w-40 [overflow-wrap:anywhere]">
+        {profile === selected && <p className="text-sm text-[var(--accent)]">Linked profile</p>}
+        <h3 className="font-medium">{profile.name}</h3><ProfileSummary rules={profile} /></div>
+      <button aria-label={'Edit ' + profile.name} className="secondary" disabled={!!editing} onClick={() => setEditing(profile)}>Edit</button>
+      <button aria-label={'Delete ' + profile.name} className="text-orange-600 text-sm" disabled={!!editing || remove.isPending} onClick={() => {
         if (window.confirm('Delete “' + profile.name + '”? Its ' + profile.show_ids.length + ' title and ' +
           profile.location_ids.length + ' folder assignments will inherit their other rules.')) remove.mutate(profile.id)
       }}>Delete</button>
@@ -113,7 +102,7 @@ export default function Profiles({ locations }: { locations: ScanLocation[] }) {
       <button className="secondary" onClick={() => setEditing('new')}>New profile</button>}
     {!!data?.length && !!locations.length && <div className="file-action">
       <h3 className="font-semibold">Folder assignments</h3>
-      {locations.map(folder => <ProfileChoice key={folder.id} target="folder" id={folder.id} label={folder.label} />)}
+      {locations.map(folder => <ProfileChoice key={folder.id} target="folder" id={folder.id} label={folderName(folder)} />)}
     </div>}
   </section>
 }

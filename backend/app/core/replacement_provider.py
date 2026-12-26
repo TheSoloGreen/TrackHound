@@ -114,7 +114,7 @@ def manager_language(name):
     return MANAGER_LANGUAGES.get(name.strip().casefold()) or normalize_language(name)
 
 
-def acceptable(row, target, required):
+def acceptable(row, target, required, *, any_audio=False):
     if (row.get("approved") is not True or row.get("downloadAllowed") is not True
             or row.get("rejected") or row.get("temporarilyRejected") or row.get("rejections")
             or not row.get("guid") or not isinstance(row["guid"], str)
@@ -128,15 +128,15 @@ def acceptable(row, target, required):
     elif row.get("mappedMovieId") != target["remote"]:
         return False
     languages = {manager_language(item["name"]) for item in row.get("languages") or []}
-    return required.issubset(languages)
+    return bool(required.intersection(languages)) if any_audio else required.issubset(languages)
 
 
-async def find_release(client, target, required):
+async def find_release(client, target, required, *, any_audio=False):
     params = {"episodeId": target["episode"]} if "episode" in target else {"movieId": target["remote"]}
     results = await client.get("release", **params)
     # Managers return prioritized results. A repeated cache key cannot safely identify one result.
     for row in results:
-        if acceptable(row, target, required):
+        if acceptable(row, target, required, any_audio=any_audio):
             indexer = positive(row["indexerId"])
             if sum(item.get("indexerId") == indexer and item.get("guid") == row["guid"] for item in results) == 1:
                 return indexer, row["guid"]

@@ -1,76 +1,49 @@
 """Resolve a validated account snapshot without probing media or querying per file."""
 
 from pathlib import Path
-from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import and_, select
 
-from app.core.analyzer import normalize_language
 from app.core.preference_engine import AudioPreferences, PreferenceEngine
 from app.core.user_settings import load_user_settings
 from app.models.entities import ProfileAssignment, ReviewProfile, ScanLocation, Show
+from app.models.viewing import ProfileRules
 
 
-class ProfileRules(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    name: str = Field(min_length=1, max_length=64)
-    required_audio: list[str] = Field(default_factory=list, max_length=20)
-    required_subtitles: list[str] = Field(default_factory=list, max_length=20)
-    keep_languages: list[str] = Field(default_factory=lambda: ["en", "und"], max_length=50)
-    default_language: str | None = None
-    check_default: bool = True
-    commentary: Literal["keep", "review", "by_language"] = "by_language"
-    preferred_codecs: list[Annotated[str, Field(min_length=1, max_length=50)]] = Field(default_factory=list, max_length=20)
-    min_channels: int | None = Field(None, ge=1, le=64)
-
-    @field_validator("required_audio", "required_subtitles", "keep_languages")
-    @classmethod
-    def languages(cls, values, info):
-        result = []
-        for value in values:
-            code = normalize_language(value)
-            if not code and not (value.casefold() == "und" and info.field_name == "keep_languages"):
-                raise ValueError("Enter supported language codes such as en, ja or fr.")
-            result.append(code or "und")
-        if info.field_name == "keep_languages":
-            result.append("und")
-            if len(set(result)) > 50:
-                raise ValueError("Keep at most 49 languages plus unknown audio (und).")
-        return list(dict.fromkeys(result))
-
-    @field_validator("default_language")
-    @classmethod
-    def default(cls, value):
-        if not value:
-            return None
-        code = normalize_language(value)
-        if not code:
-            raise ValueError("Choose a supported default language.")
-        return code
+def profile_engine(rules, source, profile_id=None):
+    prefs = AudioPreferences(require_english_non_anime=False, require_japanese_anime=False,
+                             require_dual_audio_anime=False, check_default_track=rules.check_default,
+                             preferred_codecs=rules.preferred_codecs)
+    return PreferenceEngine(prefs, profile=rules, source=source, keep=rules.keep_languages, profile_id=profile_id)
 
 
 class PolicyBook:
-    def __init__(self, preferences):
-        self.default = PreferenceEngine(
+    def __init__(self, preferences, viewing=None):
+        self.default = profile_engine(viewing.account, "account") if viewing else PreferenceEngine(
             AudioPreferences(**preferences.model_dump(exclude={"audio_track_keep_languages"})),
             keep=preferences.audio_track_keep_languages)
+        self.types = {kind: profile_engine(rules, kind) for kind in ("movie", "tv", "anime")
+                      if viewing and (rules := getattr(viewing, kind))}
+        self.media_types = {}
         self.shows = {}
         self.folders = {}
 
-    def resolve(self, path, show_id):
+    def resolve(self, path, show_id, media_type=None):
         if show_id in self.shows:
             return self.shows[show_id]
         if self.folders:
             for parent in Path(path).parents:
                 if parent in self.folders:
                     return self.folders[parent]
-        return self.default
+        return self.types.get(media_type or self.media_types.get(show_id), self.default)
 
 
 async def load_policies(db, uid, settings=None):
     settings = settings or await load_user_settings(db, uid)
-    book = PolicyBook(settings.audio_preferences)
+    book = PolicyBook(settings.audio_preferences, settings.viewing_rules)
+    if book.types:
+        book.media_types = dict((await db.execute(select(Show.id, Show.media_type).where(
+            Show.user_id == uid, Show.media_type.in_(book.types)))).all())
     bindings = await db.execute(
         select(ReviewProfile, Show.id, ScanLocation.path)
         .join_from(ReviewProfile, ProfileAssignment, ProfileAssignment.profile_id == ReviewProfile.id)
@@ -81,13 +54,8 @@ async def load_policies(db, uid, settings=None):
         if show_id is None and path is None:
             continue
         rules = ProfileRules.model_validate(profile.rules)
-        prefs = AudioPreferences(require_english_non_anime=False, require_japanese_anime=False,
-                                 require_dual_audio_anime=False, check_default_track=rules.check_default,
-                                 preferred_codecs=rules.preferred_codecs)
-        engine = PreferenceEngine(prefs, profile=rules, source="title" if show_id else "folder",
-                                  keep=rules.keep_languages)
         if show_id:
-            book.shows[show_id] = engine
+            book.shows[show_id] = profile_engine(rules, "title", profile.id)
         else:
-            book.folders[Path(path)] = engine
+            book.folders[Path(path)] = profile_engine(rules, "folder", profile.id)
     return book

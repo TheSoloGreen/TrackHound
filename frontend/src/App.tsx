@@ -1,14 +1,17 @@
+import { lazy, Suspense } from 'react'
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { useAuth } from './hooks/useAuth'
 import Layout from './components/Layout'
-import AccountPage from './pages/AccountPage'
 import LoginPage from './pages/LoginPage'
 import DashboardPage from './pages/DashboardPage'
-import ShowsPage from './pages/ShowsPage'
-import ShowDetailPage from './pages/ShowDetailPage'
-import FilesPage from './pages/FilesPage'
-import SettingsPage from './pages/SettingsPage'
-import JobsPage from './pages/JobsPage'
+
+const ShowsPage = lazy(() => import('./pages/ShowsPage'))
+const ShowDetailPage = lazy(() => import('./pages/ShowDetailPage'))
+const FilesPage = lazy(() => import('./pages/FilesPage'))
+const JobsPage = lazy(() => import('./pages/JobsPage'))
+const AccountPage = lazy(() => import('./pages/AccountPage'))
+const SettingsPage = lazy(() => import('./pages/SettingsPage'))
+const DubsPage = lazy(() => import('./pages/DubsPage'))
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, isLoading, user, authRequired } = useAuth()
@@ -40,6 +43,7 @@ function App() {
         element={
           <ProtectedRoute>
             <Layout>
+              <Suspense fallback={<p role="status">Loading…</p>}>
               <Routes>
                 <Route path="/" element={<DashboardPage />} />
                 <Route path="/library" element={<ShowsPage />} />
@@ -48,10 +52,12 @@ function App() {
                 <Route path="/shows" element={<Navigate to="/library" replace />} />
                 <Route path="/shows/:id" element={<Navigate to="/library" replace />} />
                 <Route path="/files" element={<FilesPage />} />
+                <Route path="/dubs" element={<DubsPage />} />
                 <Route path="/jobs" element={<JobsPage />} />
                 <Route path="/account" element={<AccountPage />} />
                 <Route path="/settings" element={<SettingsPage />} />
               </Routes>
+              </Suspense>
             </Layout>
           </ProtectedRoute>
         }

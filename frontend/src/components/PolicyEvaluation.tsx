@@ -23,7 +23,7 @@ export default function PolicyEvaluation() {
       <p>{data.files_current} current · {data.files_pending} pending · {data.files_needing_scan} need a scan</p>
       <details className="text-xs text-gray-500"><summary>Rule version</summary><p className="break-all">{data.policy_revision}</p></details>
       {data.files_needing_scan > 0 && <p className="text-sm">Run a scan from Overview to include files without saved audio information.</p>}
-      {job && <p role="status">Job #{job.id}: {job.status.replaceAll('_', ' ')}. <Link to="/jobs" className="underline text-orange-600">View policy job</Link></p>}
+      {job && <p role="status">Job #{job.id}: {job.status.replaceAll('_', ' ')}. <Link to={'/jobs?job=' + job.id} className="underline text-orange-600">View policy job</Link></p>}
     </>}
     <button onClick={() => start.mutate()} disabled={!data || !!active || start.isPending}
       className="px-4 py-2 rounded-lg bg-orange-500 text-white disabled:opacity-50">{start.isPending ? 'Queueing…' : 'Recheck saved results'}</button>

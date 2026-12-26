@@ -1,3 +1,5 @@
+import ViewingPreferences from '../components/ViewingPreferences'
+import { folderName } from '../utils/folders'
 import Maintenance from '../components/Maintenance'
 import Schedules from '../components/Schedules'
 import { Managers } from '../components/Managers'
@@ -136,6 +138,58 @@ function DirectoryPicker({
   )
 }
 
+function FolderRow({folder, busy, toggle, remove}: {
+  folder: ScanLocation; busy: boolean; toggle: (enabled: boolean) => void; remove: () => void
+}) {
+  const client = useQueryClient()
+  const name = folderName(folder)
+  const [draft, setDraft] = useState<string | null>(null)
+  const rename = useMutation({
+    mutationFn: (label: string) => scanApi.updateLocation(folder.id, {label}),
+    onSuccess: async () => {
+      await client.invalidateQueries({queryKey: ['scanLocations']})
+      setDraft(null)
+    },
+  })
+  const badge = MEDIA_TYPE_BADGE[folder.media_type] || MEDIA_TYPE_BADGE.tv
+  return <article className="subtle p-3 rounded-lg space-y-2 text-sm [overflow-wrap:anywhere]">
+    <div className="flex flex-wrap gap-2 items-center">
+      <h3 className="font-semibold text-base">{name}</h3>
+      <span className={'px-2 py-0.5 text-xs rounded ' + badge.classes}>{badge.label}</span>
+      <span className="muted">{folder.file_count} {folder.file_count === 1 ? 'file' : 'files'}</span>
+    </div>
+    <details id={'path-' + folder.id}>
+      <summary aria-label={'Full path for ' + name}>Full path</summary>
+      <p className="mt-1 select-all">{folder.path}</p>
+    </details>
+    <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+      <label className="flex gap-2 items-center">
+        <input type="checkbox" aria-label={'Enable ' + name} checked={folder.enabled}
+          disabled={busy || rename.isPending} onChange={e => toggle(e.target.checked)} />
+        Enabled
+      </label>
+      {draft === null && <button disabled={busy} aria-label={'Rename ' + name} className="action-link"
+        onClick={() => { rename.reset(); setDraft(folder.label) }}>Rename</button>}
+      <button aria-label={'Delete ' + name} className="flex items-center gap-1 text-red-600 dark:text-red-400 ml-auto"
+        disabled={busy || draft !== null} onClick={() => {
+          if (window.confirm('Remove ' + name + ' from scan locations? This also removes its assignments and mappings. Media stays unchanged.')) remove()
+        }}><Trash2 aria-hidden size={15} /> Remove</button>
+    </div>
+    {draft !== null && <form className="flex flex-wrap gap-2 items-end" onSubmit={e => {
+      e.preventDefault()
+      if (draft.trim() && !rename.isPending && !busy) rename.mutate(draft.trim())
+    }}>
+      <label className="min-w-0 flex-auto">Display name
+        <input autoFocus className="field w-full" value={draft} maxLength={255} disabled={rename.isPending}
+          onChange={e => setDraft(e.target.value)} />
+      </label>
+      <button className="primary" disabled={busy || rename.isPending || !draft.trim() || draft.trim() === folder.label}>Save name</button>
+      <button type="button" className="secondary" disabled={rename.isPending} onClick={() => setDraft(null)}>Cancel</button>
+      {rename.error && <p role="alert">{apiError(rename.error, 'Could not rename folder.')}</p>}
+    </form>}
+  </article>
+}
+
 export default function SettingsPage() {
   const queryClient = useQueryClient()
   const { data: editCapabilities } = useQuery<MediaEditCapabilities>({
@@ -199,7 +253,7 @@ export default function SettingsPage() {
   const handleAddLocation = (e: React.FormEvent) => {
     e.preventDefault()
     if (newLocation.path && newLocation.label) {
-      addLocation.mutate(newLocation)
+      addLocation.mutate({...newLocation, label: newLocation.label.trim()})
     }
   }
 
@@ -228,7 +282,7 @@ export default function SettingsPage() {
           onClick={() => setParams({section: name.toLowerCase()})}>{name}</button>)}
       </nav>
       <div className="min-w-0">
-      <section hidden={selected !== 'Folders'} className="panel p-6">
+      <section hidden={selected !== 'Folders'} className="panel p-4 sm:p-6">
         <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
           <FolderOpen className="w-5 h-5" />
           Scan Locations
@@ -244,40 +298,10 @@ export default function SettingsPage() {
         {(deleteLocation.isPending || toggleLocation.isPending) && <p role="status">{deleteLocation.isPending ? 'Deleting location…' : 'Updating location…'}</p>}
         {/* Existing locations */}
         <div className="space-y-3 mb-6">
-          {locations?.map((loc) => {
-            const badge = MEDIA_TYPE_BADGE[loc.media_type] || MEDIA_TYPE_BADGE.tv
-            return (
-              <div
-                key={loc.id}
-                className="flex flex-wrap items-center gap-2 sm:gap-4 p-3 bg-gray-50 dark:bg-gray-700/50 rounded-lg"
-              >
-                <input
-                  type="checkbox"
-                  aria-label={`Enable ${loc.label}`}
-                  checked={loc.enabled}
-                  disabled={toggleLocation.isPending}
-                  onChange={(e) => toggleLocation.mutate({ id: loc.id, enabled: e.target.checked })}
-                  className="w-4 h-4 text-orange-500 rounded"
-                />
-                <div className="flex-1 min-w-0">
-                  <p className="font-medium text-gray-900 dark:text-white">{loc.label}</p>
-                  <p className="text-sm text-gray-500 dark:text-gray-400 truncate">{loc.path}</p>
-                </div>
-                <span className={`px-2 py-0.5 text-xs font-medium rounded ${badge.classes}`}>
-                  {badge.label}
-                </span>
-                <span className="text-sm text-gray-500">{loc.file_count} files</span>
-                <button
-                  aria-label={`Delete ${loc.label}`}
-                  disabled={deleteLocation.isPending}
-                  onClick={() => deleteLocation.mutate(loc.id)}
-                  className="p-1 text-red-500 hover:text-red-700"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            )
-          })}
+          {locations?.map(loc => <FolderRow key={loc.id} folder={loc}
+            busy={toggleLocation.isPending || deleteLocation.isPending}
+            toggle={enabled => toggleLocation.mutate({id: loc.id, enabled})}
+            remove={() => deleteLocation.mutate(loc.id)} />)}
           {locations?.length === 0 && (
             <p className="text-gray-500 dark:text-gray-400 text-center py-4">
               No scan locations configured
@@ -294,13 +318,13 @@ export default function SettingsPage() {
               onCancel={() => setShowPicker(false)}
             />
             {newLocation.path && (
-              <form onSubmit={handleAddLocation} className="flex flex-col sm:flex-row gap-3">
-                <div className="flex-1 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-gray-50 dark:bg-gray-700 text-gray-700 dark:text-gray-300 text-sm truncate">
+              <form onSubmit={handleAddLocation} className="flex flex-col lg:flex-row lg:flex-wrap gap-3">
+                <div className="flex-1 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-gray-50 dark:bg-gray-700 text-gray-700 dark:text-gray-300 text-sm [overflow-wrap:anywhere]">
                   {newLocation.path}
                 </div>
                 <input
                   type="text"
-                  aria-label="Location label"
+                  aria-label="Location label" maxLength={255}
                   placeholder="Label"
                   value={newLocation.label}
                   onChange={(e) => setNewLocation({ ...newLocation, label: e.target.value })}
@@ -320,7 +344,7 @@ export default function SettingsPage() {
                 </select>
                 <button
                   type="submit"
-                  disabled={!newLocation.path || !newLocation.label || addLocation.isPending}
+                  disabled={!newLocation.path || !newLocation.label.trim() || addLocation.isPending}
                   className="flex items-center gap-2 px-4 py-2 bg-orange-500 hover:bg-orange-600 disabled:opacity-50 text-white rounded-lg"
                 >
                   <Plus className="w-4 h-4" />
@@ -340,17 +364,24 @@ export default function SettingsPage() {
         )}
       </section>
 
-      <div hidden={selected !== 'Preferences'}>
-        {settings ? <PreferencesForm initialSettings={settings} editCapabilities={editCapabilities} />
-          : <p role="alert">Could not load preferences. Refresh the page to try again.</p>}
+      <div hidden={selected !== 'Preferences'} className="space-y-4">
+        {settings ? <>
+          {selected === 'Preferences' && params.get('rule') === 'check' && <PolicyEvaluation />}
+          <ViewingPreferences key={params.get('rule')} settings={settings} source={params.get('rule')} />
+          {selected === 'Preferences' && params.get('rule') !== 'check' && <PolicyEvaluation />}
+          <details id="scan-preferences" className="panel p-4" open={!settings.viewing_rules && params.get('rule') === 'preferences' || undefined}>
+            <summary>{settings.viewing_rules ? 'Anime detection and file types' : 'Existing audio preferences, anime detection and file types'}</summary>
+            <div className="mt-4"><PreferencesForm initialSettings={settings} editCapabilities={editCapabilities} /></div>
+          </details>
+        </> : <p role="alert">Could not load preferences. Refresh the page to try again.</p>}
       </div>
       <div hidden={selected !== 'Sign-in'} className="space-y-4">
         <AuthenticationSettings />
         <Link to="/account" className="secondary">Manage account and Plex <ChevronRight size={16} /></Link>
       </div>
       {selected === 'Schedules' && <Schedules folders={locations ?? []} />}
-      {selected === 'Integrations' && <Managers folders={locations ?? []} />}
-      {selected === 'Profiles' && <Profiles locations={locations ?? []} />}
+      {selected === 'Integrations' && <Managers folders={locations ?? []} legacy={!!settings && !settings.viewing_rules} />}
+      {selected === 'Profiles' && <Profiles locations={locations ?? []} selectedId={Number(params.get('profile')) || undefined} />}
       {selected === 'Maintenance' && <div className="space-y-5">
         <Maintenance />
         <PolicyEvaluation />

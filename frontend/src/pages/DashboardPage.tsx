@@ -1,8 +1,11 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Film, Tv, Square, Sparkles, ArrowRight, ChevronRight, ScanLine, FolderPlus, CheckCircle2 } from 'lucide-react'
-import { mediaApi, scanApi } from '../api/client'
+import { languageName } from '../utils/languages'
+import { SkipSetup } from '../components/ViewingPreferences'
+import { ScanLinks } from '../components/ScanChanges'
+import { mediaApi, scanApi, settingsApi } from '../api/client'
 import { animeFilters, type AnimeFilter } from '../types'
-import type { DashboardStats, ScanStatus, ScanLocation } from '../types'
+import type { DashboardStats, ScanStatus, ScanLocation, UserSettings, IssueCategory, Coverage } from '../types'
 import { useScanStatus } from '../hooks/useScanStatus'
 import ScanSummary from '../components/ScanSummary'
 import { useState } from 'react'
@@ -31,8 +34,41 @@ function Waveform() {
   </svg>
 }
 
+const issueNames: Partial<Record<IssueCategory, string>> = {
+  missing_required_audio: 'Missing required audio', preferred_not_default: 'Default audio',
+  unknown_language: 'Unknown speech language', dialogue_subtitles: 'Dialogue subtitles',
+  quality: 'Audio quality', supplemental: 'Supplementary tracks', scan_failed: 'Scan failed',
+}
+
+function LanguagesPanel({rows}: {rows: (Coverage & {count: number})[]}) {
+  const groups = [...new Set(rows.map(row => row.kind + ':' + row.language))]
+  const labels = {audio:'Required audio', follow:'Optional audio', subtitle:'Dialogue subtitles', optional_sub:'Optional subtitles'}
+  return <section className="panel p-5 space-y-3">
+    <h2 className="text-lg font-semibold">Language coverage</h2>
+    {groups.map(key => {
+      const group = rows.filter(row => row.kind + ':' + row.language === key)
+      const {kind, language} = group[0]
+      const label = languageName(language) + ' · ' + labels[kind]
+      return <div key={key} className="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
+        <h3 className="font-semibold">{label}</h3>
+        {group.map(row => <Link key={row.status} className="action-link"
+          aria-label={label + ' · ' + row.count + ' ' + row.status}
+          to={'/files?' + new URLSearchParams({coverage_kind:kind, coverage_language:language, coverage_status:row.status})}>
+          {row.count.toLocaleString()} {row.status}</Link>)}
+        {kind === 'follow' && <Link className="action-link md:ml-auto" to={'/dubs?language=' + language}>
+          {languageName(language)} by title and season</Link>}
+      </div>
+    })}
+    <p className="text-xs muted">Counts reflect local files at their last check. Optional languages and individual alternatives can be missing on files that pass review.</p>
+  </section>
+}
+
 export default function DashboardPage() {
   const queryClient = useQueryClient()
+
+  const {data: settings} = useQuery<UserSettings>({
+    queryKey: ['settings'], queryFn: async () => (await settingsApi.get()).data,
+  })
 
   const { data: stats, isLoading: statsLoading, error: statsError } = useQuery<DashboardStats>({
     queryKey: ['stats'],
@@ -82,18 +118,6 @@ export default function DashboardPage() {
   })
 
   const isScanning = scanStatus?.is_running
-  const issueRows = [
-    ['No English tag', 'missing_english'], ['No Japanese tag', 'missing_japanese'],
-    ['Missing dual audio', 'missing_dual_audio'], ['Default audio issues', 'preferred_not_default'],
-  ] as const
-  const issueCount = (category: string, type?: string) => {
-    const key = `${category}_${type ? type + '_' : ''}count` as keyof DashboardStats
-    const value = Number(stats?.[key] ?? 0)
-    const query = new URLSearchParams({ issue_category: category })
-    if (type) query.set('media_type', type === 'movies' ? 'movie' : type)
-    return value > 0 ? <Link className="issue-link" to={`/files?${query}`} aria-label={`${issueRows.find(row => row[1] === category)?.[0]}, ${type || 'all media'}, ${value} files`}>{value.toLocaleString()}</Link> : value
-  }
-
   const total = stats?.total_files ?? 0
   const flagged = stats?.total_files_with_issues ?? 0
   const empty = stats?.total_files === 0
@@ -117,6 +141,8 @@ export default function DashboardPage() {
     { label: 'TV shows', type: 'tv', count: stats?.tv_count, icon: Tv, color: '#65c6be' },
     { label: 'Anime', type: 'anime', count: stats?.anime_count, icon: Sparkles, color: '#aa96ee' },
   ]
+  const reviewRows = Object.entries(stats?.review_counts || {}).filter(([, count]) => count > 0)
+  const titles = (stats?.total_titles ?? 0).toLocaleString() + (stats?.total_titles === 1 ? ' title' : ' titles')
   const lastScan = scanStatus?.finished_at || stats?.last_scan
   const finished = !scanStatus?.files_removed && scanStatus?.outcome === 'completed' && !scanStatus.error_count && !scanStatus.warning_count
   return (
@@ -137,7 +163,10 @@ export default function DashboardPage() {
             </button>
           </div>}
       </div>
-      {finished && stats?.last_scan ? null : <ScanSummary status={scanStatus} />}
+      {finished && stats?.last_scan ?
+        (scanStatus.job_id && scanStatus.changes?.new_issues !== undefined
+          ? <ScanLinks id={scanStatus.job_id} totals={scanStatus.changes} /> : null)
+        : <ScanSummary status={scanStatus} />}
 
       {/* Error message */}
       {statsError && (
@@ -166,7 +195,7 @@ export default function DashboardPage() {
           </h2>
           <p className="mt-2 mb-5 text-sm sm:text-base text-gray-300">
             {empty ? emptyMessage[1] :
-              <><Link className="hover:underline" to="/files">{total.toLocaleString()} files</Link> across <Link className="hover:underline" to="/library">{stats.total_titles?.toLocaleString()} titles</Link></>}
+              <><Link className="hover:underline" to="/files">{total.toLocaleString()} {total === 1 ? 'file' : 'files'}</Link> across <Link className="hover:underline" to="/library">{titles}</Link></>}
           </p>
           {!(empty && isScanning) && <Link className="primary" to={empty ? '/settings' : flagged ? '/files?has_issues=true' : '/library'}>
             {empty ? <><FolderPlus size={17} />Manage folders</> : <>{flagged ? 'Review issues' : 'Browse library'}<ArrowRight size={17} /></>}
@@ -174,8 +203,20 @@ export default function DashboardPage() {
         </div>
       </section>}
 
-      {stats?.anime_counts && stats.anime_count > 0 && <section className="panel p-5">
-        <h2 className="font-semibold">Anime files</h2>
+      {settings?.setup_complete === false && <section className="panel p-5 space-y-2">
+        <h2 className="font-semibold">What do you like to watch?</h2>
+        <p className="text-sm muted">Choose audio and subtitle languages, or scan with the defaults and decide later. No external services required.</p>
+        <div className="flex items-center gap-4 flex-wrap">
+          <Link className="secondary" to="/settings?section=preferences">Choose viewing preferences</Link>
+          <SkipSetup />
+        </div>
+      </section>}
+      {!!stats?.coverage?.length && <LanguagesPanel rows={stats.coverage} />}
+      {!settings?.viewing_rules && stats?.anime_counts && stats.anime_count > 0 && <section className="panel p-5">
+        <div className="flex flex-wrap gap-2 justify-between">
+          <h2 className="font-semibold">Anime files</h2>
+          <Link className="action-link text-sm" to="/dubs?language=en&legacy_anime=1">English dubs by title and season</Link>
+        </div>
         <div className="mt-2 flex flex-wrap gap-x-6 gap-y-2 text-sm">
           {(Object.keys(animeFilters) as AnimeFilter[]).map(key => {
             const count = stats.anime_counts?.[key] ?? 0
@@ -190,36 +231,28 @@ export default function DashboardPage() {
       </section>}
       {stats && !empty && <div className="grid gap-5 lg:grid-cols-[1.55fr_1fr]">
         <section className="panel p-6">
-          <h2 className="text-lg font-semibold">Audio issues</h2>
-          <table className="issue-table w-full text-sm mt-3">
-            <thead><tr>
-              <th scope="col">Issue</th>
-              <th scope="col">Movies</th>
-              <th scope="col">TV</th>
-              <th scope="col">Anime</th>
-              <th scope="col">Total</th>
-            </tr></thead>
-            <tbody>
-                {issueRows.map(([label, category]) => <tr key={category} className="border-b border-gray-100 dark:border-gray-700/60">
-                  <th scope="row" className="font-normal">{label}</th>
-                  <td className="py-2 px-2">{issueCount(category, 'movies')}</td>
-                  <td className="py-2 px-2">{issueCount(category, 'tv')}</td>
-                  <td className="py-2 px-2">{issueCount(category, 'anime')}</td>
-                  <td className="py-2 pl-2 text-right font-semibold">{issueCount(category)}</td>
-                </tr>)}
-            </tbody>
-          </table>
-          <p className="mt-4 text-xs text-gray-500">A file can have several issues. Language checks use tags, not spoken audio.</p>
+          <h2 className="text-lg font-semibold">Review reasons</h2>
+          <div className="divide-y divide-gray-500/20 mt-2">
+            {reviewRows.map(([key, count]) => <Link to={'/files?issue_category=' + key}
+              className="flex items-center py-3 gap-2 text-sm hover:underline" key={key}>
+              {issueNames[key as IssueCategory] || key.replaceAll('_', ' ')}
+              <span className="ml-auto font-semibold">{count.toLocaleString()}</span>
+              <ChevronRight size={15} className="muted" />
+            </Link>)}
+            {!reviewRows.length && <p className="text-sm muted py-2">{flagged ? 'Open Review issues for individual reasons.' : 'All current checks passed.'}</p>}
+          </div>
+          <p className="mt-3 text-xs muted">A file can have several issues. Language checks use tags and saved decisions. Listen to verify speech.</p>
+          <Link className="action-link text-sm mt-3 inline-block" to="/settings?section=preferences">Review preferences</Link>
         </section>
         <section className="panel p-6">
           <div className="flex items-center justify-between">
             <h2 className="text-lg font-semibold">Library</h2>
-            <Link to="/library" className="text-sm text-gray-500 hover:underline">{stats.total_titles?.toLocaleString()} titles</Link>
+            <Link to="/library" className="text-sm text-gray-500 hover:underline">{titles}</Link>
           </div>
           <div className="flex rounded-full overflow-hidden h-2 mt-6 mb-4 gap-0.5" aria-hidden="true">
             {groups.map(g => !!g.count && <div key={g.type} style={{ flex: g.count, background: g.color }} />)}
           </div>
-          {groups.map(({ type, label, count, color, icon: Icon }) =>
+          {groups.filter(g => !!g.count).map(({ type, label, count, color, icon: Icon }) =>
             <Link key={type} to={'/library?media_type=' + type} className="flex items-center gap-3 py-4 text-sm hover:underline">
               <Icon size={18} style={{color}} />{label}
               <span className="ml-auto font-semibold">{count?.toLocaleString() ?? 0}</span>

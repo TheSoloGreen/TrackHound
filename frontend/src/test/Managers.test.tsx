@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react'
+import { screen, fireEvent, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { expect, it, vi } from 'vitest'
@@ -80,4 +80,46 @@ it('tests a manager before saving, invalidates stale results and pairs two libra
   await user.click(screen.getByText('Save'))
   expect(save).toHaveBeenCalledWith('radarr', expect.objectContaining({ssl:true, allow_requests:false,
     mappings:[{root:'/movies',location_id:1},{root:'/movies2',location_id:2}]}))
+})
+
+it.each(['sonarr', 'radarr'])('returns focus after dismissing a blank %s setup', async service => {
+  const label = service === 'sonarr' ? 'Sonarr' : 'Radarr'
+  Object.defineProperties(HTMLDialogElement.prototype, {
+    showModal: {configurable:true, value() { this.setAttribute('open','') }},
+    close: {configurable:true, value() { this.removeAttribute('open') }},
+  })
+  vi.spyOn(settingsApi, 'managers').mockResolvedValue({data: [
+    {service, name:label, connected:false, can_edit:true, replacement_access:false, mappings:[]}
+  ]} as never)
+  const test = vi.spyOn(settingsApi, 'testManager')
+  const save = vi.spyOn(settingsApi, 'saveManager')
+  const user = userEvent.setup()
+  renderWithClient(<MemoryRouter><Managers folders={[]} /></MemoryRouter>)
+  const opener = await screen.findByRole('button', {name:'Add ' + label})
+  opener.focus()
+  for (const escape of [true, false]) {
+    await user.keyboard('{Enter}')
+    const dialog = await screen.findByRole('dialog')
+    screen.getByLabelText('Hostname or IP address').focus()
+    if (escape) fireEvent(dialog, new Event('cancel', {cancelable:true}))
+    else await user.click(screen.getByText('Cancel'))
+    await waitFor(() => expect(opener).toHaveFocus())
+    expect(screen.queryByRole('dialog')).toBeNull()
+  }
+  expect(test).not.toHaveBeenCalled()
+  expect(save).not.toHaveBeenCalled()
+})
+
+it('keeps the old anime request switch out of custom viewing rules', async () => {
+  vi.spyOn(settingsApi, 'managers').mockResolvedValue({data:[
+    {service:'sonarr',connected:true,available:true,replacement_access:true,
+     mappings:[{include_dubs:true,automated:false,location_id:1,root:'/tv'}]},
+  ]} as never)
+  const preview = vi.spyOn(settingsApi, 'previewReplacements').mockResolvedValue({data:{items:[]}} as never)
+  renderWithClient(<MemoryRouter><Managers folders={[]} legacy={false} /></MemoryRouter>)
+  await userEvent.click(await screen.findByText(/Automatic requests · Off/))
+  expect(screen.getByText(/Following a dub is for tracking only/)).toBeVisible()
+  expect(screen.queryByRole('checkbox')).toBeNull()
+  await userEvent.click(screen.getByText('Preview eligible files'))
+  expect(preview).toHaveBeenCalledWith('sonarr', false, 0, 1)
 })

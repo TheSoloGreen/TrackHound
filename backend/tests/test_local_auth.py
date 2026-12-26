@@ -195,3 +195,29 @@ async def test_logout_rejects_replay_but_keeps_other_sessions(setup):
     assert (await client.post("/auth/logout", headers=first)).status_code == 200
     assert (await client.get("/auth/me", headers=first)).status_code == 401
     assert (await client.get("/auth/me", headers=second)).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_pre_upgrade_session_fields_sign_in_and_revoke(setup):
+    import time
+    import jwt
+
+    sessions, client, _ = setup
+    async with sessions() as db:
+        user = User(plex_username="local", password_hash="synthetic", auth_version=7)
+        db.add(user)
+        await db.commit()
+    claims = dict(sub=str(user.id), ver=7, method="password", exp=int(time.time()) + 3600)
+    headers = {"Authorization": "Bearer " + jwt.encode(claims, auth.settings.secret_key,
+                                                        algorithm=auth.settings.algorithm)}
+    assert (await client.get("/protected", headers=headers)).json() == {"id": user.id}
+    assert (await client.post("/auth/logout", headers=headers)).status_code == 200
+    assert (await client.get("/protected", headers=headers)).status_code == 401
+
+    for exp in (None, "not a timestamp", int(time.time()) - 60):
+        old = dict(claims, exp=exp)
+        if exp is None:
+            old.pop("exp")
+        token = jwt.encode(old, auth.settings.secret_key, algorithm=auth.settings.algorithm)
+        response = await client.get("/protected", headers={"Authorization": "Bearer " + token})
+        assert response.status_code == 401

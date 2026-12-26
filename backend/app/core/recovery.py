@@ -363,6 +363,32 @@ def cleanup_eligible(entry, media, actual):
                 and e.get("output_sha256") and e.get("backup_sha256") and e.get("backup_identity"))
 
 
+def availability(entry):
+    """A user-requested existence check. Never authorize an edit or follow a link."""
+    source = Path(entry.path)
+
+    def state(path, expected):
+        try:
+            if (not source.is_relative_to(media_access.MEDIA_ROOT) or source.suffix.lower() != ".mkv"
+                    or source.parent.resolve(strict=True) != source.parent):
+                return "unavailable"
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                return "not_found"
+            if info.st_nlink != 1 or not stat.S_ISREG(info.st_mode):
+                return "linked"
+            return "found" if _identity(info) == expected else "different"
+        except (OSError, ValueError, RuntimeError):
+            return "unavailable"
+
+    e = entry.evidence
+    backup = Path(str(source) + ".bak")
+    return {"source": state(source, e.get("output")),
+            "backup": state(backup, e.get("backup_identity", e.get("original")))
+                      if e.get("backup") == str(backup) else "unrecorded"}
+
+
 def _check_private_directory(path, fd):
     info = os.fstat(fd)
     if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
@@ -390,16 +416,29 @@ def delete_verified_backup(entry, media, reviewed, confirmed_backup=None):
                 check_content(source, reviewed, e["output_sha256"])
             with _recovery_check(entry, "Backup"):
                 check_content(backup, confirmed_backup, e["backup_sha256"])
-            directory = Path(tempfile.mkdtemp(prefix=".trackhound-", dir=source.parent))
-            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            _check_private_directory(directory, fd)
+            try:
+                directory = Path(tempfile.mkdtemp(prefix=".trackhound-", dir=source.parent))
+                fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                _check_private_directory(directory, fd)
+            except OSError as exc:
+                backup_log.exception("Cannot secure cleanup directory edit=%s directory=%s errno=%s",
+                                     entry.id, directory, exc.errno)
+                raise HTTPException(409, "Permission denied during cleanup. Cannot secure a private directory. "
+                                    "The backup was not moved. Check mount access and permissions.") from exc
             isolated = directory / "original.bak"
             checkpoint("deleting", entry.id, temporary=str(isolated))
             if validate_restore(entry, confirmed_backup) != reviewed or directory.resolve(strict=True) != directory:
                 raise ValueError("Path changed before cleanup")
             _check_private_directory(directory, fd)
-            with _recovery_check(entry, "Backup"):
+            try:
                 _install_missing(backup, isolated, confirmed_backup, destination_fd=fd)
+            except (OSError, ValueError, RuntimeError) as exc:
+                backup_log.exception("Protected move failed edit=%s backup=%r isolated=%r errno=%s",
+                                     entry.id, str(backup), str(isolated), getattr(exc, "errno", None))
+                denied = isinstance(exc, PermissionError) or getattr(exc, "errno", None) == errno.EROFS
+                reason = "Permission denied during protected move." if denied else "Protected move failed."
+                raise HTTPException(409, reason + " No deletion attempted. Preserve the edited file and check both "
+                                    "backup paths in edit history. The mount must support a safe move.") from exc
             # A swapped file must survive even if another process raced the rename.
             with _recovery_check(entry, "Isolated backup"):
                 check_content(isolated, confirmed_backup, e["backup_sha256"])
