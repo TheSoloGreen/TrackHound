@@ -35,8 +35,8 @@ export default function JobsPage() {
     {isLoading && <p>Loading jobs…</p>}
     {data?.items.length === 0 && <p>No jobs yet.</p>}
     {data?.items.map((job) => <section key={job.id} id={`job-${job.id}`} aria-label={`Job #${job.id}`} className="p-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 space-y-2 break-words">
-      <h2 className="font-semibold">#{job.id} · {labels[job.kind]} · {job.status.replaceAll('_', ' ')}</h2>
-      <p className="text-sm text-gray-500">Queued {formatServerDate(job.created_at)}{job.finished_at && ` · Finished ${formatServerDate(job.finished_at)}`}</p>
+      <h2 className="font-semibold">#{job.id} · {labels[job.kind]} · {job.result.rejected ? 'rejected' : job.status.replaceAll('_', ' ')}</h2>
+      <p className="text-sm text-gray-500">{job.result.rejected ? 'Requested' : 'Queued'} {formatServerDate(job.created_at)}{job.finished_at && !job.result.rejected && ` · Finished ${formatServerDate(job.finished_at)}`}</p>
       {job.progress.files_total !== undefined && <p>{job.progress.files_scanned || 0} / {job.progress.files_total} files processed</p>}
       {job.progress.current_file && job.status === 'running' && <p>{job.progress.current_file}</p>}
       {job.kind === 'replacement' && <Link className="underline" to="/settings?section=integrations">Manage automatic requests</Link>}
@@ -105,7 +105,7 @@ function EditRow({ edit }: {edit: Edit}) {
   const review = useMutation({ mutationFn: async () => (await jobsApi.review(edit.id)).data })
   const restore = useMutation({
     mutationFn: async (key: string) => (await jobsApi.restore(edit.id, key)).data,
-    onSuccess: () => {
+    onSettled: () => {
       review.reset()
       void client.invalidateQueries({queryKey: ['jobs']})
       void client.invalidateQueries({queryKey: ['editHistory']})
@@ -113,9 +113,10 @@ function EditRow({ edit }: {edit: Edit}) {
   })
   const cleanup = useMutation({
     mutationFn: async (key: string) => (await jobsApi.deleteBackup(edit.id, key)).data,
-    onSuccess: () => {
+    onSettled: () => {
       review.reset()
       void client.invalidateQueries({ queryKey: ['jobs'] })
+      void client.invalidateQueries({ queryKey: ['editHistory'] })
     },
   })
   const disposal = useQuery<Job>({
@@ -132,17 +133,21 @@ function EditRow({ edit }: {edit: Edit}) {
     <p>{formatServerDate(edit.created_at)} · {edit.path}</p>
     <p>Original default audio indices (zero-based): {edit.flags.flatMap((flag, i) => flag ? [i] : []).join(', ') || 'none'}</p>
     {edit.stage === 'deleted' && <p>Backup deleted. The edited file was kept.</p>}
-    {edit.backup && edit.stage !== 'deleted' && <p>{edit.verified_output ? 'Backup path' : 'Planned backup path (creation unconfirmed)'}: {edit.backup}</p>}
+    {edit.backup && edit.stage !== 'deleted' && <p>{edit.verified_output ? 'Recorded backup path' : 'Planned backup path (creation unconfirmed)'}: {edit.backup}</p>}
     {edit.saved && <p>Edited copy path: {edit.saved}</p>}
     {incomplete && <p className="text-amber-700 dark:text-amber-300">Inspect the file and preserve any backups before retrying. Rescan to verify the current tracks.
       {edit.temporary && ' Temporary output path: ' + edit.temporary}</p>}
-    {(review.error || restore.error) && <p role="alert">{apiError(review.error || restore.error, 'Could not restore. Review the file and backup.')}</p>}
-    {cleanup.error && <p role="alert">{apiError(cleanup.error, 'Backup deletion failed. Review both files.')}</p>}
+    {review.isPending && <p role="status">Checking the backup. Verifying a large file can take several minutes.</p>}
+    {busy && <p role="status">Rechecking the files before queuing your request…</p>}
+    {review.error && <p role="alert">{apiError(review.error, 'Could not check the backup. Check the mount and container log.')}</p>}
+    {restore.error && <p role="alert">{apiError(restore.error, 'Could not confirm the restore. Check Jobs before retrying.')}</p>}
+    {cleanup.error && <p role="alert">{apiError(cleanup.error, 'Could not confirm deletion. Check Jobs before retrying.')}</p>}
     {cleanupStopped && <p role="alert">Backup deletion {disposal.data?.status}. Check job #{cleanup.data.id} before retrying.</p>}
     {cleanup.data && !cleanupStopped && edit.stage !== 'deleted' && <p role="status">Backup deletion queued as job #{cleanup.data.id}. Check its outcome below.</p>}
     {restore.data && <p role="status">Restore queued as job #{restore.data.id}. Check its outcome below.</p>}
     {edit.backup && edit.verified_output && (incomplete || edit.stage === 'completed') && !restore.data && (!cleanup.data || cleanupStopped) &&
       (review.data ? <div className="space-y-2 rounded border border-amber-500 p-3">
+        {review.data.timestamp_verified && <p>The backup timestamp changed. Its SHA-256 checksum matches the original.</p>}
         <p>Restore {review.data.size.toLocaleString()} bytes from {edit.backup} to {edit.path}?</p>
         <p>{review.data.missing ? 'The source is missing. This creates a new copy.' : 'The current file will be retained at ' + edit.path + '.before-restore-' + edit.id + ' before replacement.'} The backup stays in place.</p>
         <div className="flex gap-4">
@@ -150,6 +155,7 @@ function EditRow({ edit }: {edit: Edit}) {
             onClick={() => restore.mutate(review.data.key)}>Confirm restore</button>
           <button disabled={busy} onClick={() => { review.reset(); restore.reset() }}>Cancel review</button>
         </div>
+        {!review.data.delete_key && <p>Deletion requires a completed edit, a verified scan, both files and their recorded checksums.</p>}
         {review.data.delete_key && edit.stage === 'completed' && !review.data.missing &&
           <div className="border-t border-gray-300 dark:border-gray-700 pt-3">
             <p>Happy with the edited file? Deleting the backup permanently removes this restore option.</p>
@@ -158,6 +164,10 @@ function EditRow({ edit }: {edit: Edit}) {
                 cleanup.mutate(review.data.delete_key)
             }}>Delete backup</button>
           </div>}
-      </div> : <button className="underline" disabled={review.isPending} onClick={() => review.mutate()}>Review backup</button>)}
+      </div> : <button className="underline" disabled={review.isPending || busy} onClick={() => {
+          cleanup.reset()
+          restore.reset()
+          review.mutate()
+        }}>Review backup</button>)}
   </article>
 }

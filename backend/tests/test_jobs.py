@@ -1,6 +1,9 @@
 """Exercise the durable queue on both supported database engines."""
 
 import asyncio
+import hashlib
+import os
+from pathlib import Path
 import shutil
 import subprocess
 from datetime import datetime
@@ -30,6 +33,28 @@ from fastapi import BackgroundTasks
 from test_database_migrations import database  # noqa: F401
 
 REAL_ANALYZE = scanner.AudioAnalyzer.analyze
+
+
+def refresh_mtime(path):
+    info = path.stat()
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 8_814_000_000))
+
+
+def simulate_initial_hash_refresh(monkeypatch, pattern):
+    from app.core import audio_fixer
+    digest = audio_fixer._digest
+    reads = []
+
+    def refresh(stream, size):
+        value = digest(stream, size)
+        if not reads:
+            path, = pattern()
+            refresh_mtime(path)
+        reads.append(value)
+        return value
+
+    monkeypatch.setattr(audio_fixer, "_digest", refresh)
+    return reads
 
 
 @pytest_asyncio.fixture
@@ -333,6 +358,7 @@ async def test_real_queued_edits_verify_flags_and_preserve_backup(queue, monkeyp
         file_id, stamp = mf.id, mf.last_scanned.isoformat()
     first_original = queue.source.read_bytes()
     if restore_default:
+        reads = simulate_initial_hash_refresh(monkeypatch, lambda: queue.source.parent.glob(".trackhound-*/default.tmp"))
         def unsupported(*args):
             raise OSError("share does not support links")
         monkeypatch.setattr("os.link", unsupported)
@@ -345,11 +371,14 @@ async def test_real_queued_edits_verify_flags_and_preserve_backup(queue, monkeyp
     default_backup = queue.source.with_suffix(".mkv.bak")
     assert default_backup.read_bytes() == first_original
     if restore_default:
+        assert len(reads) == 3 and len(set(reads)) == 1
+        refresh_mtime(default_backup)
         history = (await queue.client.get("/api/jobs/edits/history")).json()["items"]
         edit = history[0]
         assert edit["kind"] == "default_audio" and edit["backup"] == str(default_backup)
         url = f"/api/jobs/edits/{edit['id']}"
         review = (await queue.client.get(url + "/review")).json()
+        assert review["timestamp_verified"]
         request = {"confirm": True, "key": review["key"]}
         assert (await queue.client.post(url + "/restore", json=request)).status_code == 202
         restored = await execute_next(queue)
@@ -615,10 +644,14 @@ async def test_combined_edit_and_cleanup(queue, monkeypatch, tamper):
             assert rejected.status_code == 202
             assert (await execute_next(queue)).status == "failed"
             assert queue.source.read_bytes() == first_original and not queue.source.with_suffix(".mkv.bak").exists()
+    if tamper is None:
+        reads = simulate_initial_hash_refresh(monkeypatch, lambda: queue.source.parent.glob(".trackhound-*.mkv"))
     response = await queue.client.post(base + "/audio-tracks/remove", json=changes)
     assert response.status_code == 202
     job = await execute_next(queue)
     assert job.status == "completed", job.error
+    if tamper is None:
+        assert len(reads) == 3 and len(set(reads)) == 1
     tracks = REAL_ANALYZE(scanner.AudioAnalyzer(), str(queue.source))["audio_tracks"]
     assert [(t["language"], t["is_default"]) for t in tracks] == [("en", True)]
     backup = queue.source.with_suffix(".mkv.bak")
@@ -626,7 +659,10 @@ async def test_combined_edit_and_cleanup(queue, monkeypatch, tamper):
     edited = queue.source.read_bytes()
     edit, = (await queue.client.get("/api/jobs/edits/history")).json()["items"]
     url = f"/api/jobs/edits/{edit['id']}"
+    if tamper is None:
+        refresh_mtime(backup)
     review = (await queue.client.get(url + "/review")).json()
+    assert review["timestamp_verified"] == (tamper is None)
     delete = url + "/delete-backup"
     assert (await queue.client.post(delete, json={"confirm_delete": True, "key": review["key"]})).status_code == 409
     request = {"confirm_delete": True, "key": review["delete_key"]}
@@ -652,10 +688,183 @@ async def test_combined_edit_and_cleanup(queue, monkeypatch, tamper):
         assert backup.exists() and queue.source.exists()
         if tamper == "backup":
             assert (await queue.client.post(url + "/restore", json={"confirm": True, "key": review["key"]})).status_code == 202
-            assert (await execute_next(queue)).status == "failed"
+            failure = await execute_next(queue)
+            assert failure.status == "failed" and "Backup changed" in failure.error and "SHA-256" in failure.error
             assert queue.source.read_bytes() == edited
         return
     result = await execute_next(queue)
     assert result.status == "completed", result.error
     assert queue.source.read_bytes() == edited and not backup.exists()
     assert (await queue.client.post(delete, json=request)).status_code == 409
+
+
+@pytest_asyncio.fixture
+async def recovery_case(queue, monkeypatch):
+    from app.core.recovery import identity
+    from app.models.entities import EditRecord
+
+    monkeypatch.setattr(media_access, "MEDIA_ROOT", queue.source.parent)
+    monkeypatch.setattr(get_settings(), "media_writes_enabled", True)
+    await enqueue_scan(queue)
+    assert (await execute_next(queue)).status == "completed"
+    backup = queue.source.with_suffix(".mkv.bak")
+    backup.write_bytes(b"original")
+    evidence = dict(output=identity(queue.source), backup_identity=identity(backup), scanned=True,
+                    original=identity(backup), backup=str(backup),
+                    output_sha256=hashlib.sha256(queue.source.read_bytes()).hexdigest(),
+                    backup_sha256=hashlib.sha256(backup.read_bytes()).hexdigest())
+    async with queue.sessions() as db:
+        media = await db.scalar(select(MediaFile))
+        entry = EditRecord(user_id=queue.user.id, job_id=36, path=str(queue.source), kind="default_audio",
+                           stage="completed", evidence=evidence)
+        db.add(entry)
+        await db.commit()
+    url = f"/api/jobs/edits/{entry.id}"
+    return SimpleNamespace(backup=backup, entry=entry, media=media, review=url + "/review",
+                           delete=url + "/delete-backup", restore=url + "/restore")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault,reason", [
+    ("missing", "Backup is missing"), ("permission", "Permission denied for backup"),
+    ("mount", "Media path is missing"),
+    ("checksum", "Backup changed"), ("inode", "Backup changed"), ("link", "Backup changed"),
+    ("no_hash", "no recorded checksum"), ("edited", "Edited file changed"),
+    ("disabled", "editing is disabled"), ("catalog", "no longer in your catalog"),
+])
+async def test_rejected_deletion_is_owned_terminal_and_read_only(queue, recovery_case, monkeypatch, fault, reason):
+    from app.models.entities import EditRecord
+    case = recovery_case
+    reviewed = (await queue.client.get(case.review)).json()
+    request = {"key": reviewed["delete_key"], "confirm_delete": True}
+    assert request["key"]
+    backup = case.backup
+    folder = queue.source.parent
+    if fault == "mount":
+        folder = folder.rename(folder.with_name("offline"))
+    elif fault == "missing":
+        backup.rename(backup.with_suffix(".moved"))
+    elif fault == "permission":
+        access = os.access
+        monkeypatch.setattr(os, "access", lambda path, mode, **kw: False if Path(path) == backup else access(path, mode, **kw))
+    elif fault == "checksum":
+        backup.write_bytes(b"tampered")
+        refresh_mtime(backup)
+    elif fault == "inode":
+        other = backup.with_suffix(".other")
+        other.write_bytes(backup.read_bytes())
+        other.replace(backup)
+    elif fault == "link":
+        backup.with_suffix(".other").hardlink_to(backup)
+    elif fault == "no_hash":
+        async with queue.sessions() as db:
+            entry = await db.get(EditRecord, case.entry.id)
+            entry.evidence = dict(entry.evidence, backup_sha256=None)
+            await db.commit()
+        refresh_mtime(backup)
+    elif fault == "edited":
+        refresh_mtime(queue.source)
+    elif fault == "disabled":
+        monkeypatch.setattr(get_settings(), "media_writes_enabled", False)
+    elif fault == "catalog":
+        async with queue.sessions() as db:
+            await db.delete(await db.get(MediaFile, case.media.id))
+            await db.commit()
+    expected = {p.name: p.read_bytes() for p in folder.iterdir()}
+    preview = await queue.client.get(case.review)
+    assert preview.status_code == (403 if fault == "disabled" else 409)
+    assert reason in preview.json()["detail"]
+    assert (await queue.client.post(case.delete, json=dict(request, confirm_delete=False))).status_code == 422
+    queue.app.dependency_overrides[get_current_user] = lambda: queue.other
+    assert (await queue.client.post(case.delete, json=request)).status_code == 404
+    assert (await queue.client.get("/api/jobs")).json()["total"] == 0
+    queue.app.dependency_overrides[get_current_user] = lambda: queue.user
+    assert (await queue.client.get("/api/jobs")).json()["total"] == 1  # scan only
+    denied = await queue.client.post(case.delete, json=request)
+    assert denied.status_code == preview.status_code
+    assert reason in denied.json()["detail"]
+    rejected, scan_job = (await queue.client.get("/api/jobs")).json()["items"]
+    assert rejected["kind"] == "delete_backup" and rejected["status"] == "failed"
+    assert rejected["result"] == {"rejected": True} and reason in rejected["error"]
+    assert rejected["finished_at"] and not rejected["started_at"] and scan_job["kind"] == "scan"
+    assert f"job #{rejected['id']}" in denied.json()["detail"]
+    assert request["key"] not in denied.text
+    async with queue.sessions() as db:
+        job = await db.get(Job, rejected["id"])
+        assert job.active_key is None and job.payload == {
+            "edit_id": case.entry.id, "file_id": None if fault == "catalog" else case.media.id}
+        assert (await db.get(EditRecord, case.entry.id)).stage == "completed"
+    assert not await queue.manager.claim()
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["restore", "delete"])
+async def test_review_keys_bind_late_backup_identity_through_execution(queue, recovery_case, action):
+    from app.models.entities import EditRecord
+    case = recovery_case
+    key, confirmation = ("key", "confirm") if action == "restore" else ("delete_key", "confirm_delete")
+    url = getattr(case, action)
+    old = (await queue.client.get(case.review)).json()
+    refresh_mtime(case.backup)
+    fresh = (await queue.client.get(case.review)).json()
+    assert fresh["timestamp_verified"] and old[key] != fresh[key]
+    assert (await queue.client.post(url, json={"key": old[key], confirmation: True})).status_code == 409
+    async with queue.sessions() as db:
+        assert (await db.get(EditRecord, case.entry.id)).evidence == case.entry.evidence
+    request = {"key": fresh[key], confirmation: True}
+    assert (await queue.client.post(url, json=request)).status_code == 202
+    if action == "delete":
+        # A uniqueness conflict rolls back the attempted queue reservation.
+        denied = await queue.client.post(url, json=request)
+        assert denied.status_code == 409 and "already queued" in denied.json()["detail"]
+        rejected = (await queue.client.get("/api/jobs")).json()["items"][1]
+        assert rejected["result"]["rejected"] and "already queued" in rejected["error"]
+    before = queue.source.read_bytes()
+    refresh_mtime(case.backup)
+    job = await execute_next(queue)
+    assert job.status == "failed" and "Backup changed" in job.error
+    assert queue.source.read_bytes() == before and case.backup.read_bytes() == b"original"
+    assert not await queue.manager.claim()
+
+
+@pytest.mark.asyncio
+async def test_restore_only_preview_expires_when_cleanup_becomes_eligible(queue, recovery_case):
+    from app.models.entities import EditRecord
+    case = recovery_case
+    async with queue.sessions() as db:
+        entry = await db.get(EditRecord, case.entry.id)
+        entry.evidence = dict(entry.evidence, scanned=False)
+        await db.commit()
+    preview = (await queue.client.get(case.review)).json()
+    assert preview["key"] and preview["delete_key"] is None
+    async with queue.sessions() as db:
+        entry = await db.get(EditRecord, case.entry.id)
+        entry.evidence = dict(entry.evidence, scanned=True)
+        await db.commit()
+    current = (await queue.client.get(case.review)).json()
+    assert current["key"] != preview["key"]
+    assert current["delete_key"] and current["delete_key"] != current["key"]
+    assert (await queue.client.post(case.delete, json={"key": preview["key"], "confirm_delete": True})).status_code == 409
+    assert (await queue.client.post(case.restore, json={"key": preview["key"], "confirm": True})).status_code == 409
+    assert (await queue.client.post(case.restore, json={"key": current["delete_key"], "confirm": True})).status_code == 409
+    assert not await queue.manager.claim()
+    assert case.backup.read_bytes() == b"original"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error,reason", [(FileNotFoundError, "Backup is missing"), (PermissionError, "Permission denied")])
+async def test_restore_copy_errors_reach_job_history(queue, recovery_case, monkeypatch, error, reason):
+    from app.core import recovery
+    case = recovery_case
+    key = (await queue.client.get(case.review)).json()["key"]
+    assert (await queue.client.post(case.restore, json={"key": key, "confirm": True})).status_code == 202
+    before = queue.source.read_bytes()
+
+    def fail_copy(*args):
+        raise error("private OS information")
+
+    monkeypatch.setattr(recovery, "copy_working_file", fail_copy)
+    result = await execute_next(queue)
+    assert result.status == "failed" and reason in result.error and "private OS information" not in result.error
+    assert case.backup.read_bytes() == b"original" and queue.source.read_bytes() == before

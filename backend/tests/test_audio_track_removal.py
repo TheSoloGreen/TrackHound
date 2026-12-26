@@ -85,10 +85,13 @@ def test_remove_unwanted_audio_tracks_uses_mkvmerge_track_ids_and_keeps_backup(t
         "mkvmerge",
         "-o",
         remux_command[2],
+        "--deterministic",
+        remux_command[4],
         "--audio-tracks",
         "2,4",
         str(source),
     ]
+    assert len(bytes.fromhex(remux_command[4])) == 16
     assert Path(remux_command[2]).name.startswith(".trackhound-")
     assert not Path(remux_command[2]).exists()
 

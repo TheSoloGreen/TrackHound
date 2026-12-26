@@ -1,7 +1,7 @@
 """Owned job progress, retained outcomes and cancellation."""
 
 import asyncio
-import hashlib
+import logging
 from typing import Annotated, Literal
 
 from pydantic import BaseModel
@@ -11,13 +11,14 @@ from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.auth import get_current_user
-from app.core.jobs import ACTIVE, job_manager
+from app.core.jobs import ACTIVE, job_manager, utcnow
 from app.models.database import get_db
 from app.models.entities import EditRecord, Job, User
-from app.core.recovery import owned_edit, validate_restore, cleanup_eligible
+from app.core.recovery import owned_edit, recovery_files, cleanup_eligible, review_key
 from app.models.schemas import JobListResponse, JobResponse
 
 router = APIRouter()
+logger = logging.getLogger("uvicorn.error.trackhound.backup")
 
 
 async def catalog_idle(current_user: Annotated[User, Depends(get_current_user)],
@@ -81,23 +82,15 @@ async def edit_history(current_user: Annotated[User, Depends(get_current_user)],
         for row in entries[:25]]}
 
 
-def review_key(entry, actual):
-    return hashlib.sha256(str((entry.id, entry.path, entry.evidence["original"], actual)).encode()).hexdigest()
-
-
 @router.get("/edits/{edit_id}/review")
 async def review_restore(edit_id: int, current_user: Annotated[User, Depends(get_current_user)],
                          db: Annotated[AsyncSession, Depends(get_db)]):
     entry, media = await owned_edit(db, current_user.id, edit_id)
-    actual = await asyncio.to_thread(validate_restore, entry)
-    return {"delete_key": deletion_key(entry, actual) if cleanup_eligible(entry, media, actual) else None,
-            "key": review_key(entry, actual), "missing": actual is None, "size": entry.evidence["original"][2]}
-
-
-def deletion_key(entry, actual):
-    e = entry.evidence
-    return hashlib.sha256(str(("delete", review_key(entry, actual), e["backup_identity"],
-                              e["backup_sha256"], e["output_sha256"])).encode()).hexdigest()
+    await db.commit()  # Release the read transaction before a potentially long checksum.
+    actual, backup = await asyncio.to_thread(recovery_files, entry)
+    return {"delete_key": review_key("delete_backup", entry, media.id, actual, backup) if cleanup_eligible(entry, media, actual) else None,
+            "key": review_key("restore", entry, media.id, actual, backup), "missing": actual is None, "size": entry.evidence["original"][2],
+            "timestamp_verified": backup != entry.evidence.get("backup_identity", entry.evidence["original"])}
 
 
 class DeleteBackupRequest(BaseModel):
@@ -105,16 +98,43 @@ class DeleteBackupRequest(BaseModel):
     confirm_delete: Literal[True]
 
 
+async def _record_rejection(db, user_id, edit_id, file_id, reason):
+    """Keep rejected confirmations visible without giving the worker anything to execute."""
+    await db.rollback()  # Admission may already have rolled back a conflicting reservation.
+    async with job_manager.coordination:
+        now = utcnow()
+        job = Job(user_id=user_id, kind="delete_backup", status="failed", created_at=now, finished_at=now,
+                  payload={"edit_id": edit_id, "file_id": file_id}, result={"rejected": True},
+                  error=f"Backup deletion rejected for edit #{edit_id}. {reason}")
+        db.add(job)
+        await db.flush()
+        await job_manager.prune_history(db, user_id)
+        await db.commit()
+    logger.warning("Backup deletion rejected job=%s edit=%s file=%s reason=%s", job.id, edit_id, file_id, reason)
+    return job.id
+
+
 @router.post("/edits/{edit_id}/delete-backup", response_model=JobResponse, status_code=202)
 async def queue_delete_backup(edit_id: int, request: DeleteBackupRequest,
                               current_user: Annotated[User, Depends(get_current_user)],
                               db: Annotated[AsyncSession, Depends(get_db)]):
-    entry, media = await owned_edit(db, current_user.id, edit_id)
-    actual = await asyncio.to_thread(validate_restore, entry)
-    if not cleanup_eligible(entry, media, actual) or request.key != deletion_key(entry, actual):
-        raise HTTPException(409, "Backup is not eligible for deletion. Review the edit again.")
-    return await job_manager.enqueue(db, current_user.id, "delete_backup",
-        {"edit_id": entry.id, "file_id": media.id, "reviewed": actual, "key": request.key})
+    user_id, file_id = current_user.id, None
+    try:
+        entry, media = await owned_edit(db, user_id, edit_id)
+        file_id = media.id
+        await db.commit()
+        actual, backup = await asyncio.to_thread(recovery_files, entry)
+        if not cleanup_eligible(entry, media, actual):
+            raise HTTPException(409, "Deletion requires a completed edit, a verified scan and both file checksums.")
+        if request.key != review_key("delete_backup", entry, media.id, actual, backup):
+            raise HTTPException(409, "Backup review expired. Review the edit again.")
+        return await job_manager.enqueue(db, user_id, "delete_backup",
+            {"edit_id": edit_id, "file_id": file_id, "reviewed": actual, "confirmed_backup": backup, "key": request.key})
+    except HTTPException as exc:
+        if exc.status_code == 404:  # Unknown and other owners' edits leave no history.
+            raise
+        job_id = await _record_rejection(db, user_id, edit_id, file_id, exc.detail)
+        raise HTTPException(exc.status_code, f"Deletion rejected (job #{job_id}). {exc.detail}", headers=exc.headers) from exc
 
 
 class RestoreRequest(BaseModel):
@@ -127,11 +147,12 @@ async def queue_restore(edit_id: int, request: RestoreRequest,
                         current_user: Annotated[User, Depends(get_current_user)],
                         db: Annotated[AsyncSession, Depends(get_db)]):
     entry, media = await owned_edit(db, current_user.id, edit_id)
-    actual = await asyncio.to_thread(validate_restore, entry)
-    if request.key != review_key(entry, actual):
+    await db.commit()
+    actual, backup = await asyncio.to_thread(recovery_files, entry)
+    if request.key != review_key("restore", entry, media.id, actual, backup):
         raise HTTPException(409, "Restore target changed. Review the backup again.")
     return await job_manager.enqueue(db, current_user.id, "restore",
-        {"edit_id": entry.id, "file_id": media.id, "reviewed": actual})
+        {"edit_id": entry.id, "file_id": media.id, "reviewed": actual, "confirmed_backup": backup, "key": request.key})
 
 
 @router.get("/{job_id}/changes")

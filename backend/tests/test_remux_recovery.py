@@ -6,6 +6,7 @@ import shutil
 from pathlib import Path
 from unittest.mock import patch
 import subprocess
+import sys
 import re
 from types import SimpleNamespace
 
@@ -199,6 +200,125 @@ def test_same_size_rewrite_before_first_hash_read_aborts(remux, monkeypatch):
         audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
     assert audio_fixer._probe_mkv.call_count == 1
     assert source.read_bytes() == b"original" and not backup.exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux anonymous verification file")
+@pytest.mark.parametrize("operation", ["removal", "default"])
+def test_initial_hash_mtime_requires_independent_edit_and_stable_read(remux, monkeypatch, caplog, operation):
+    from dataclasses import replace
+    source, backup, command = remux
+    digest = audio_fixer._digest
+    reads = []
+
+    def refresh(stream, size):
+        result = digest(stream, size)
+        reads.append(result)
+        if len(reads) == 1:
+            _tick(Path(command.call_args.args[0][2 if operation == "removal" else 1]))
+        return result
+
+    monkeypatch.setattr(audio_fixer, "_digest", refresh)
+    if operation == "removal":
+        audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+        first, second = [call.args[0] for call in command.call_args_list]
+        assert first[2] != second[2] and first[3:] == second[3:]
+        assert "--deterministic" in first
+    else:
+        def write(cmd, **kwargs):
+            assert Path(cmd[1]).read_bytes() == b"original"
+            Path(cmd[1]).write_bytes(b"verified remux")
+        command.side_effect = write
+        with (patch.object(shutil, "which", return_value="tool"),
+              patch.object(audio_fixer, "_probe_mkv", side_effect=[inventory(2), replace(inventory(2), defaults=(False, True))])):
+            assert audio_fixer.set_default_track_by_index(str(source), TRACKS, 1, raise_on_error=True)
+    assert command.call_count == 2 and len(reads) == 3 and len(set(reads)) == 1
+    assert source.read_bytes() == b"verified remux" and backup.read_bytes() == b"original"
+    assert "verified by independent edit" in caplog.text
+    assert not list(source.parent.glob(".trackhound-*"))
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux anonymous verification file")
+@pytest.mark.parametrize("fault", ["rewrite", "source", "unstable", "size", "link", "reproduction"])
+def test_initial_hash_drift_does_not_bypass_edit_checks(remux, monkeypatch, fault):
+    source, backup, command = remux
+    digest = audio_fixer._digest
+    writes = []
+    run = command.side_effect
+
+    def writer(cmd, **kwargs):
+        writes.append(Path(cmd[2]))
+        run(cmd, **kwargs)
+        if len(writes) == 2 and fault == "reproduction":
+            writes[-1].write_bytes(b"!" * writes[-1].stat().st_size)
+
+    def refresh(stream, size):
+        result = digest(stream, size)
+        if len(writes) == 1:
+            _tick(writes[0])
+            if fault == "rewrite":
+                writes[0].write_bytes(b"x" * size)
+            elif fault == "size":
+                writes[0].write_bytes(b"tiny")
+            elif fault == "source":
+                _tick(source)
+            elif fault == "link":
+                source.with_suffix(".link").hardlink_to(writes[0])
+        elif fault == "unstable":
+            _tick(writes[0])
+        return result
+
+    command.side_effect = writer
+    monkeypatch.setattr(audio_fixer, "_digest", refresh)
+    with pytest.raises(audio_fixer.AudioTrackRemovalError):
+        audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+    assert command.call_count == (1 if fault in ("link", "size", "source") else 2)
+    assert audio_fixer._probe_mkv.call_count == 1
+    assert source.read_bytes() == b"original" and not backup.exists()
+    assert not list(source.parent.glob(".trackhound-*"))
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux pinned output descriptor")
+@pytest.mark.parametrize("fault", ["anonymous", "linked", "unstable", "unavailable"])
+def test_independent_verification_requires_anonymous_stable_file(remux, monkeypatch, fault):
+    source, backup, command = remux
+    digest = audio_fixer._digest
+    run = command.side_effect
+    named = source.with_suffix(".other")
+    named.write_bytes(b"unrelated")
+    if fault == "linked":
+        monkeypatch.setattr(audio_fixer.tempfile, "TemporaryFile", lambda **kw: named.open("r+b"))
+    if fault == "unavailable":
+        def denied(**kwargs):
+            raise PermissionError(errno.EACCES, "cannot create a temporary file")
+        monkeypatch.setattr(audio_fixer.tempfile, "TemporaryFile", denied)
+
+    def writer(cmd, **kwargs):
+        if command.call_count == 2:
+            fd, = kwargs["pass_fds"]
+            assert cmd[2] == f"/proc/self/fd/{fd}" and os.fstat(fd).st_nlink == 0
+            assert not list(source.parent.glob(".trackhound-check-*"))
+        run(cmd, **kwargs)
+
+    def refresh(stream, size):
+        value = digest(stream, size)
+        if command.call_count == 1:
+            _tick(Path(command.call_args.args[0][2]))
+        elif fault == "unstable" and os.fstat(stream.fileno()).st_nlink == 0:
+            _tick(Path(command.call_args.args[0][2]))
+        return value
+
+    command.side_effect = writer
+    monkeypatch.setattr(audio_fixer, "_digest", refresh)
+    if fault == "anonymous":
+        audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+        assert command.call_count == 2 and backup.read_bytes() == b"original"
+    else:
+        with pytest.raises(audio_fixer.AudioTrackRemovalError, match={
+            "linked": "link count", "unstable": "reference hash: mtime_ns", "unavailable": "EACCES",
+        }[fault]):
+            audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+        assert source.read_bytes() == b"original" and not backup.exists()
+    assert named.read_bytes() == b"unrelated"
 
 
 def test_timestamp_settles_before_single_probe_with_matching_content(remux, monkeypatch, caplog):
