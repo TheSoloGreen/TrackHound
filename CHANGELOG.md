@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.0
+
+- Choose the audio and dialogue subtitles you need, follow optional dubs and preview the effect of new preferences on your catalog. Existing accounts keep their current settings and saved views.
+- Review a title or a whole season, compare audio samples and see which rule flagged a file. The audio editor starts with every track kept. Removing tracks requires an explicit choice.
+- Find scans, edits, verification and backup history in Jobs. Check playback and keep an independent backup before confirming any deletion. TrackHound still refuses cleanup when the filesystem cannot provide the required protection.
+- Search across jobs by title, filename or number. Warning-only scans are separate from failed scans. Follow new issues to files and compare the original result with the current catalog.
+- Rename folders without losing assignments. Open a flagged episode, inspect its audio and return to the same place. Filter chips, focused file review, wider title headers and keyboard navigation make smaller screens easier to use.
+- Updated the build tools and runtime dependencies, including session handling. Keep your existing signing and encryption keys. The frontend build now uses Node.js 24.
+
+Use `ghcr.io/thesologreen/trackhound:1.5.0`. Finish active jobs and back up the catalog and both keys before upgrading. Migration `0026_viewing_rules` adds language coverage and history fields. Keep media read-only during verification. Run **Recheck saved results** for older analyses and scan for missing evidence. Existing Sub first settings remain active. If you roll back, restore the matching pre-upgrade database and keys with the old image.
+
 ## 1.4.2
 
 - Remote shares can report a new modification time immediately after replacing an MKV. TrackHound now checks the installed file and backup against both recorded SHA-256 checksums. It also rereads the staged MKV before replacement to detect same-size rewrites even when the timestamp stays unchanged. Allow extra time for these reads on large files.

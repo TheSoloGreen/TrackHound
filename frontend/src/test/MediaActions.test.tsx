@@ -23,7 +23,7 @@ it.each(['tv', 'movie'] as const)('marks and unmarks %s consistently and refresh
     return { data: show } as Awaited<ReturnType<typeof mediaApi.updateShow>>
   })
   vi.spyOn(mediaApi, 'getSeason').mockResolvedValue({ data: { ...show.seasons[0], media_files: [mediaFile] } } as Awaited<ReturnType<typeof mediaApi.getSeason>>)
-  const keys = [['stats'], ['shows', 'anime'], ['files'], ['season', '1', 0], ['scanLocations']]
+  const keys = [['stats'], ['shows', 'anime'], ['files'], ['season', '1', 4], ['scanLocations']]
   keys.forEach((key) => client.setQueryData(key, { before: true }))
   renderWithClient(<MemoryRouter initialEntries={['/library/1']}><Routes>
     <Route path="/library/:id" element={<ShowDetailPage />} />
@@ -57,8 +57,10 @@ it('submits one reviewed job with a default, language tag and removals', async (
   const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
   renderWithClient(<MemoryRouter initialEntries={['/files?expanded=1']}><FilesPage /></MemoryRouter>)
   await user.click(await screen.findByText('Edit audio tracks'))
+  await user.click(await screen.findByText('Use suggested removals'))
   await user.click(await screen.findByLabelText(/Write verified tag #2/))
   await user.selectOptions(screen.getByLabelText('Default audio track for movie.mkv'), '2')
+  await waitFor(() => expect(screen.getByText('Apply audio changes')).toBeEnabled())
   await user.click(screen.getByText('Apply audio changes'))
   expect(confirm.mock.calls[0][0]).toContain('Write tag #2')
   await waitFor(() => expect(apply).toHaveBeenCalledWith(1, {
@@ -73,26 +75,32 @@ it('uses the saved removal plan and sends an explicit manual override with an ex
   const user = userEvent.setup()
   vi.spyOn(mediaApi, 'getFiles').mockResolvedValue({ data: { items: [mediaFile], page: 1, pages: 1, total: 1, page_size: 25 } } as Awaited<ReturnType<typeof mediaApi.getFiles>>)
   // The backend normalizes Japanese raw codes and missing/undefined languages.
-  vi.spyOn(mediaApi, 'getAudioTrackRemovalPlan').mockResolvedValue({ data: {
-    file_id: 1, last_scanned: mediaFile.last_scanned, keep_track_indices: [2, 3],
-  } } as Awaited<ReturnType<typeof mediaApi.getAudioTrackRemovalPlan>>)
+  vi.spyOn(mediaApi, 'getAudioTrackRemovalPlan').mockImplementation(async (_, kept) => ({ data: {
+    file_id: 1, last_scanned: mediaFile.last_scanned, keep_track_indices: kept ?? [2, 3],
+  } } as Awaited<ReturnType<typeof mediaApi.getAudioTrackRemovalPlan>>))
   const remove = vi.spyOn(mediaApi, 'removeAudioTracks').mockResolvedValue({ data: {} } as Awaited<ReturnType<typeof mediaApi.removeAudioTracks>>)
   const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
   const keys = [['stats'], ['shows'], ['show', '1'], ['season', '1', 1], ['file', 1], ['scanLocations']]
   keys.forEach((key) => client.setQueryData(key, { before: true }))
   renderWithClient(<MemoryRouter><FilesPage /></MemoryRouter>, client)
   await user.click(await screen.findByText('movie.mkv'))
-  await user.click(screen.getByText('Edit audio tracks'))
-  const english = screen.getByRole('checkbox', { name: 'Keep #1 EN' })
-  const japanese = screen.getByRole('checkbox', { name: 'Keep #2 JA' })
-  const undefinedLanguage = screen.getByRole('checkbox', { name: 'Keep #3 UND' })
+  await user.click(await screen.findByText('Edit audio tracks'))
+  const english = await screen.findByRole('checkbox', { name: 'Keep #1 English' })
+  const japanese = screen.getByRole('checkbox', { name: 'Keep #2 Japanese' })
+  const undefinedLanguage = screen.getByRole('checkbox', { name: 'Keep #3 Unknown' })
   await waitFor(() => expect(japanese).toBeChecked())
-  expect(english).not.toBeChecked()
+  expect(english).toBeChecked()
   expect(undefinedLanguage).toBeChecked()
+  expect(screen.getByText('Apply audio changes')).toBeDisabled()
+  await user.click(screen.getByText('Use suggested removals'))
+  expect(english).not.toBeChecked()
+  expect(screen.getByText('Apply audio changes')).toBeDisabled()
+  expect(screen.getByLabelText(/without a default audio track/)).not.toBeChecked()
   await user.click(english)
   await user.click(japanese)
+  await waitFor(() => expect(screen.getByText('Apply audio changes')).toBeEnabled())
   await user.click(screen.getByRole('button', { name: 'Apply audio changes' }))
-  expect(confirm.mock.calls[0][0]).toContain('Keep: #1 EN, #3 UND\nRemove: #2 JA')
+  expect(confirm.mock.calls[0][0]).toContain('Keep: #1 English, #3 Unknown\nRemove: #2 Japanese')
   await waitFor(() => expect(remove).toHaveBeenCalledWith(1, {
     keep_track_indices: [1, 3], keep_backup: true, expected_last_scanned: mediaFile.last_scanned,
   }))
@@ -128,6 +136,8 @@ it('shows removal policy warnings, allows cancellation, and binds acknowledgment
   const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
   renderWithClient(<MemoryRouter initialEntries={['/files?expanded=1']}><FilesPage /></MemoryRouter>)
   await user.click(await screen.findByText('Edit audio tracks'))
+  expect(screen.queryByRole('alert')).toBeNull()
+  await user.click(await screen.findByText('Use suggested removals'))
   expect(await screen.findByRole('alert')).toHaveTextContent('Missing Japanese')
   await user.click(screen.getByRole('button', { name: 'Apply audio changes' }))
   expect(remove).not.toHaveBeenCalled()
@@ -163,12 +173,14 @@ it('lets the user correct a rejected track selection before removal', async () =
   renderWithClient(<MemoryRouter><FilesPage /></MemoryRouter>)
   await user.click(await screen.findByText('movie.mkv'))
   await user.click(screen.getByText('Edit audio tracks'))
-  const english = screen.getByRole('checkbox', { name: 'Keep #1 EN' })
+  const english = await screen.findByRole('checkbox', { name: 'Keep #1 English' })
   await waitFor(() => expect(english).toBeChecked())
   await user.click(english)
   expect(await screen.findByText('Keep main dialogue.')).toBeVisible()
   const submit = screen.getByRole('button', { name: 'Apply audio changes' })
   expect(submit).toBeDisabled()
   await user.click(english)
+  expect(submit).toBeDisabled()
+  await user.click(screen.getByRole('checkbox', { name: 'Keep #3 Unknown' }))
   await waitFor(() => expect(submit).toBeEnabled())
 })

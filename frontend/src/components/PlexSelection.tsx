@@ -1,3 +1,4 @@
+import { folderName } from '../utils/folders'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { settingsApi, scanApi } from '../api/client'
@@ -67,7 +68,7 @@ export default function PlexSelection({ initiallyOpen = false }: { initiallyOpen
           }}>
           <option value="">No mapping</option>
           {folders.data?.filter(folder => folder.enabled).map(folder =>
-            <option key={folder.id} value={folder.id}>{folder.label} · {folder.path}</option>)}
+            <option key={folder.id} value={folder.id}>{folderName(folder)} · {folder.path}</option>)}
         </select>
       </label>)}
       <button className="primary" disabled={!current.libraries.length || missingLibrary} onClick={() => save.mutate(current)}>Save Plex selection</button>

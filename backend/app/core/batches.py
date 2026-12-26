@@ -14,7 +14,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core import media_access
 from app.core.analyzer import normalize_language
-from app.core.audio_policy import policy_revision, removal_warnings, suggested_indices
+from app.core.audio_policy import policy_revision, removal_warnings, policy_indices
 from app.core.audio_roles import audio_role, select_main_track
 from app.core.job_context import current_job, finish_write_verification
 from app.core.profiles import load_policies
@@ -100,7 +100,7 @@ def inspect(file, policy, selection):
             return row
         # No batch can discard unresolved or untagged audio, including tracks
         # inferred from a title, even if the user removed UND from their policy.
-        keep = set(suggested_indices(policy, tracks, anime))
+        keep = set(policy_indices(policy, tracks, anime))
         keep.update(t["index"] for t in tracks if not normalize_language(t["language_raw"])
                     or not normalize_language(t["language"]) or t["is_default"])
         row["keep"] = sorted(keep)
@@ -157,7 +157,7 @@ async def plan(db, uid, selection):
     if not files or (selection.ids and len(files) != len(selection.ids)):
         raise HTTPException(409, "The selection is empty or has changed. Refresh the filters.")
     policies = await load_policies(db, uid)
-    rows = [await asyncio.to_thread(inspect, file, policies.resolve(file.file_path, file.show_id), selection)
+    rows = [await asyncio.to_thread(inspect, file, policies.for_file(file), selection)
             for file in files]
     volumes = await asyncio.to_thread(capacity, rows)
     ready = [r for r in rows if not r.get("skip")]
@@ -175,7 +175,7 @@ async def perform(db, user, spec, item):
                            .where(MediaFile.id == item["id"], MediaFile.user_id == user.id))
     if not file:
         raise HTTPException(409, "File no longer in the catalog.")
-    policy = (await load_policies(db, user.id)).resolve(file.file_path, file.show_id)
+    policy = (await load_policies(db, user.id)).for_file(file)
     row = await asyncio.to_thread(inspect, file, policy, spec)
     if digest(row) != item["key"] or row.get("skip"):
         raise HTTPException(409, "Plan changed. Review this file again.")

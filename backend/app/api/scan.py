@@ -304,7 +304,12 @@ async def get_scan_status(
 ):
     """Get current scan status."""
     job = await db.scalar(select(Job).where(Job.user_id == current_user.id, Job.kind == "scan").order_by(Job.id.desc()).limit(1))
-    return scan_status(job) if job else ScanStatus(is_running=False)
+    if not job:
+        return ScanStatus(is_running=False)
+    from app.core.job_history import warning_targets
+    status = scan_status(job)
+    status.warning_files = await warning_targets(db, current_user.id, status.warning_paths)
+    return status
 
 
 @router.post("/start", response_model=ScanStatus, status_code=status.HTTP_202_ACCEPTED)

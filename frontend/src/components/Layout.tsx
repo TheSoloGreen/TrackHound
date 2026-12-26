@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { LayoutDashboard, Library, FileVideo, Settings, LogOut, ListChecks, Moon, Sun, UserRound } from 'lucide-react'
 import { useAuth } from '../hooks/useAuth'
 import { useScanStatus } from '../hooks/useScanStatus'
+import { usePageMemory } from '../hooks/usePageMemory'
 import { useJobs } from '../hooks/useJobs'
 import BuildVersion from './BuildVersion'
 
@@ -18,11 +19,12 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   useScanStatus()
   const { data } = useJobs()
   const { user, logout, authRequired } = useAuth()
+  const missingOrigin = usePageMemory(user?.id)
   const navigate = useNavigate()
   const [dark, setDark] = useState(() => document.documentElement.classList.contains('dark'))
   const themeLabel = dark ? 'Switch to light mode' : 'Switch to dark mode'
   const active = data?.items.some(job => ['running', 'queued'].includes(job.status))
-  return <div className="min-h-screen pb-20 md:pb-0">
+  return <div className="min-h-screen app-frame">
     <a href="#content" className="sr-only focus:not-sr-only">Skip to content</a>
     <header className="app-header">
       <div className="shell flex items-center justify-between gap-3 h-16 md:h-[72px]">
@@ -51,7 +53,10 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         </div>
       </div>
     </header>
-    <main id="content" className="shell py-6 md:py-9">{children}</main>
+    <main id="content" tabIndex={-1} className="shell py-6 md:py-9">
+      {missingOrigin && <p role="status" className="panel p-3 mb-4 text-sm">The previous row is no longer in these results. Your filters are still in place.</p>}
+      {children}
+    </main>
     <footer className="shell pb-5 text-xs text-gray-500"><BuildVersion /></footer>
   </div>
 }

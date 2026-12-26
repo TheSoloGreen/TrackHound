@@ -8,16 +8,17 @@ from math import ceil
 from typing import Annotated, Optional, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import select, func, and_, or_, delete, case
+from sqlalchemy import select, func, and_, or_, delete, case, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.auth import get_current_user
 from app.api.jobs import catalog_idle
 from app.api.languages import router as language_router
+from app.api.coverage import router as coverage_router
 from app.core.jobs import job_manager
 from app.models.database import get_db
-from app.models.entities import User, Show, Season, MediaFile, AudioTrack, ScanLocation, UserPreference
+from app.models.entities import User, Show, Season, MediaFile, AudioTrack, ScanLocation, UserPreference, MediaCoverage
 from app.models.schemas import (
     AudioTrackResponse,
     ShowResponse,
@@ -40,7 +41,7 @@ from app.models.schemas import (
 )
 from app.services.exporter import stream_files
 from fastapi.responses import StreamingResponse
-from app.core.issue_filters import NEEDS_REVIEW, SCAN_MESSAGE, failed_issue, issue_predicate
+from app.core.issue_filters import SCAN_FAILED, NEEDS_REVIEW, SCAN_MESSAGE, failed_issue, issue_predicate
 from app.core.review import ANIME_FILTERS, FilePage, FileExport, FileCriteria, SavedView
 from app.core.artwork import artwork_reference, artwork_url
 from app.core.encryption import decrypt_value
@@ -54,6 +55,7 @@ from app.core.storage import estimate
 router.include_router(storage_router)
 router.include_router(batch_router)
 router.include_router(language_router)
+router.include_router(coverage_router)
 
 from app.core.analyzer import FAILED_ANALYSIS, ANALYSIS_VERSION, AudioAnalyzer, AudioAnalysisError, require_successful_analysis
 from app.core.media_access import get_media_edit_capabilities
@@ -126,13 +128,13 @@ def _build_audio_track_responses(audio_tracks: list, duration=None, size=0) -> l
             is_default=at.is_default,
             is_forced=at.is_forced,
             title=at.title,
-            role=audio_role({"title": at.title}),
+            role=audio_role(_audio_track_to_dict(at)),
         )
         for at in sorted(audio_tracks, key=lambda a: a.track_index)
     ]
 
 
-def _build_media_file_response(mf: MediaFile) -> MediaFileResponse:
+def _build_media_file_response(mf: MediaFile, policies=None) -> MediaFileResponse:
     """Build MediaFileResponse from ORM object."""
     capabilities = get_media_edit_capabilities(mf.file_path)
     failed = mf.analysis_version == FAILED_ANALYSIS
@@ -140,6 +142,26 @@ def _build_media_file_response(mf: MediaFile) -> MediaFileResponse:
         reason = SCAN_MESSAGE
         capabilities = MediaEditCapabilities(set_default_audio=False, remove_audio_tracks=False,
                                              default_audio_reason=reason, track_removal_reason=reason)
+    evaluated = mf.profile_snapshot or mf.legacy_rule
+    rule_status = next_rule = None
+    if policies:
+        from app.core.preference_engine import EVALUATION_VERSION
+        engine = policies.for_file(mf)
+        anime = bool(mf.show and mf.show.is_anime)
+        current = mf.issue_policy_revision == engine.revision and mf.issue_evaluation_version == EVALUATION_VERSION
+        rule_status = ("needs_scan" if mf.analysis_version != ANALYSIS_VERSION or engine.needs_inventory(mf, anime)
+                       else "current" if current else "pending")
+        if current and not evaluated:
+            evaluated = engine.snapshot(anime)
+        if not current:
+            next_rule = engine.snapshot(anime)
+        # Only link an assignment resolved in this account today. A historical
+        # profile might have been removed or reassigned since the last scan.
+        if engine.profile_id is not None:
+            if current:
+                evaluated = dict(evaluated, profile_id=engine.profile_id)
+            else:
+                next_rule["profile_id"] = engine.profile_id
     return MediaFileResponse(
         id=mf.id,
         file_path=mf.file_path,
@@ -165,6 +187,9 @@ def _build_media_file_response(mf: MediaFile) -> MediaFileResponse:
         english_subtitles=mf.english_subtitles,
         subtitle_tracks=mf.subtitle_tracks,
         profile_snapshot=mf.profile_snapshot,
+        evaluated_rule=evaluated, next_rule=next_rule, rule_status=rule_status,
+        coverage=[] if failed else [r.public() for r in mf.coverage],
+        information=[] if failed else mf.information or [],
         plex_match={k: v for k, v in mf.plex_match.items() if k != "revision"} if mf.plex_match else None,
         language_reviews=public_reviews(mf),
         issue_policy_revision=mf.issue_policy_revision,
@@ -279,7 +304,7 @@ async def _refresh_media_file_analysis(db: AsyncSession, mf: MediaFile, current_
     mf.file_size = after.st_size
     mf.last_modified = datetime.fromtimestamp(after.st_mtime)
 
-    preference_engine = (await load_policies(db, current_user.id)).resolve(mf.file_path, mf.show_id)
+    preference_engine = (await load_policies(db, current_user.id)).for_file(mf)
     is_anime = bool(mf.show and mf.show.is_anime)
     apply_evaluation(mf, preference_engine, effective, is_anime)
 
@@ -331,21 +356,32 @@ async def get_dashboard_stats(
 ):
     """One title summary and one grouped file pass, including unclassified files."""
     uid = current_user.id
-    titles = (await db.execute(select(
+    summary = select(
         func.count(Show.id).label("total_titles"),
         *(func.count().filter(Show.media_type == kind).label(f"{kind}_count")
           for kind in ("movie", "anime", "tv")),
         select(func.max(ScanLocation.last_scanned)).where(ScanLocation.user_id == uid)
         .scalar_subquery().label("last_scan"),
-    ).where(Show.user_id == uid))).mappings().one()
+    ).where(Show.user_id == uid).subquery()
+    languages = select(MediaCoverage.kind, MediaCoverage.language, MediaCoverage.status,
+        func.count().label("count")).join(MediaFile, MediaFile.id == MediaCoverage.media_file_id
+        ).where(MediaFile.user_id == uid, ~SCAN_FAILED).group_by(
+        MediaCoverage.kind, MediaCoverage.language, MediaCoverage.status).subquery()
+    # Join the two small summaries after aggregation. Files with many tracked
+    # languages must not multiply title or issue totals.
+    grouped = (await db.execute(select(summary, languages).select_from(summary.outerjoin(languages, true()))
+        .order_by(languages.c.kind, languages.c.language, languages.c.status))).mappings().all()
+    titles = {key: grouped[0][key] for key in summary.c.keys()}
+    coverage = [{key: row[key] for key in languages.c.keys()} for row in grouped if row.kind]
 
     categories = ("missing_english", "missing_japanese", "missing_dual_audio", "preferred_not_default")
+    reviews = ("missing_required_audio", "dialogue_subtitles", "unknown_language", "scan_failed", "quality", "supplemental")
     rows = (await db.execute(select(
         Show.media_type, Show.is_anime,
         func.count().label("files"),
         func.count().filter(NEEDS_REVIEW).label("flagged"),
         func.max(MediaFile.last_scanned).label("scanned"),
-        *(func.count().filter(issue_predicate(key)).label(key) for key in categories),
+        *(func.count().filter(issue_predicate(key)).label(key) for key in categories + reviews),
         *(func.count().filter(test).label(key) for key, test in ANIME_FILTERS.items()),
     ).select_from(MediaFile)
         .outerjoin(Show, and_(Show.id == MediaFile.show_id, Show.user_id == uid))
@@ -358,7 +394,9 @@ async def get_dashboard_stats(
         for kind, suffix in (("movie", "movies"), ("tv", "tv"), ("anime", "anime")):
             counts[f"{key}_{suffix}_count"] = sum(row[key] for row in rows if row.media_type == kind)
     return DashboardStats(
-        **{**titles, "last_scan": titles.last_scan or max((r.scanned for r in rows), default=None)},
+        coverage=coverage,
+        review_counts={key: sum(row[key] for row in rows) for key in reviews + ("preferred_not_default",)},
+        **{**titles, "last_scan": titles["last_scan"] or max((r.scanned for r in rows), default=None)},
         total_files=sum(r.files for r in rows),
         total_files_with_issues=sum(r.flagged for r in rows),
         anime_counts={key: sum(r[key] for r in rows if r.is_anime) for key in ANIME_FILTERS},
@@ -655,7 +693,7 @@ async def update_show(
         files = (await db.scalars(select(MediaFile).options(selectinload(MediaFile.audio_tracks)).where(
             MediaFile.show_id == show.id, MediaFile.user_id == current_user.id))).all()
         for media_file in files:
-            engine = policies.resolve(media_file.file_path, media_file.show_id)
+            engine = policies.resolve(media_file.file_path, media_file.show_id, show.media_type)
             apply_evaluation(media_file, engine, [_audio_track_to_dict(track) for track in media_file.audio_tracks], show.is_anime)
     await db.flush()
 
@@ -755,7 +793,7 @@ async def files_page(current_user: Annotated[User, Depends(get_current_user)],
 async def list_media_files(current_user, db, page=1, page_size=50, **options):
     criteria = FileCriteria(**options)
     filters = criteria.predicates(current_user.id)
-    query = select(MediaFile).options(selectinload(MediaFile.audio_tracks)).where(*filters)
+    query = select(MediaFile).options(selectinload(MediaFile.audio_tracks), selectinload(MediaFile.show)).where(*filters)
 
     count_query = select(func.count()).select_from(query.subquery())
     total = await db.scalar(count_query) or 0
@@ -765,7 +803,8 @@ async def list_media_files(current_user, db, page=1, page_size=50, **options):
     result = await db.execute(query)
     files = result.scalars().all()
 
-    file_responses = [_build_media_file_response(mf) for mf in files]
+    policies = await load_policies(db, current_user.id)
+    file_responses = [_build_media_file_response(mf, policies) for mf in files]
 
     return MediaFileListResponse(
         items=file_responses,
@@ -798,7 +837,7 @@ async def get_media_file(
     """Get media file details with audio tracks."""
     result = await db.execute(
         select(MediaFile)
-        .options(selectinload(MediaFile.audio_tracks))
+        .options(selectinload(MediaFile.audio_tracks), selectinload(MediaFile.show))
         .where(MediaFile.id == file_id, MediaFile.user_id == current_user.id)
     )
     mf = result.scalar_one_or_none()
@@ -809,7 +848,7 @@ async def get_media_file(
             detail="Media file not found",
         )
 
-    return _build_media_file_response(mf)
+    return _build_media_file_response(mf, await load_policies(db, current_user.id))
 
 
 async def update_media_file_default_audio(
@@ -840,7 +879,7 @@ async def update_media_file_default_audio(
     if target is not None:
         _require_current_selection(mf, request.expected_last_scanned)
     else:
-        preferences = (await load_policies(db, current_user.id)).resolve(mf.file_path, mf.show_id).preferences
+        preferences = (await load_policies(db, current_user.id)).for_file(mf).preferences
         target = select_main_track(track_dicts, request.language, preferences.preferred_codecs)
     if target is None or target not in {track["index"] for track in track_dicts}:
         raise HTTPException(status_code=400, detail="No suitable main audio track matches. Review and select an exact track.")
@@ -889,20 +928,24 @@ async def plan_media_file_audio_tracks(
     mf = result.scalar_one_or_none()
     if not mf:
         raise HTTPException(status_code=404, detail="Media file not found")
-    engine = (await load_policies(db, current_user.id)).resolve(mf.file_path, mf.show_id)
+    engine = (await load_policies(db, current_user.id)).for_file(mf)
     is_anime = bool(mf.show and mf.show.is_anime)
     tracks = [_audio_track_to_dict(track) for track in mf.audio_tracks]
     required = engine.required_languages(is_anime)
+    initial = not preview and keep_track_indices is None
     if preview and keep_track_indices is None:
         keep_track_indices = []
     if keep_track_indices is None:
         keep_track_indices = suggested_indices(engine, tracks, is_anime)
     elif set(keep_track_indices) - {track["index"] for track in tracks}:
         raise HTTPException(status_code=400, detail="The selection contains unknown audio tracks. Refresh the file.")
-    if keep_track_indices and get_media_edit_capabilities(mf.file_path).remove_audio_tracks:
+    if tracks and get_media_edit_capabilities(mf.file_path).remove_audio_tracks:
         await asyncio.to_thread(_require_editable_current_file, mf, "remove", None)  # Read-only plan
         try:
-            await asyncio.to_thread(verify_inventory, mf.file_path, tracks, keep_track_indices)
+            # A suggested removal is not the initial user selection. Verify the
+            # original inventory first and check a proposed subset only on request.
+            selected = [t["index"] for t in tracks] if initial or not keep_track_indices else keep_track_indices
+            await asyncio.to_thread(verify_inventory, mf.file_path, tracks, selected)
         except AudioTrackRemovalError as exc:
             raise HTTPException(409, str(exc)) from exc
     return AudioTrackRemovalPlan(
@@ -946,7 +989,7 @@ async def remove_media_file_audio_tracks(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No audio tracks found")
 
     keep_track_indices = request.keep_track_indices
-    engine = (await load_policies(db, current_user.id)).resolve(mf.file_path, mf.show_id)
+    engine = (await load_policies(db, current_user.id)).for_file(mf)
     is_anime = bool(mf.show and mf.show.is_anime)
     saved_keep_languages = engine.keep_languages
     revision = policy_revision(engine, saved_keep_languages, is_anime, track_dicts)

@@ -55,8 +55,13 @@ class JobManager:
         self.execution = None
         self.worker_lock = None
 
-    async def enqueue(self, db, user_id, kind, payload, *, selection=None, locations=None):
-        """Admit a standalone request after a read-only preflight."""
+    @asynccontextmanager
+    async def write_admission(self, db, user_id, kind):
+        """Reserve before reading state for a short user-initiated write.
+
+        Retry only the lock acquisition. Revalidate access in the transaction
+        that will commit the change, including after a stale SQLite snapshot.
+        """
         sqlite = db.get_bind().dialect.name == "sqlite"
         retryable = sqlite and not (db.in_nested_transaction() or db.new or db.dirty or db.deleted)
         from app.api.auth import recheck_queue_auth
@@ -74,27 +79,34 @@ class JobManager:
                     # a new transaction and repeat the authorization checks.
                     await db.rollback()
                     if attempt == 3:
-                        logger.warning("Queue admission busy kind=%s user=%s sqlite_code=%s attempts=4",
+                        logger.warning("Catalog admission busy kind=%s user=%s sqlite_code=%s attempts=4",
                                        kind, user_id, code)
-                        raise HTTPException(503, "The catalog is busy. No job was queued. Please retry shortly.",
+                        message = "No changes were saved." if kind == "settings" else "No job was queued."
+                        raise HTTPException(503, f"The catalog is busy. {message} Please retry shortly.",
                                             headers={"Retry-After": "2"}) from exc
                 else:
                     # Never retry insertion, commit or a physical operation.
                     await recheck_queue_auth(db, user_id)
-                    if selection is not None:
-                        current = (await db.execute(select(MediaFile.file_path, MediaFile.last_scanned).where(
-                            MediaFile.id == payload["file_id"], MediaFile.user_id == user_id))).one_or_none()
-                        if current != selection:
-                            raise HTTPException(409, "The selection is out of date. Refresh the file and review again.")
-                    if locations is not None:
-                        selected = await db.execute(select(
-                            ScanLocation.id, ScanLocation.path, ScanLocation.media_type
-                        ).where(ScanLocation.user_id == user_id, ScanLocation.enabled.is_(True),
-                                ScanLocation.id.in_(payload["location_ids"])))
-                        if set(selected) != locations:
-                            raise HTTPException(409, "Scan locations changed. Review the folders and start a new scan.")
-                    return await self.enqueue_locked(db, user_id, kind, payload)
+                    yield
+                    return
             await asyncio.sleep(0.05 * (attempt + 1))
+
+    async def enqueue(self, db, user_id, kind, payload, *, selection=None, locations=None):
+        """Admit a standalone request after a read-only preflight."""
+        async with self.write_admission(db, user_id, kind):
+            if selection is not None:
+                current = (await db.execute(select(MediaFile.file_path, MediaFile.last_scanned).where(
+                    MediaFile.id == payload["file_id"], MediaFile.user_id == user_id))).one_or_none()
+                if current != selection:
+                    raise HTTPException(409, "The selection is out of date. Refresh the file and review again.")
+            if locations is not None:
+                selected = await db.execute(select(
+                    ScanLocation.id, ScanLocation.path, ScanLocation.media_type
+                ).where(ScanLocation.user_id == user_id, ScanLocation.enabled.is_(True),
+                        ScanLocation.id.in_(payload["location_ids"])))
+                if set(selected) != locations:
+                    raise HTTPException(409, "Scan locations changed. Review the folders and start a new scan.")
+            return await self.enqueue_locked(db, user_id, kind, payload)
 
     async def enqueue_locked(self, db, user_id, kind, payload):
         """Caller holds coordination; commit pending preferences and work together."""
@@ -108,6 +120,18 @@ class JobManager:
         count = await db.scalar(select(func.count(Job.id)).where(Job.user_id == user_id, Job.status.in_(ACTIVE)))
         if count >= 100:
             raise HTTPException(429, "The work queue is full. Wait for existing jobs to finish.")
+        # Keep the target of new file jobs recognizable even after catalog reconciliation.
+        if payload.get("file_id"):
+            path = await db.scalar(select(MediaFile.file_path).where(
+                MediaFile.id == payload["file_id"], MediaFile.user_id == user_id))
+            if path:
+                payload = dict(payload, target_path=path)
+                if kind == "rescan_file":
+                    previous = await db.scalar(select(EditRecord.id).where(
+                        EditRecord.user_id == user_id, EditRecord.path == path
+                    ).order_by(EditRecord.id.desc()).limit(1))
+                    if previous:
+                        payload["edit_id"] = previous
         job = Job(user_id=user_id, kind=kind, payload=payload,
                   active_key=f"{kind}:{user_id}" if kind in ("scan", "reevaluate", "batch", "hash", "backup", "replacement") else
                              f"file:{user_id}:{payload['file_id']}" if "file_id" in payload else
@@ -315,6 +339,8 @@ class JobManager:
     async def prune_history(self, db, user_id):
         old = select(Job.id).where(Job.user_id == user_id, ~Job.status.in_(ACTIVE)).order_by(
             Job.finished_at.desc().nulls_last(), Job.id.desc()).offset(HISTORY_LIMIT)
+        from app.core.job_history import archive_outcomes
+        await archive_outcomes(db, user_id, old)
         await db.execute(delete(Job).where(Job.id.in_(old)))
 
     async def execute_scan(self, user_id, payload):
@@ -342,7 +368,7 @@ class JobManager:
         async with async_session_maker() as db:
             totals = await counts(db, current_job.get().job_id)
         return {"message": f"Scan {status.outcome.replace('_', ' ')}.", "files_scanned": status.files_scanned,
-                "scheduled": payload.get("scheduled", False), "errors": status.error_count,
+                "scheduled": payload.get("scheduled", False), "errors": status.error_count, "warnings": status.warning_count,
                 "changes": totals, "incremental": payload["incremental"], "locations": paths}, status.outcome
 
     async def execute_media(self, user_id, kind, payload):
@@ -472,6 +498,7 @@ job_manager = JobManager()
 
 def scan_status(job):
     progress = dict(job.progress)
+    progress["changes"] = job.result.get("changes", {})
     progress.update(is_running=job.status in ACTIVE, job_id=job.id, job_status=job.status,
         cancel_requested=job.cancel_requested, started_at=job.started_at or job.created_at,
         finished_at=job.finished_at)
@@ -486,4 +513,9 @@ def scan_status(job):
         progress.update(outcome="running", current_file="Queued…")
     elif job.status == "cancelled":
         progress["outcome"] = "cancelled"
+    elif (job.status == "completed_with_errors" and progress.get("warning_count")
+          and not (progress.get("error_count") or progress.get("errors") or job.result.get("errors")
+                   or progress["changes"].get("failed"))):
+        # Keep the original database outcome while explaining older warning-only scans.
+        progress["outcome"] = "completed_with_warnings"
     return ScanStatus(**progress)

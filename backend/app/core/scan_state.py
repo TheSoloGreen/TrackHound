@@ -85,11 +85,13 @@ class ScanStateManager:
                 status.errors.append(error)
             return await self._persist(status)
 
-    async def append_warning(self, user_id: int, warning: str) -> ScanStatus:
+    async def append_warning(self, user_id: int, warning: str, *, path=None) -> ScanStatus:
         async with self._lock:
             status = self._get_or_create_status(user_id)
             status.warning_count += 1
             if len(status.warnings) < 50:
+                if path:
+                    status.warning_paths[len(status.warnings)] = str(path)
                 status.warnings.append(warning)
             return await self._persist(status)
 
@@ -100,7 +102,8 @@ class ScanStateManager:
             execution = current_job.get()
             cancelled = self._cancel_requested_by_user.get(user_id, False) or bool(execution and execution.cancelled.is_set())
             status.outcome = ("failed" if failed else "cancelled" if cancelled else
-                              "completed_with_errors" if status.error_count or status.warning_count else "completed")
+                              "completed_with_errors" if status.error_count else
+                              "completed_with_warnings" if status.warning_count else "completed")
             status.finished_at = datetime.now(timezone.utc)
             self._cancel_requested_by_user[user_id] = False
             status.is_running = False

@@ -8,7 +8,7 @@ import { deferred, mediaFile, renderWithClient } from './helpers'
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
-function setup(duration_ms: number | null = 3000000) {
+function setup(duration_ms: number | null = 3000000, file = mediaFile) {
   vi.spyOn(api, 'get').mockResolvedValue({ data: { enabled: true, can_manage: true } })
   const post = vi.spyOn(api, 'post').mockResolvedValue({ data: new Blob(['clip']) })
   const play = vi.fn().mockResolvedValue(undefined)
@@ -19,7 +19,7 @@ function setup(duration_ms: number | null = 3000000) {
     static revokeObjectURL = vi.fn()
   })
   const user = userEvent.setup()
-  const view = renderWithClient(<VerifyLanguage file={{ ...mediaFile, duration_ms }} />)
+  const view = renderWithClient(<VerifyLanguage file={{ ...file, duration_ms }} />)
   fireEvent.click(screen.getByText('Verify spoken language'))
   return { post, play, pause, user, view }
 }
@@ -99,4 +99,37 @@ it.each([null, 5000])('starts at the beginning for duration %s', async duration 
   expect(post.mock.calls[0][1]).toMatchObject({ start: 0 })
   expect(screen.queryByText('Another sample')).toBeNull()
   if (!duration) expect(screen.getByRole('slider')).toBeDisabled()
+})
+
+it('keeps zxx available for manual review while starting on dialogue and highlighting the selected scene', async () => {
+  const {user, post} = setup(100000, {...mediaFile, audio_tracks:[
+    {...mediaFile.audio_tracks[0], language_raw:'zxx', language:null, role:'music'},
+    mediaFile.audio_tracks[1],
+    {...mediaFile.audio_tracks[2], title:'Director commentary',role:'commentary'},
+  ]})
+  const selector = await screen.findByLabelText('Sample audio track')
+  expect(selector).toHaveValue('2')
+  expect(screen.getByText(/#1 · Music only · Correct manually/)).toBeVisible()
+  expect(screen.getByLabelText('Verified language for track 1')).not.toBeVisible()
+  await user.selectOptions(selector,'1')
+  expect(await screen.findByText('Selected sample · #1 · Music only · Correct manually')).toBeVisible()
+  await user.click(screen.getByText(/Correct manually/))
+  expect(screen.getByLabelText('Verified language for track 1')).toBeVisible()
+  await user.selectOptions(selector,'3')
+  await waitFor(() => expect(screen.getByLabelText('Verified language for track 3').closest('fieldset')).toHaveAttribute('aria-current','true'))
+  expect(screen.getByLabelText('Verified language for track 2').closest('fieldset')).not.toHaveAttribute('aria-current')
+  expect(post.mock.calls.map(([url, data]) => [url, (data as {start:number}).start])).toEqual([
+    ['/api/media/files/1/tracks/1/sample', 25], ['/api/media/files/1/tracks/3/sample', 25],
+  ])
+})
+
+it('shows a catalog-corrected zxx tag as dialogue in the selector and verification row', async () => {
+  setup(100000, {...mediaFile, audio_tracks:[
+    {...mediaFile.audio_tracks[0], language_raw:'zxx', language:'en', verified_language:'en', role:'main'},
+    mediaFile.audio_tracks[1],
+  ]})
+  expect(await screen.findByLabelText('Sample audio track')).toHaveValue('1')
+  expect(screen.getByLabelText('Verified language for track 1')).toBeVisible()
+  expect(screen.getByText(/Catalog verification English/)).toBeVisible()
+  expect(screen.queryByText(/Music only/)).toBeNull()
 })

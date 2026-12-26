@@ -17,7 +17,7 @@ FILE_COLUMNS = (
     "audio_codecs", "has_issues", "issue_details", "issue_codes",
     "show_id", "title", "media_type", "season", "plex_rating_key",
     "last_scanned", "language_review_note", "dub_status", "english_subtitles",
-    "audio_tracks", "subtitle_tracks", "profile_snapshot", "language_reviews", "issues",
+    "audio_tracks", "subtitle_tracks", "profile_snapshot", "language_reviews", "issues", "coverage", "information", "evaluated_rule",
 )
 
 
@@ -153,6 +153,9 @@ class Exporter:
                     dub_status=getattr(mf, "dub_status", None),
                     language_reviews=public_reviews(mf),
                     profile_snapshot=getattr(mf, "profile_snapshot", None),
+                    evaluated_rule=getattr(mf, "profile_snapshot", None) or getattr(mf, "legacy_rule", None),
+                    coverage=[r.public() for r in getattr(mf, "coverage", [])] if getattr(mf, "analysis_version", None) != FAILED_ANALYSIS else [],
+                    information=(getattr(mf, "information", None) or []) if getattr(mf, "analysis_version", None) != FAILED_ANALYSIS else [],
                     subtitle_tracks=getattr(mf, "subtitle_tracks", None),
                     english_subtitles=getattr(mf, "english_subtitles", None),
                 )
@@ -162,7 +165,7 @@ class Exporter:
                         "track_index", "language", "language_raw", "codec", "channels",
                         "channel_layout", "bitrate", "is_default", "is_forced", "title")},
                      "verified_language": t.verified_language, "effective_language": t.verified_language or t.language,
-                     "role": audio_role({"title": t.title})} for t in tracks
+                     "role": audio_role({"title": t.title, "language_raw": t.language_raw})} for t in tracks
                 ]
                 data["audio_languages"] = ", ".join(t.verified_language or t.language or t.language_raw or "und" for t in tracks)
                 data["audio_codecs"] = ", ".join(t.codec for t in tracks if t.codec)

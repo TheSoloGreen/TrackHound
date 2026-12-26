@@ -73,8 +73,8 @@ class MediaScanner:
         self.preference_engine = PreferenceEngine(audio_preferences)
         self.policies = None
 
-    def policy(self, path, show_id):
-        return self.policies.resolve(path, show_id) if self.policies else self.preference_engine
+    def policy(self, path, show_id, media_type=None):
+        return self.policies.resolve(path, show_id, media_type) if self.policies else self.preference_engine
 
     def _get_english_default_fix_index(self, audio_tracks: list[dict]) -> Optional[int]:
         """Return the English track index to promote as default, if needed."""
@@ -158,7 +158,10 @@ class MediaScanner:
             if managed and await scan_state_manager.is_cancel_requested(user_id):
                 return None
             try:
-                existing = await db.scalar(select(MediaFile).where(MediaFile.file_path == file_path, MediaFile.user_id == user_id))
+                match = (await db.execute(select(MediaFile, Show.media_type, Show.is_anime)
+                    .outerjoin(Show, (Show.id == MediaFile.show_id) & (Show.user_id == user_id))
+                    .where(MediaFile.file_path == file_path, MediaFile.user_id == user_id))).first()
+                existing = match[0] if match else None
                 before = await asyncio.to_thread(os.stat, file_path)
                 location = Path(file_path)
                 grouped = self._sidecars.get(location.parent)
@@ -166,12 +169,11 @@ class MediaScanner:
                 external = await asyncio.to_thread(sidecar_tracks, file_path, names) if names != [] else []
                 needs_subtitles = existing and external_changed(existing, external)
                 if existing and (existing.english_subtitles is None or existing.subtitle_tracks is None):
-                    policy = self.policy(file_path, existing.show_id)
+                    policy = self.policy(file_path, existing.show_id, match.media_type)
                     if policy.profile:
-                        needs_subtitles = needs_subtitles or policy.needs_inventory(existing, False)
+                        needs_subtitles = needs_subtitles or policy.needs_inventory(existing, bool(match.is_anime))
                     elif policy.preferences.require_english_subtitles_anime:
-                        needs_subtitles = needs_subtitles or await db.scalar(select(Show.is_anime).where(
-                            Show.id == existing.show_id, Show.user_id == user_id))
+                        needs_subtitles = needs_subtitles or match.is_anime
                 if (incremental and existing and not needs_subtitles and existing.analysis_version == ANALYSIS_VERSION
                         and (not self.plex_revision or (existing.plex_match or {}).get("revision") == self.plex_revision)
                         and existing.last_modified == datetime.fromtimestamp(before.st_mtime) and existing.file_size == before.st_size
@@ -244,13 +246,13 @@ class MediaScanner:
                 elif isinstance(ambiguity, PlexShowMatch) and ambiguity.ambiguous:
                     metadata_ambiguous = True
                     evidence = dict(status="ambiguous", strategy=ambiguity.strategy, candidates=ambiguity.candidate_count)
-                    await scan_state_manager.append_warning(user_id, f"{file_path}: Ambiguous Plex movie. Check mapping and year.")
+                    await scan_state_manager.append_warning(user_id, f"{file_path}: Ambiguous Plex movie. Check mapping and year.", path=file_path)
                 else:
                     evidence = {"status": "unmatched"}
             except AmbiguousPlexMatch as error:
                 evidence = dict(status="ambiguous", strategy=error.match.strategy, candidates=error.match.candidate_count)
                 metadata_ambiguous = True
-                await scan_state_manager.append_warning(user_id, f"{file_path}: {error}")
+                await scan_state_manager.append_warning(user_id, f"{file_path}: {error}", path=file_path)
             except Exception as error:
                 logger.warning("Plex enrichment disabled for this scan (%s)", type(error).__name__)
                 self.plex_connector = None
@@ -332,7 +334,7 @@ class MediaScanner:
         elif show and (self.plex_failed or prepared.get("metadata_ambiguous")) and self.anime_detection.use_plex_genres and show.anime_source == "plex_genre" and not is_anime:
             is_anime, source = show.is_anime, "plex_genre"
 
-        policy = self.policy(file_path, show.id if show else None)
+        policy = self.policy(file_path, show.id if show else None, "anime" if is_anime else base_type)
         scheduled = current_job.get() and current_job.get().scheduled
         prior_match = existing.plex_match if existing else None
         if not prepared.get("plex_match") and prior_match:
@@ -488,7 +490,7 @@ async def run_scan(locations, location_media_types, user_id, incremental=True, u
     """Persist valid files, but reconcile only a complete, uncancelled local scan."""
     await scan_state_manager.update_status(user_id, is_running=True, outcome="running", files_scanned=0,
         files_total=0, files_removed=0, current_file=None, started_at=datetime.now(timezone.utc), finished_at=None,
-        errors=[], warnings=[], error_count=0, warning_count=0)
+        errors=[], warnings=[], warning_paths={}, warning_files={}, changes={}, error_count=0, warning_count=0)
     failed = False
     try:
         if plex_warning:

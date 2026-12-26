@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { beforeEach, expect, it, vi } from 'vitest'
 import axe from 'axe-core'
-import { authApi, mediaApi, scanApi, settingsApi } from '../api/client'
+import { authApi, jobsApi, mediaApi, scanApi, settingsApi } from '../api/client'
 import { apiError } from '../api/errors'
 import FilesPage from '../pages/FilesPage'
 import SettingsPage from '../pages/SettingsPage'
@@ -33,7 +33,7 @@ it('preserves URL filters through Back and exposes keyboard-operable file detail
   expansion.focus()
   await user.keyboard('{Enter}')
   expect(expansion).toHaveAttribute('aria-expanded', 'true')
-  expect(await screen.findByRole('button', { name: 'Rescan File' })).toBeVisible()
+  expect(await screen.findByRole('button', { name: 'Rescan File movie.mkv' })).toBeVisible()
   expect(document.getElementById(expansion.getAttribute('aria-controls')!)).toBeVisible()
   const result = await axe.run(view.container, { rules: { 'color-contrast': { enabled: false } } })
   expect(result.violations.map((violation) => violation.id)).toEqual([])
@@ -45,7 +45,7 @@ it('preserves URL filters through Back and exposes keyboard-operable file detail
 
 it('opens a linked file and retains its title/season return path', async () => {
   renderWithClient(<MemoryRouter initialEntries={['/files?file_id=1&expanded=1&return_to=%2Flibrary%2F3%3Fseason%3D2']}><FilesPage /></MemoryRouter>)
-  expect(await screen.findByRole('button', { name: 'Rescan File' })).toBeVisible()
+  expect(await screen.findByRole('button', { name: 'Rescan File movie.mkv' })).toBeVisible()
   expect(mediaApi.getFiles).toHaveBeenCalledWith(expect.objectContaining({ file_id: 1, page: 1 }))
   expect(screen.getByRole('link', { name: 'Back to title and season' })).toHaveAttribute('href', '/library/3?season=2')
 })
@@ -99,6 +99,7 @@ it('shows failed location loads separately from empty results and retries', asyn
 it('reports failed toggles and deletes without pretending they succeeded', async () => {
   setupSettings()
   vi.spyOn(scanApi, 'updateLocation').mockRejectedValue(error('Permission denied'))
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
   vi.spyOn(scanApi, 'deleteLocation').mockRejectedValue(error('Cannot delete location'))
   renderWithClient(<MemoryRouter><SettingsPage /></MemoryRouter>)
   await userEvent.click(await screen.findByRole('checkbox', { name: 'Enable Movies' }))
@@ -107,6 +108,29 @@ it('reports failed toggles and deletes without pretending they succeeded', async
   await userEvent.click(screen.getByRole('button', { name: 'Delete Movies' }))
   expect(await screen.findByText('Cannot delete location')).toBeVisible()
   expect(screen.getByRole('checkbox', { name: 'Enable Movies' })).toBeVisible()
+})
+
+it('uses source names, reveals paths and renames only the selected label', async () => {
+  setupSettings()
+  const folders = ['North','South'].map((server, index) => ({id: index + 1, label: 'Movies',
+    path: '/media/' + server + '/archive/movies', enabled: true, file_count: 2, media_type: 'movie'}))
+  vi.mocked(scanApi.getLocations).mockResolvedValue({data: folders} as never)
+  const rename = vi.spyOn(scanApi, 'updateLocation').mockImplementation(async (id, {label}) => {
+    folders[id - 1].label = label!
+    return {data: folders[id - 1]} as never
+  })
+  renderWithClient(<MemoryRouter><SettingsPage /></MemoryRouter>)
+  const user = userEvent.setup()
+  await user.click(await screen.findByLabelText('Full path for Movies · North'))
+  expect(screen.getByText('/media/North/archive/movies')).toBeVisible()
+  await user.click(screen.getByRole('button', {name:'Rename Movies · South'}))
+  await user.clear(screen.getByLabelText('Display name'))
+  expect(screen.getByText('Save name')).toBeDisabled()
+  await user.type(screen.getByLabelText('Display name'), 'Cinema')
+  await user.click(screen.getByText('Save name'))
+  expect(await screen.findByText('Cinema · South')).toBeVisible()
+  expect(rename).toHaveBeenCalledWith(2, {label:'Cinema'})
+  expect(screen.getByText('Movies · North')).toBeVisible()
 })
 
 it('presents structured validation messages rather than a generic error', () => {
@@ -196,9 +220,11 @@ it('requires a fresh batch preview for the current selection before queuing', as
     key: 'reviewed', ready: 1, skipped: 0, enough_space: true, volumes: [],
     items: [{ id: 1, path: '/media/movie.mkv', size: 1024, warnings: [] }],
   }} as never)
+  vi.spyOn(jobsApi, 'get').mockResolvedValue({data:{id:26,status:'queued'}} as never)
   const queue = vi.spyOn(mediaApi, 'queueBatch').mockResolvedValue({data: { id: 26 }} as never)
   renderWithClient(<MemoryRouter initialEntries={['/files?search=movie']}><FilesPage /></MemoryRouter>)
-  await userEvent.click(await screen.findByText('Select files'))
+  await userEvent.click(await screen.findByText('File tools'))
+  await userEvent.click(await screen.findByRole('button',{name:'Select files'}))
   const checkbox = await screen.findByRole('checkbox', {name: 'Select movie.mkv'})
   expect(screen.getByText('Preview actions')).toBeDisabled()
   await userEvent.click(checkbox)
@@ -219,7 +245,8 @@ it('only reads file contents for duplicate checks after an explicit action', asy
   const hash = vi.spyOn(mediaApi, 'hash').mockResolvedValue({data: {id: 13}} as never)
   vi.spyOn(mediaApi, 'storage').mockResolvedValue({data: {candidates: 2, bytes: 2048, items: []}} as never)
   renderWithClient(<MemoryRouter><FilesPage /></MemoryRouter>)
-  await userEvent.click(await screen.findByText('Storage'))
+  await userEvent.click(await screen.findByText('File tools'))
+  await userEvent.click(await screen.findByRole('button',{name:'Find duplicates'}))
   expect(await screen.findByText(/2 same-size candidates/)).toBeVisible()
   expect(hash).not.toHaveBeenCalled()
   await userEvent.selectOptions(screen.getByLabelText('Read limit'), '16')
@@ -287,4 +314,77 @@ it('clears incompatible anime and failed scan filters in either direction', asyn
   await user.selectOptions(tracks, 'sub_unknown')
   expect(category).toHaveValue('')
   expect(screen.getByRole('combobox', { name: 'Issue status' })).toHaveValue('')
+})
+
+it('leaves a focused file for a catalog search, retains the query and recovers the Jobs link on Back', async () => {
+  const user = userEvent.setup()
+  vi.mocked(mediaApi.getFiles).mockImplementation(async filters => ({data:{items: [
+    filters?.file_id ? mediaFile : {...mediaFile, id:4, filename:'Next.mkv'},
+  ],total:1,pages:1}} as never))
+  renderWithClient(<MemoryRouter initialEntries={[{pathname:'/files',search:'?file_id=1&expanded=1&page=4&media_type=anime',
+    state:{jobs:'/jobs?job=4&scan=4&filter=new'}}]}><Location /><FilesPage /></MemoryRouter>)
+  expect(await screen.findByRole('heading',{name:'movie.mkv'})).toBeVisible()
+  expect(screen.queryByText('Find duplicates')).toBeNull()
+  expect(screen.queryByText('Select files')).toBeNull()
+  await user.type(screen.getByLabelText('Search files'),'Next')
+  expect(screen.getByText('Back to Jobs')).toHaveAttribute('href','/jobs?job=4&scan=4&filter=new')
+  await user.click(screen.getByText('Search all files'))
+  expect(await screen.findByRole('button',{name:'Audio details for Next.mkv'})).toBeVisible()
+  expect(screen.getByLabelText('Current URL')).toHaveTextContent('/files?search=Next')
+  await waitFor(() => expect(mediaApi.getFiles).toHaveBeenLastCalledWith(expect.objectContaining({page:1,file_id:undefined,search:'Next'})))
+  await user.click(screen.getByText('Browser back'))
+  expect(await screen.findByRole('heading',{name:'movie.mkv'})).toBeVisible()
+  expect(screen.getByLabelText('Search files')).toHaveValue('Next')
+  expect(screen.getByText('Back to Jobs')).toHaveAttribute('href','/jobs?job=4&scan=4&filter=new')
+})
+
+it('explains vanished files separately from empty filtered lists', async () => {
+  vi.mocked(mediaApi.getFiles).mockResolvedValue({data:{items:[],total:0,pages:1}} as never)
+  renderWithClient(<MemoryRouter initialEntries={['/files?file_id=5']}><FilesPage /></MemoryRouter>)
+  expect(await screen.findByText(/no longer available in your catalog/)).toBeVisible()
+  expect(screen.queryByText('No files found')).toBeNull()
+})
+
+it('resolves conflicts in a saved link and removes individual filters without clearing search', async () => {
+  setupSettings()
+  const user = userEvent.setup()
+  renderWithClient(<MemoryRouter initialEntries={['/files?has_issues=false&issue_category=missing_english&language=spa&location_id=1&search=First']}><FilesPage /></MemoryRouter>)
+  expect(await screen.findByRole('button',{name:'Remove filter Movies'})).toBeVisible()
+  expect(screen.getByText(/This filter requires an issue/)).toBeVisible()
+  expect(mediaApi.getFiles).toHaveBeenLastCalledWith(expect.objectContaining({language:'es',search:'First',has_issues:true}))
+  await user.click(screen.getByText('Show clear files'))
+  await user.click(screen.getByRole('button',{name:'Remove filter Audio · Spanish (ES)'}))
+  expect(screen.getByLabelText('Search files')).toHaveValue('First')
+  await waitFor(() => expect(mediaApi.getFiles).toHaveBeenLastCalledWith(expect.objectContaining({
+    language:undefined,search:'First',has_issues:false,issue_category:undefined,location_id:1,
+  })))
+})
+
+it('names the matched title and season number on a saved dub drill-down instead of showing internal IDs', async () => {
+  vi.spyOn(mediaApi,'getShow').mockResolvedValue({data:{id:25, title:'Stone Garden', seasons:[{id:16,season_number:2}]}} as never)
+  renderWithClient(<MemoryRouter initialEntries={['/files?show_id=25&season_id=16&coverage_kind=follow&coverage_language=en&coverage_status=missing']}><FilesPage /></MemoryRouter>)
+  expect(await screen.findByRole('button',{name:'Remove filter Stone Garden'})).toBeVisible()
+  expect(screen.getByRole('button',{name:'Remove filter Season 2'})).toBeVisible()
+  expect(screen.getByText('Optional audio · English · missing')).toBeVisible()
+  expect(mediaApi.getFiles).toHaveBeenCalledWith(expect.objectContaining({show_id:25,season_id:16}))
+})
+
+it.each(['audio', 'follow'])('clears the subtitle-only status when selecting %s coverage', async kind => {
+  const user = userEvent.setup()
+  vi.spyOn(mediaApi, 'getStats').mockResolvedValue({data:{coverage:[
+    {kind:'subtitle',language:'en'}, {kind,language:'ja'},
+  ]}} as never)
+  vi.spyOn(mediaApi,'views').mockResolvedValue({data:[]} as never)
+  vi.spyOn(scanApi,'getLocations').mockResolvedValue({data:[]} as never)
+  renderWithClient(<MemoryRouter initialEntries={['/files?coverage_kind=subtitle&coverage_language=en&coverage_status=unchecked']}>
+    <Location /><FilesPage /></MemoryRouter>)
+  await user.click(await screen.findByText(/More filters & saved views/))
+  await waitFor(() => expect(screen.getByLabelText('Language coverage')).toHaveValue('subtitle-en'))
+  expect(screen.getByLabelText('Availability')).toHaveValue('unchecked')
+  await user.selectOptions(screen.getByLabelText('Language coverage'), kind + '-ja')
+  expect(screen.getByLabelText('Availability')).toHaveValue('')
+  expect(screen.getByLabelText('Current URL')).not.toHaveTextContent('coverage_status')
+  expect(mediaApi.getFiles).toHaveBeenLastCalledWith(expect.objectContaining({
+    coverage_kind:kind,coverage_language:'ja',coverage_status:undefined,
+  }))
 })

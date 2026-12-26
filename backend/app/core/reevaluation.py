@@ -1,14 +1,16 @@
 """Evaluate saved audio evidence only. Never inspect, probe, or edit media."""
 
 import asyncio
+import hashlib
+import json
 import sqlite3
 
 from sqlalchemy import and_, func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import selectinload
 
-from app.core.analyzer import ANALYSIS_VERSION
-from app.core.issue_catalog import apply_evaluation
+from app.core.analyzer import ANALYSIS_VERSION, FAILED_ANALYSIS
+from app.core.issue_catalog import apply_evaluation, evaluate_evidence
 from app.core.job_context import current_job
 from app.core.policy_revision import evaluation_policy, evaluation_revision
 from app.core.preference_engine import AudioPreferences, EVALUATION_VERSION
@@ -22,27 +24,62 @@ from app.models.schemas import EvaluationStatus
 BATCH_SIZE = 200
 
 
+def policy_key(preferences, viewing=None):
+    if not viewing:
+        return evaluation_revision(preferences)
+    return hashlib.sha256(json.dumps({"viewing": viewing, "version": EVALUATION_VERSION},
+                                     sort_keys=True).encode()).hexdigest()
+
+
 def reevaluation_payload(settings):
+    viewing = settings.viewing_rules.model_dump() if settings.viewing_rules else None
     return {"policy": evaluation_policy(settings.audio_preferences),
-            "policy_revision": evaluation_revision(settings.audio_preferences)}
+            **({"viewing": viewing} if viewing else {}),
+            "policy_revision": policy_key(settings.audio_preferences, viewing)}
+
+
+async def preview_rules(db, user_id, proposed):
+    """Only read cached evidence. Count files, not individual reasons."""
+    settings = await load_user_settings(db, user_id)
+    settings.viewing_rules = proposed
+    policies = await load_policies(db, user_id, settings)
+    counts = dict(total=0, before=0, after=0, newly_flagged=0, cleared=0, needs_scan=0)
+    files = await db.stream_scalars(select(MediaFile).where(MediaFile.user_id == user_id).options(
+        selectinload(MediaFile.audio_tracks), selectinload(MediaFile.show)).execution_options(yield_per=BATCH_SIZE))
+    async for file in files:
+        counts["total"] += 1
+        anime = bool(file.show and file.show.is_anime)
+        engine = policies.for_file(file)
+        before = file.has_issues or file.analysis_version == FAILED_ANALYSIS
+        after = before
+        if file.analysis_version == ANALYSIS_VERSION:
+            issues, _, _, _ = evaluate_evidence(file, engine, [track_evidence(t) for t in file.audio_tracks], anime)
+            after = bool(issues)
+        if file.analysis_version != ANALYSIS_VERSION or engine.needs_inventory(file, anime):
+            counts["needs_scan"] += 1
+        counts["before"] += int(before)
+        counts["after"] += int(after)
+        counts["newly_flagged"] += int(after and not before)
+        counts["cleared"] += int(before and not after)
+    return counts
 
 
 async def evaluation_status(db, user_id, settings=None):
     settings = settings or await load_user_settings(db, user_id)
-    revision = evaluation_revision(settings.audio_preferences)
+    revision = reevaluation_payload(settings)["policy_revision"]
     policies = await load_policies(db, user_id, settings)
-    if policies.shows or policies.folders:
+    if policies.shows or policies.folders or settings.viewing_rules:
         # A narrow cursor avoids loading ORM graphs or generating an unbounded SQL CASE.
         total = available = fresh = 0
         rows = await db.stream(select(MediaFile.file_path, MediaFile.show_id, MediaFile.analysis_version,
             MediaFile.issue_policy_revision, MediaFile.issue_evaluation_version, MediaFile.english_subtitles,
-            MediaFile.subtitle_tracks.is_(None).label("unchecked"), Show.is_anime)
+            MediaFile.subtitle_tracks.is_(None).label("unchecked"), Show.is_anime, Show.media_type)
             .outerjoin(Show, and_(Show.id == MediaFile.show_id, Show.user_id == user_id))
             .where(MediaFile.user_id == user_id).execution_options(yield_per=500))
         async for row in rows:
             total += 1
-            policy = policies.resolve(row.file_path, row.show_id)
-            subtitles = policy.required_subtitles(row.is_anime)
+            policy = policies.resolve(row.file_path, row.show_id, row.media_type)
+            subtitles = policy.checked_subtitles(row.is_anime)
             if row.analysis_version != ANALYSIS_VERSION or (subtitles and (
                     row.unchecked or ("en" in subtitles and row.english_subtitles is None))):
                 continue
@@ -67,7 +104,7 @@ async def evaluation_status(db, user_id, settings=None):
 
 async def reevaluate_catalog(user_id, payload, save_progress):
     preferences = AudioPreferences(**payload["policy"])
-    revision = evaluation_revision(preferences)
+    revision = policy_key(preferences, payload.get("viewing"))
     if revision != payload["policy_revision"]:
         raise ValueError("Invalid policy revision in reevaluation job")
     async with async_session_maker() as db:
@@ -86,7 +123,7 @@ async def reevaluate_catalog(user_id, payload, save_progress):
             try:
                 async with async_session_maker() as db:
                     settings = await load_user_settings(db, user_id)
-                    if evaluation_revision(settings.audio_preferences) != revision:
+                    if reevaluation_payload(settings)["policy_revision"] != revision:
                         outcome = "superseded"
                         break
                     policies = await load_policies(db, user_id, settings)
@@ -103,7 +140,7 @@ async def reevaluate_catalog(user_id, payload, save_progress):
                             batch["needs_scan"] += 1
                             continue
                         anime = bool(media_file.show and media_file.show.is_anime)
-                        engine = policies.resolve(media_file.file_path, media_file.show_id)
+                        engine = policies.for_file(media_file)
                         current = (media_file.issue_policy_revision == engine.revision
                                    and media_file.issue_evaluation_version == EVALUATION_VERSION)
                         if not current:
@@ -132,4 +169,6 @@ async def reevaluate_catalog(user_id, payload, save_progress):
                else f"Cached audio reevaluation {outcome}. No media files were read or edited.")
     if counts["needs_scan"]:
         message += f" {counts['needs_scan']} files need a physical scan because cached analysis is unavailable."
+    if "viewing" in payload:
+        counts["rule"] = payload["viewing"]["account"]["name"]
     return {**counts, "message": message}, outcome

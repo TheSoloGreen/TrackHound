@@ -7,10 +7,10 @@ from app.core.analyzer import normalize_language, infer_language_from_title
 from app.core.audio_roles import audio_role
 
 
-def dub_status(tracks):
+def dub_status(tracks, language="en"):
     languages = {normalize_language(t.get("language") or t.get("language_raw"))
                  for t in tracks if audio_role(t) == "main"}
-    if "en" in languages:
+    if language in languages:
         return "available"
     return "unknown" if not languages or None in languages else "missing"
 

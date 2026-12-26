@@ -1,6 +1,7 @@
 """Upgrade actual historical schemas on both supported database engines."""
 
 from datetime import datetime
+import json
 import os
 from pathlib import Path
 import shutil
@@ -87,7 +88,7 @@ async def seed_legacy(engine, version):
 
 async def assert_upgraded(engine):
     async with engine.connect() as connection:
-        assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == "0025_manager_settings"
+        assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == "0026_viewing_rules"
         diffs = await connection.run_sync(lambda sync: compare_metadata(MigrationContext.configure(sync), Base.metadata))
         assert diffs == []
         if connection.dialect.name == "sqlite":
@@ -140,7 +141,8 @@ async def test_historical_upgrade_preserves_rows_and_matches_models(database, ve
         assert tuple(row) == (1, 1, 1, 100)
         assert await connection.scalar(text("SELECT media_type FROM scan_locations")) == "anime"
         assert await connection.scalar(text("SELECT title FROM audio_tracks")) == "Original audio"
-        assert await connection.scalar(text("SELECT COUNT(*) FROM user_preferences")) == 1
+        assert sorted((await connection.execute(text("SELECT key, value FROM user_preferences"))).all()) == [
+            ("audio_preferences", '{"require_japanese_anime":true}'), ("viewing_setup", "true")]
     await upgrade_database(database)
     await assert_upgraded(database)
 
@@ -149,6 +151,49 @@ async def test_historical_upgrade_preserves_rows_and_matches_models(database, ve
 async def test_fresh_upgrade_matches_models(database):
     await upgrade_database(database)
     await assert_upgraded(database)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revision", ["0023_catalog_backups", "0025_manager_settings"])
+async def test_upgrade_preserves_sub_first_saved_views_and_assignments(database, revision):
+    """Start at the v1.0.0 or v1.4.2 schema, with no v1.5 columns in use."""
+    from app.api.media import review_views
+    from app.core.profiles import load_policies
+    from app.core.user_settings import load_user_settings
+    from app.models.entities import ReviewProfile, ProfileAssignment, UserPreference, ScanLocation, Job
+
+    await seed_legacy(database, "current")
+    await upgrade_database(database, revision)
+    sessions = async_sessionmaker(database, expire_on_commit=False)
+    sub_first = dict(require_japanese_anime=True, require_english_subtitles_anime=True,
+        require_dual_audio_anime=False, check_default_track=True, audio_track_keep_languages=["en", "ja", "und"])
+    async with sessions() as db:
+        preferences = await db.scalar(select(UserPreference).where(UserPreference.key == "audio_preferences"))
+        uid = preferences.user_id
+        preferences.value = json.dumps(sub_first)
+        folder = await db.scalar(select(ScanLocation.id))
+        view = UserPreference(user_id=uid, key="review-view/dubs", value=json.dumps({
+            "name": "Dub watch", "filters": {"media_type": "anime", "anime_filter": "dub_missing", "location_id": folder}}))
+        profile = ReviewProfile(user_id=uid, rules={"name":"Keep both", "required_audio":["en", "ja"]})
+        db.add_all([view, profile])
+        await db.flush()
+        db.add(ProfileAssignment(profile_id=profile.id, location_id=folder))
+        await db.commit()
+    await upgrade_database(database)
+    await upgrade_database(database)
+    async with sessions() as db:
+        settings = await load_user_settings(db, uid)
+        assert settings.setup_complete and settings.viewing_rules is None
+        assert all(getattr(settings.audio_preferences, k) == v for k, v in sub_first.items())
+        saved, = await review_views(await db.get(User, uid), db)
+        assert saved["id"] == view.id and saved["filters"]["anime_filter"] == "dub_missing"
+        assert saved["filters"]["location_id"] == folder
+        policies = await load_policies(db, uid)
+        assert policies.default.required_languages(True) == {"ja"}
+        assert policies.default.required_subtitles(True) == ["en"]
+        assert policies.default.snapshot(True)["follow_audio"] == ["en"]
+        assert policies.resolve("/media/anime/episode.mkv", None).required_languages(True) == {"ja", "en"}
+        assert not await db.scalar(select(Job.id))
 
 
 @pytest.mark.asyncio

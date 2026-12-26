@@ -62,6 +62,9 @@ it.each(['library', 'files'])('pastes complete %s searches while preserving filt
   })
   if (page === 'files') {
     await user.click(screen.getByRole('button', { name: 'Clear filters' }))
+    await waitFor(() => expect(window.location.search).toEqual('?' + new URLSearchParams({ search: '日本語 11eyes' })))
+    expect(input).toHaveValue('日本語 11eyes')
+    await user.click(screen.getByRole('button', { name: 'Clear search' }))
     await waitFor(() => expect(input).toHaveValue(''))
   }
 })

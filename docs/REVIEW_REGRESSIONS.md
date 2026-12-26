@@ -1,5 +1,42 @@
 # Library review regression checks
 
+## 1.5.0 viewing and usability checks
+
+Use a disposable catalog with generated fixtures, no personal media and no external services. Start with read-only media and writes disabled. Exercise SQLite and PostgreSQL. Compare file totals across Overview, Files, a saved filter and a JSON export. A single file can have several review reasons. Use Jobs for changes since the previous scan.
+
+| Scenario | Input | Expected result |
+| --- | --- | --- |
+| Fresh movie library | Choose Inventory only or skip setup, add a folder and scan | Setup is optional. Inventory only accepts known dialogue in any language. Missing audio, failed probes and unknown speech remain visible. No empty anime panels. |
+| Spanish audio, French subtitles | Two movies with Spanish dialogue, one with French dialogue subtitles, the other with French signs only | One subtitle issue. Adding an English commentary track cannot clear it. Mark a default mismatch as information and verify the review count stays at one. |
+| Bilingual TV | A single season with Spanish only, English only and both | Accepting either language flags none. Requiring both flags the first two. Preview shows the change before saving. The only season opens automatically. |
+| Subtitles first | Japanese dialogue with English dialogue subtitles, seasons with full, partial, absent and untagged English audio | Missing optional English alone is clean. Verify the four groups and matching episode links. Replace a known missing example with a dual-audio fixture. Only that scan reports added English. Rechecking rules never reports an arrival. |
+| Optional languages | Follow Spanish on movies and shows, then follow a language already present | Counts reconcile with Files. A change from unknown or previously unchecked to available adds no notification. Only required audio can enter a replacement proposal under new rules. |
+| Conflicting rules | Assign a title, nested folders and a media type with different languages | Check title, nearest folder, media type and account precedence. Compare saved and pending rules. Recheck cached data with the source offline. Missing inventory must still ask for a scan. |
+| Upgrade | Restore isolated 1.0.0 and 1.4.2 databases with Sub first, saved views and a profile | Skip onboarding automatically. Verify stored preferences, assignments, English links, scan totals and saved filters. Rehearse rollback with the matching old image and catalog. |
+| Two accounts | Use distinct owners of catalog rows and a non-owner session | Cross-account views, histories and preferences stay separate. The ordinary account cannot change login, previews or manager policy. Saving viewing rules queues only a cached check. No pruning, media writes, schedule or network request. |
+
+Keep the native edit suite separate. Use only generated writable MKVs in a disposable test environment with independent originals. Check unchanged defaults, tag-only, default-only and combined edits, explicit suggestions, default loss, stale plans, interruption, checksum failure, missing parent folders and protected move errors. Verify restore and cleanup have independent confirmations. Never use a real library for a failure test.
+
+### Desktop, phone and keyboard
+
+- Test at widths of 320, 375, 390, 412, 430, 767, 768, 800, 929, 930, 1024 and 1280 CSS pixels. Use a long title, a movie, TV and anime. Check title wrapping, navigation collisions, horizontal overflow, labels and touch access to full folder paths.
+- Use Tab and Shift+Tab through verification, track selection and Settings. Keep the label, focus outline and control above the mobile bar. Escape and Cancel must return focus to the original manager button without saving.
+- Filter a long season to a flagged finale, open its file, then return. Repeat from an expanded scan and a dub season. Verify search, page, filter, scroll and focus. When an item disappears, show a useful return point. Switching main sections should start at the heading.
+- Check a warning-only scan, a failed scan and expired results. Follow a new issue to its file and resolve it in the test catalog. Confirm the original scan still shows the finding alongside the current status.
+
+### Opt-in first-use study
+
+Before wider promotion, invite a small group of consenting first-time users for short individual sessions, split between desktop and phone. Include a keyboard user and a multilingual household. Provide only a private demo and synthetic fixtures. Ask participants to think aloud. Do not collect telemetry, credentials, real library data or recordings.
+
+1. Set up the sample library and find the first scan without connecting a service.
+2. Explain a flagged file, which rule produced it and what can be verified from tags.
+3. Follow a preferred dub, find a missing episode and explain whether this will request a download.
+4. Change a requirement, predict its effect, preview it, then return to the same episode. Explain which steps could change a real file.
+
+Record device class, task, outcome (independent, prompted or blocked), time, point of confusion and suggested wording under an anonymous participant number. Stop if the user believes an unintended write or deletion is about to happen. Block wider promotion for any unsafe misunderstanding, access failure or task that cannot be completed. File reproducible issues and retest fixes before inviting more participants.
+
+Report only sanitized steps, expected and actual behavior, browser version, build and an invented example through [GitHub Issues](https://github.com/TheSoloGreen/TrackHound/issues/new). Remove titles, folder and server names, cookies, account identifiers, addresses, API keys, tokens and screenshots containing them. Do not attach media, databases, full logs or configuration. The study is a plan. No invitations or data collection are part of the release.
+
 ## 1.4.2 remote share and queue checks
 
 1. On a disposable two-track MKV, remove the first track and make the second

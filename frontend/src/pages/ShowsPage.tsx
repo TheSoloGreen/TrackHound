@@ -80,7 +80,7 @@ export default function ShowsPage() {
       {/* Header */}
       <div>
         <div className="flex items-baseline gap-3"><h1>Library</h1>
-          {data && <span className="text-gray-500">{data.total.toLocaleString()} titles</span>}
+          {data && <span className="text-gray-500">{data.total.toLocaleString()} {data.total === 1 ? 'title' : 'titles'}</span>}
         </div>
       </div>
 
@@ -153,17 +153,17 @@ export default function ShowsPage() {
           <div className="divide-y divide-gray-200 dark:divide-gray-700">
             {data?.items.map((show) => {
               const badge = MEDIA_TYPE_BADGE[show.media_type] || MEDIA_TYPE_BADGE.tv
-              const posterFallback = <div className="w-16 h-24 bg-gray-200 dark:bg-gray-700 rounded-lg flex items-center justify-center">
+              const posterFallback = <div aria-hidden="true" className="w-16 h-24 bg-gray-200 dark:bg-gray-700 rounded-lg flex items-center justify-center">
                 <span className="text-2xl font-bold text-gray-400">{show.title[0]}</span>
               </div>
               return (
                 <Link
-                  key={show.id}
+                  key={show.id} data-return-id={'show-' + show.id}
                   to={`/library/${show.id}${location.search}`}
                   className="flex items-center gap-3 sm:gap-4 p-3 sm:p-4 hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors"
                 >
                   {show.thumb_url ? (
-                    <ShowArtwork id={show.id} alt={show.title} fallback={posterFallback} />
+                    <ShowArtwork id={show.id} alt="" fallback={posterFallback} />
                   ) : posterFallback}
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2">

@@ -68,7 +68,7 @@ async def verify(file_id: int, track_index: int, request: VerifyLanguage, user: 
         raise HTTPException(409, "The verification has changed. Refresh before reviewing again.")
     await asyncio.to_thread(require_unchanged, file)
     review_language(file, track, request.language, user.id)
-    policy = (await load_policies(db, user.id)).resolve(file.file_path, file.show_id)
+    policy = (await load_policies(db, user.id)).for_file(file)
     apply_evaluation(file, policy, [track_evidence(t) for t in file.audio_tracks], bool(file.show and file.show.is_anime))
     await db.flush()
     return _build_media_file_response(file)

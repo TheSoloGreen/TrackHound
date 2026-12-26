@@ -1,5 +1,5 @@
 import axios from 'axios'
-import type { PlexChoice, BatchPlan, BatchSelection, FileFilters, SavedView, ProfileRules, ReviewProfile } from '../types'
+import type { ViewingRules, RulePreview, UserSettings, PlexChoice, BatchPlan, BatchSelection, FileFilters, SavedView, ProfileRules, ReviewProfile } from '../types'
 
 export type ManagerServer = { host: string; port: number; ssl: boolean; url_base: string; api_key?: string }
 export type ManagerMapping = { root: string; location_id: number }
@@ -55,12 +55,14 @@ export const authApi = {
 
 // Scan API
 export const jobsApi = {
-  changes: (id: number, state: string, offset: number) => api.get('/api/jobs/' + id + '/changes', { params: { state, offset } }),
-  history: (offset: number, job_id?: number) => api.get('/api/jobs/edits/history', { params: { offset, job_id } }),
+  changes: (id: number, state: string, offset: number, language?: string) => api.get('/api/jobs/' + id + '/changes', { params: { state, offset, language } }),
+  history: (offset: number, job_id?: number, edit_id?: number, file_id?: number) =>
+    api.get('/api/jobs/edits/history', { params: { offset, job_id, edit_id, file_id } }),
+  availability: (id: number) => api.get('/api/jobs/edits/' + id + '/availability'),
   review: (id: number) => api.get('/api/jobs/edits/' + id + '/review'),
   deleteBackup: (id: number, key: string) => api.post('/api/jobs/edits/' + id + '/delete-backup', { key, confirm_delete: true }),
   restore: (id: number, key: string) => api.post('/api/jobs/edits/' + id + '/restore', { key, confirm: true }),
-  list: (offset = 0) => api.get('/api/jobs', { params: { offset, limit: 50 } }),
+  list: (offset = 0, search?: string, attention?: boolean, job_id?: number) => api.get('/api/jobs', { params: { offset, limit: 50, search, attention, job_id } }),
   get: (id: number) => api.get(`/api/jobs/${id}`),
   cancel: (id: number) => api.post(`/api/jobs/${id}/cancel`),
 }
@@ -80,6 +82,8 @@ export const scanApi = {
 
 // Media API
 export const mediaApi = {
+  dubs: (params: {language: string; legacy_anime?: boolean; status?: string; search?: string; page?: number}) =>
+    api.get('/api/media/dubs', {params}),
   storage: (offset: number) => api.get('/api/media/storage', { params: { offset } }),
   hash: (rate: number) => api.post<{id: number}>('/api/media/storage/hash', {confirm: true, rate}),
   batchPlan: (selection: BatchSelection) => api.post<BatchPlan>('/api/media/batch/plan', selection),
@@ -112,11 +116,11 @@ export const mediaApi = {
   resetFiles: () => api.delete('/api/media/files'),
   getFile: (id: number) => api.get(`/api/media/files/${id}`),
   updateDefaultAudio: (id: number, data: { track_index: number; expected_last_scanned: string }) =>
-    api.post(`/api/media/files/${id}/default-audio`, data),
+    api.post<{id: number}>(`/api/media/files/${id}/default-audio`, data),
   removeAudioTracks: (
     id: number,
     data: { default_track_index?: number; write_languages?: Record<number, string>; keep_track_indices?: number[]; keep_languages?: string[]; keep_backup?: boolean; expected_last_scanned?: string; acknowledge_policy_warnings?: boolean; expected_policy_revision?: string }
-  ) => api.post(`/api/media/files/${id}/audio-tracks/remove`, data),
+  ) => api.post<{id: number}>(`/api/media/files/${id}/audio-tracks/remove`, data),
   getAudioTrackRemovalPlan: (id: number, keep_track_indices?: number[], default_track_index?: number) => api.get(`/api/media/files/${id}/audio-tracks/plan`, {
     params: { ...(keep_track_indices === undefined ? {} : { keep_track_indices, preview: true }), default_track_index }, paramsSerializer: { indexes: null },
   }),
@@ -126,6 +130,9 @@ export const mediaApi = {
 
 // Settings API
 export const settingsApi = {
+  previewViewing: (rules: ViewingRules) => api.post<RulePreview>('/api/settings/viewing/preview', rules),
+  saveViewing: (rules: ViewingRules) => api.put<UserSettings>('/api/settings/viewing', rules),
+  skipSetup: () => api.post('/api/settings/viewing/skip'),
   diagnostics: () => api.get('/api/settings/maintenance/diagnostics'),
   backups: () => api.get('/api/settings/maintenance/backups'),
   saveBackups: (interval_days: number | null, retention: number) =>

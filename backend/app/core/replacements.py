@@ -86,12 +86,18 @@ def candidate_query(conn, folder, include_dubs):
 
 
 def dialogue(file):
-    return {normalize_language(t.verified_language or t.language_raw)
-            for t in file.audio_tracks if audio_role({"title": t.title}) == "main"}
+    languages = set()
+    for t in file.audio_tracks:
+        role = audio_role({"title": t.title, "language_raw": t.language_raw, "verified_language": t.verified_language})
+        if role == "music" and t.verified_language:
+            raise Skip("Review the conflicting music title and verified language first.")
+        if role == "main":
+            languages.add(normalize_language(t.verified_language or t.language_raw))
+    return languages
 
 
 def proposal(file, policies, dubs):
-    policy = policies.resolve(file.file_path, file.show_id)
+    policy = policies.for_file(file)
     anime = file.show.is_anime
     if (not file.source_identity or file.analysis_version != ANALYSIS_VERSION
             or policy.needs_inventory(file, anime)):
@@ -100,7 +106,10 @@ def proposal(file, policies, dubs):
     if not languages or None in languages:
         raise Skip("Review missing or uncertain dialogue tags first.")
     required = policy.required_languages(anime)
-    if dubs and anime and "en" not in languages:
+    # A tracked dub is information only, even on an older plan with the dub switch on.
+    if policy.any_audio and required.intersection(languages):
+        raise Skip("Existing dialogue already meets one of the accepted languages.")
+    if dubs and anime and not policy.profile and "en" not in languages:
         required = required | {"en"}
         if "ja" in languages:
             required.add("ja")
@@ -108,7 +117,8 @@ def proposal(file, policies, dubs):
     if not missing:
         raise Skip("Existing dialogue already meets the audio requirements.")
     return dict(path=file.file_path, identity=file.source_identity, policy=policy.revision, show=file.show_id,
-                required=sorted(required), missing=sorted(missing), subtitles=policy.required_subtitles(anime))
+                required=sorted(required), missing=sorted(missing), subtitles=policy.required_subtitles(anime),
+                **({"any_audio": True} if policy.any_audio else {}))
 
 
 def safe_identity(path, folder):
@@ -258,7 +268,7 @@ async def submit(db, uid, plan, conn, client, attempt, now, payload):
     attempt.searches += 1
     attempt.status, attempt.due = "searching", now + COOLDOWN
     await db.commit()
-    indexer, guid = await find_release(client, target, set(source["required"]))
+    indexer, guid = await find_release(client, target, set(source["required"]), any_audio=source.get("any_audio", False))
     if await inspect_target(client, title, conn, plan.folder, path) != target:
         raise Skip("Manager file changed during search. Rescan before requesting.")
     if await queued(client, target):
@@ -334,7 +344,10 @@ async def verify_import(db, uid, plan, conn, client, attempt, now):
     await _refresh_media_file_analysis(db, file, user, release_snapshot=False)
     if file.source_identity != imported:
         raise Skip("File changed during import verification. Waiting for a stable copy.")
-    missing = set(source["required"]) - dialogue(file)
+    imported_languages = dialogue(file)
+    missing = set(source["required"]) - imported_languages
+    if source.get("any_audio") and imported_languages.intersection(source["required"]):
+        missing.clear()
     subtitles = [lang for lang in source["subtitles"]
                  if subtitle_status(file.subtitle_tracks or [], lang) not in ("embedded", "external")]
     if file.english_subtitles in ("missing", "unknown", None) and "en" in source["subtitles"]:

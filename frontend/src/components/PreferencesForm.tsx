@@ -60,8 +60,7 @@ export default function PreferencesForm({ initialSettings, editCapabilities }: {
 
   return (
     <form onSubmit={handleSave} className="space-y-4" aria-label="Preferences">
-      {/* Audio Preferences */}
-      <section className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 p-6">
+      {!initialSettings.viewing_rules && <section className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 p-6">
         <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">
           Audio Preferences
         </h2>
@@ -256,7 +255,7 @@ export default function PreferencesForm({ initialSettings, editCapabilities }: {
             </div>
           </div>
         </div>
-      </section>
+      </section>}
 
       {/* Anime Detection */}
       <section className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 p-6">
@@ -356,7 +355,7 @@ export default function PreferencesForm({ initialSettings, editCapabilities }: {
         <p role="status" className="text-sm text-gray-600 dark:text-gray-400">
           {save.isPending ? 'Saving preferences…' : dirty ? 'Unsaved changes' : save.isSuccess ? 'Preferences saved' : 'No unsaved changes'}
         </p>
-        <p className="text-sm text-gray-600 dark:text-gray-400">Audio rules update saved results. Detection and file types apply on the next scan.</p>
+        <p className="text-sm text-gray-600 dark:text-gray-400">{!initialSettings.viewing_rules && 'Audio rules update saved results. '}Detection and file types apply on the next scan.</p>
       </div>
       {save.isError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">
         Could not save preferences. {typeof errorDetail === 'string' ? errorDetail : 'Please try again.'} Your edits have been kept.

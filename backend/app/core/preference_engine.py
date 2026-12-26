@@ -7,7 +7,7 @@ from typing import Optional
 from app.core.analyzer import normalize_language
 from app.core.audio_roles import audio_role
 
-EVALUATION_VERSION = 2
+EVALUATION_VERSION = 3
 
 
 @dataclass
@@ -33,10 +33,11 @@ class Issue:
 
 
 class PreferenceEngine:
-    def __init__(self, preferences: Optional[AudioPreferences] = None, *, profile=None, source="preferences", keep=None):
+    def __init__(self, preferences: Optional[AudioPreferences] = None, *, profile=None, source="preferences", keep=None, profile_id=None):
         self.preferences = preferences or AudioPreferences()
         self.profile = profile
         self.source = source
+        self.profile_id = profile_id
         self.keep_languages = list(keep if keep is not None else ["en", "und"])
 
     @cached_property
@@ -49,9 +50,28 @@ class PreferenceEngine:
             return self.profile.required_subtitles
         return ["en"] if is_anime and self.preferences.require_english_subtitles_anime else []
 
+    def checked_subtitles(self, is_anime):
+        return self.required_subtitles(is_anime) + (self.profile.follow_subtitles if self.profile else [])
+
     def needs_inventory(self, media, is_anime):
-        return bool(self.required_subtitles(is_anime) and (
-            media.subtitle_tracks is None or ("en" in self.required_subtitles(is_anime) and media.english_subtitles is None)))
+        subtitles = self.checked_subtitles(is_anime)
+        return bool(subtitles and (
+            media.subtitle_tracks is None or ("en" in subtitles and media.english_subtitles is None)))
+
+    @property
+    def any_audio(self):
+        return bool(self.profile and self.profile.audio_match == "any" and self.profile.required_audio)
+
+    def snapshot(self, is_anime):
+        if self.profile:
+            return dict(source=self.source, **self.profile.model_dump())
+        return dict(source="preferences", name="Account preferences",
+                    required_audio=sorted(self.required_languages(is_anime)), audio_match="all",
+                    required_subtitles=self.required_subtitles(is_anime),
+                    follow_audio=["en"] if is_anime and "en" not in self.required_languages(True) else [],
+                    check_default=self.preferences.check_default_track,
+                    preferred_codecs=self.preferences.preferred_codecs,
+                    default_language=None if is_anime else "en", anime=bool(is_anime))
 
     def required_languages(self, is_anime: bool = False) -> set[str]:
         if self.profile:
@@ -66,7 +86,7 @@ class PreferenceEngine:
     def evaluate(self, audio_tracks: list[dict], is_anime: bool = False) -> list[str]:
         return [issue.message for issue in self.evaluate_detailed(audio_tracks, is_anime)]
 
-    def evaluate_detailed(self, audio_tracks: list[dict], is_anime: bool = False) -> list[Issue]:
+    def evaluate_detailed(self, audio_tracks: list[dict], is_anime: bool = False, *, information=None) -> list[Issue]:
         if not audio_tracks:
             return [Issue("error", "NO_AUDIO", "No audio tracks found")]
         issues: list[Issue] = []
@@ -93,9 +113,23 @@ class PreferenceEngine:
                                     [t for t in audio_tracks if normalize_language(t.get("language")) == language])}))
 
         if self.profile:
-            for language in self.profile.required_audio:
-                code = {"en": "MISSING_ENGLISH", "ja": "MISSING_JAPANESE"}.get(language, "MISSING_AUDIO_" + language.upper())
-                missing(language, code, f"Missing {language.upper()} main audio")
+            if self.any_audio and len(self.profile.required_audio) > 1:
+                if not languages.intersection(self.profile.required_audio):
+                    options = ", ".join(self.profile.required_audio).upper()
+                    issues.append(Issue("error", "MISSING_AUDIO_ANY",
+                        f"Need main audio in one of {options}" + (". Verify untagged audio." if unknown else ""),
+                        {"languages": self.profile.required_audio, "needs_language_review": unknown,
+                         "main_audio_required": True, "track_indices": indices(unknown_tracks)}))
+            else:
+                for language in self.profile.required_audio:
+                    code = {"en": "MISSING_ENGLISH", "ja": "MISSING_JAPANESE"}.get(language, "MISSING_AUDIO_" + language.upper())
+                    missing(language, code, f"Missing {language.upper()} main audio")
+            if self.profile.supplemental != "off":
+                other = [t for t in audio_tracks if audio_role(t) != "main"
+                         and not (audio_role(t) == "commentary" and self.profile.commentary == "review")]
+                if other:
+                    issues.append(Issue("warning", "SUPPLEMENTAL_AUDIO", "Supplementary tracks present",
+                                        {"track_indices": indices(other)}))
             if self.profile.min_channels and not any(int(t.get("channels") or 0) >= self.profile.min_channels for t in main):
                 issues.append(Issue("warning", "LOW_CHANNEL_COUNT", f"No main track with at least {self.profile.min_channels} channels"))
             if self.profile.commentary == "review" and any(audio_role(t) == "commentary" for t in audio_tracks):
@@ -148,6 +182,17 @@ class PreferenceEngine:
                 issues.append(Issue("warning", "NO_PREFERRED_CODEC",
                                     f"No preferred audio codec found (has: {', '.join(sorted(codecs)) or 'unknown'})",
                                     {"available": sorted(codecs), "preferred": sorted(preferred)}))
+        if self.profile:
+            info_codes = set()
+            if self.profile.default_info:
+                info_codes.update({"NO_DEFAULT", "MULTIPLE_DEFAULTS", "SPECIAL_DEFAULT", "WRONG_DEFAULT"})
+            if self.profile.quality_info:
+                info_codes.update({"LOW_CHANNEL_COUNT", "NO_PREFERRED_CODEC"})
+            if self.profile.supplemental == "info":
+                info_codes.add("SUPPLEMENTAL_AUDIO")
+            if information is not None:
+                information.extend(dict(issue.to_dict(), severity="info") for issue in issues if issue.code in info_codes)
+            issues = [issue for issue in issues if issue.code not in info_codes]
         return issues
 
     def get_summary(self, audio_tracks: list[dict], is_anime: bool = False) -> dict:

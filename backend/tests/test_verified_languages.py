@@ -111,3 +111,29 @@ def test_tag_preview_refuses_to_invalidate_another_verified_track(monkeypatch):
     file = SimpleNamespace(file_path="fixture.mkv", language_reviews=[dict(status="active", index=1)])
     with pytest.raises(HTTPException, match="another verified track"):
         language_edit.preview(file, SimpleNamespace(track_index=0, verified_language="en"))
+
+
+@pytest.mark.asyncio
+async def test_listening_decision_can_correct_zxx_until_cleared(queue, monkeypatch):
+    monkeypatch.setattr(scanner.AudioAnalyzer, "analyze", lambda self, path: {"audio_tracks": [
+        dict(index=0, language="ja", language_raw="jpn", is_default=True),
+        dict(index=1, language=None, language_raw="zxx", is_default=False)]})
+    file, decision = await scanned(queue)
+    original = queue.source.read_bytes()
+    url = file + "/tracks/1/verification"
+    before = (await queue.client.get(file)).json()
+    assert before["dub_status"] == "missing" and before["audio_tracks"][1]["role"] == "music"
+    decision["language"] = "en"
+    reviewed = (await queue.client.put(url, json=decision)).json()
+    assert (await queue.client.post(file + "/rescan")).status_code == 202
+    assert (await execute_next(queue)).status == "completed"
+    refreshed = (await queue.client.get(file)).json()
+    for data in (reviewed, refreshed):
+        assert data["dub_status"] == "available"
+        corrected = data["audio_tracks"][1]
+        assert corrected["role"] == "main" and corrected["verified_language"] == "en"
+        assert corrected["language_raw"] == "zxx"
+    clear = dict(decision, previous="en", language=None, expected_last_scanned=refreshed["last_scanned"])
+    cleared = (await queue.client.put(url, json=clear)).json()
+    assert cleared["dub_status"] == "missing" and cleared["audio_tracks"][1]["role"] == "music"
+    assert queue.source.read_bytes() == original
