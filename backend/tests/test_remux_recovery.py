@@ -202,6 +202,29 @@ def test_same_size_rewrite_before_first_hash_read_aborts(remux, monkeypatch):
     assert source.read_bytes() == b"original" and not backup.exists()
 
 
+def test_rewrite_hidden_by_identical_timestamp_is_rejected_before_publication(remux, monkeypatch):
+    source, backup, command = remux
+    digest = audio_fixer._digest
+    reads = []
+
+    def rewrite(stream, size):
+        result = digest(stream, size)
+        if not reads:
+            path, = source.parent.glob(".trackhound-*.mkv")
+            info = path.stat()
+            path.write_bytes(b"x" * size)
+            os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+            assert path.stat().st_mtime_ns == info.st_mtime_ns
+        reads.append(result)
+        return result
+
+    monkeypatch.setattr(audio_fixer, "_digest", rewrite)
+    with pytest.raises(audio_fixer.AudioTrackRemovalError, match="content changed"):
+        audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+    assert len(reads) == 2 and reads[0] != reads[1] and command.call_count == 1
+    assert source.read_bytes() == b"original" and not backup.exists()
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux anonymous verification file")
 @pytest.mark.parametrize("operation", ["removal", "default"])
 def test_initial_hash_mtime_requires_independent_edit_and_stable_read(remux, monkeypatch, caplog, operation):
@@ -257,6 +280,7 @@ def test_initial_hash_drift_does_not_bypass_edit_checks(remux, monkeypatch, faul
             _tick(writes[0])
             if fault == "rewrite":
                 writes[0].write_bytes(b"x" * size)
+                _tick(writes[0])  # Keep this case on the independent-edit path even on coarse clocks.
             elif fault == "size":
                 writes[0].write_bytes(b"tiny")
             elif fault == "source":
@@ -832,6 +856,94 @@ def test_portuguese_default_and_english_second_on_fixed_mode_share(tmp_path, mon
     assert audio_fixer._probe_mkv(str(flags)).defaults == (False, True)
     assert Path(result.backup_path).read_bytes() == flags.with_suffix(".mkv.bak").read_bytes() == original
     assert not list(tmp_path.glob(".trackhound-*"))
+
+
+@pytest.mark.parametrize("delta,backup_drift", [(432_294_900, False), (458_898_100, True), (0, True)])
+def test_rename_mtime_is_bound_to_both_checksums_and_journal(remux, monkeypatch, delta, backup_drift):
+    from app.core import recovery
+    source, backup, _ = remux
+    rename = Path.replace
+    saved = {}
+    reads = []
+    verify = recovery._verify_digest
+
+    def install(path, dest):
+        result = rename(path, dest)
+        assert dest == source
+        info = dest.stat()
+        os.utime(dest, ns=(info.st_atime_ns, info.st_mtime_ns + delta))
+        if backup_drift:
+            _tick(backup)
+        return result
+
+    def check(stream, digest, label):
+        reads.append(label)
+        return verify(stream, digest, label)
+
+    monkeypatch.setattr(Path, "replace", install)
+    monkeypatch.setattr(recovery, "_verify_digest", check)
+    monkeypatch.setattr(audio_fixer, "checkpoint", lambda stage, *a, **kw: saved.update({stage: kw}))
+    audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+    assert reads == ["installed output", "installed backup"]
+    assert saved["completed"]["output"] == recovery.identity(source)
+    assert saved["completed"]["backup_identity"] == recovery.identity(backup)
+    assert saved["completed"]["output"][3] - saved["replacing"]["output"][3] == delta
+    assert source.read_bytes() == b"verified remux" and backup.read_bytes() == b"original"
+
+
+@pytest.mark.parametrize("fault", ["output", "backup", "size", "linked", "swapped", "second_timestamp", "second_open", "io",
+                                   "unchanged_time_output", "unchanged_time_backup"])
+def test_rename_verification_never_accepts_unstable_files(remux, monkeypatch, caplog, fault):
+    from app.core import recovery
+    source, backup, _ = remux
+    rename, verify = Path.replace, recovery._verify_digest
+    stages = []
+    native_open = os.open
+
+    def open_file(path, flags, *args, **kwargs):
+        fd = native_open(path, flags, *args, **kwargs)
+        if fault == "second_open" and Path(path) == source and stages[-1:] == ["replacing"]:
+            _tick(source)
+        return fd
+
+    def install(path, dest):
+        result = rename(path, dest)
+        if not fault.startswith("unchanged_time"):
+            _tick(source)
+        if fault.endswith(("output", "backup")):
+            victim = source if fault.endswith("output") else backup
+            info = victim.stat()
+            victim.write_bytes(b"X" * info.st_size)
+            os.utime(victim, ns=(info.st_atime_ns, info.st_mtime_ns))
+        elif fault == "size":
+            source.write_bytes(b"short")
+        elif fault == "linked":
+            source.with_suffix(".link").hardlink_to(backup)
+        elif fault == "swapped":
+            other = source.with_suffix(".swap")
+            other.write_bytes(source.read_bytes())
+            rename(other, source)
+        return result
+
+    def check(stream, digest, label):
+        if fault == "io":
+            raise OSError(errno.EIO, "private share error")
+        verify(stream, digest, label)
+        if fault == "second_timestamp" and label == "installed backup":
+            _tick(source)
+
+    monkeypatch.setattr(Path, "replace", install)
+    monkeypatch.setattr(os, "open", open_file)
+    monkeypatch.setattr(recovery, "_verify_digest", check)
+    monkeypatch.setattr(audio_fixer, "checkpoint", lambda stage, *a, **kw: stages.append(stage))
+    with pytest.raises(audio_fixer.AudioTrackRemovalError, match="file was replaced") as error:
+        audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+    assert "private share error" not in str(error.value)
+    assert "post-replacement verification failed" in caplog.text and "expected_output=" in caplog.text
+    assert stages == ["writing", "replacing"]
+    assert source.exists() and backup.exists()
+    if not fault.endswith("backup"):
+        assert backup.read_bytes() == b"original"
 
 
 @pytest.mark.parametrize("tamper", ["output", "backup", "inode", "linked"])

@@ -14,7 +14,7 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.api import jobs as jobs_api, media, scan
@@ -115,6 +115,127 @@ async def execute_next(queue):
     await queue.manager.execute(job_id)
     async with queue.sessions() as db:
         return await db.get(Job, job_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["progress", "selection", "account", "logout", "expiry"])
+async def test_scan_commit_between_edit_preflight_and_enqueue(queue, monkeypatch, change):
+    """Exercise two real WAL connections rather than mocking the lock error."""
+    from fastapi.security import HTTPAuthorizationCredentials
+    from app.api.auth import create_access_token, _session_digest
+    from app.models.entities import RevokedSession
+    from app.models.schemas import AudioTrackRemovalRequest
+    await enqueue_scan(queue)
+    scan_job = await execute_next(queue)
+    monkeypatch.setattr(media, "get_media_edit_capabilities", lambda: MediaEditCapabilities(
+        set_default_audio=True, remove_audio_tracks=True))
+    async with queue.sessions() as request, queue.sessions() as writer:
+        if request.get_bind().dialect.name != "sqlite":
+            pytest.skip("SQLite WAL admission")
+        token = create_access_token(queue.user.id, method="password")
+        user = await get_current_user(HTTPAuthorizationCredentials(scheme="Bearer", credentials=token), request)
+        mf = await request.scalar(select(MediaFile))
+        uid, file_id, stamp = user.id, mf.id, mf.last_scanned
+        await writer.execute(update(Job).where(Job.id == scan_job.id).values(progress={"files_scanned": 1}))
+        if change == "selection":
+            await writer.execute(update(MediaFile).where(MediaFile.id == file_id).values(last_scanned=datetime(2029, 1, 1)))
+        if change == "account":
+            await writer.execute(update(User).where(User.id == uid).values(auth_version=User.auth_version + 1))
+        if change == "logout":
+            writer.add(RevokedSession(digest=_session_digest(token), expires=2_000_000_000))
+        if change == "expiry":
+            from app.api import auth
+            monkeypatch.setattr(auth, "time", SimpleNamespace(time=lambda: 4_000_000_000))
+        await writer.commit()
+        approval = AudioTrackRemovalRequest(keep_track_indices=[1], default_track_index=1,
+                                            expected_last_scanned=stamp, expected_policy_revision="reviewed")
+        if change == "progress":
+            job = await media.queue_audio_removal(file_id, approval, user, request)
+            assert job.status == "queued" and job.payload["request"] == approval.model_dump(mode="json")
+            with pytest.raises(HTTPException) as duplicate:
+                await queue.manager.enqueue(request, uid, "default_audio", {"file_id": file_id})
+            assert duplicate.value.status_code == 409
+        else:
+            with pytest.raises(HTTPException) as rejected:
+                await media.queue_audio_removal(file_id, approval, user, request)
+            assert rejected.value.status_code == (409 if change == "selection" else 401)
+    async with queue.sessions() as db:
+        assert await db.scalar(select(func.count(Job.id)).where(Job.kind == "remove_audio")) == int(change == "progress")
+        assert (await db.get(Job, scan_job.id)).progress == {"files_scanned": 1}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["reuse", "type", "disabled"])
+async def test_scan_cannot_follow_a_changed_location_during_admission(queue, monkeypatch, change):
+    from sqlalchemy import delete
+    original = queue.manager.enqueue
+    uid, lid = queue.user.id, queue.location.id
+
+    async def compete(db, *args, **kwargs):
+        async with queue.sessions() as other:
+            if change == "reuse":
+                await other.execute(delete(ScanLocation).where(ScanLocation.id == lid))
+                other.add(ScanLocation(id=lid, user_id=uid, path=str(queue.source.parent / "other"),
+                                       label="Reused", media_type=queue.location.media_type))
+            else:
+                changed = {"media_type": "anime"} if change == "type" else {"enabled": False}
+                await other.execute(update(ScanLocation).where(ScanLocation.id == lid).values(**changed))
+            await other.commit()
+        return await original(db, *args, **kwargs)
+
+    monkeypatch.setattr(queue.manager, "enqueue", compete)
+    with pytest.raises(HTTPException) as rejected:
+        await enqueue_scan(queue)
+    assert rejected.value.status_code == 409 and "Scan locations changed" in rejected.value.detail
+    assert await queue.manager.claim() is None
+
+
+@pytest.mark.asyncio
+async def test_queue_admission_preserves_flushed_writes_and_rolls_back_duplicates(queue):
+    async with queue.sessions() as db:
+        user = await db.get(User, queue.user.id)
+        user.plex_username = "saved together"
+        await db.flush()
+        await queue.manager.enqueue(db, queue.user.id, "rescan_file", {"file_id": 99})
+        await db.execute(update(User).where(User.id == queue.user.id).values(plex_username="must roll back"))
+        with pytest.raises(HTTPException) as duplicate:
+            await queue.manager.enqueue(db, queue.user.id, "rescan_file", {"file_id": 99})
+        assert duplicate.value.status_code == 409
+    async with queue.sessions() as db:
+        assert (await db.get(User, queue.user.id)).plex_username == "saved together"
+        assert await db.scalar(select(func.count(Job.id))) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("release", [True, False])
+async def test_sqlite_writer_conflict_has_bounded_admission_and_no_duplicate(queue, monkeypatch, release):
+    async with queue.sessions() as writer, queue.sessions() as request:
+        if writer.get_bind().dialect.name != "sqlite":
+            pytest.skip("SQLite busy timeout")
+        await writer.execute(update(User).where(User.id == queue.user.id).values(plex_username="busy"))
+        acquire = jobs.reserve_admission
+        attempts = []
+
+        async def reserve(db, **kw):
+            attempts.append(True)
+            if release and len(attempts) == 2:
+                await writer.rollback()
+            await acquire(db, **kw)
+
+        monkeypatch.setattr(jobs, "reserve_admission", reserve)
+        enqueue = queue.manager.enqueue(request, queue.user.id, "rescan_file", {"file_id": 99})
+        if release:
+            assert (await asyncio.wait_for(enqueue, timeout=5)).status == "queued"
+            assert len(attempts) == 2
+        else:
+            with pytest.raises(HTTPException) as error:
+                await asyncio.wait_for(enqueue, timeout=5)
+            assert len(attempts) == 4
+            assert error.value.status_code == 503 and "No job was queued" in error.value.detail
+            assert not queue.manager.wake.is_set()
+            await writer.rollback()
+        assert await request.scalar(text("PRAGMA busy_timeout")) == 30_000
+        assert await request.scalar(select(func.count(Job.id))) == int(release)
 
 
 @pytest.mark.asyncio
@@ -722,6 +843,115 @@ async def recovery_case(queue, monkeypatch):
     url = f"/api/jobs/edits/{entry.id}"
     return SimpleNamespace(backup=backup, entry=entry, media=media, review=url + "/review",
                            delete=url + "/delete-backup", restore=url + "/restore")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", [None, "order", "backup", "output", "flags", "tags", "incomplete", "missing",
+                                   "unrelated", "interrupted", "selection", "newer", "other_owner", "library",
+                                   "cancel", "cancel_persisted", "cancel_late"])
+async def test_single_file_rescan_rechecks_only_proven_legacy_install(queue, recovery_case, monkeypatch, fault):
+    from app.models.entities import EditRecord
+    from app.core.recovery import identity
+    case = recovery_case
+    original = identity(case.backup)
+    original[1] += 1_000_000  # The previous original and the independent copy were distinct files.
+    e = dict(case.entry.evidence, kept=[1], default_index=1, original=original, original_flags=[True, False],
+             languages={"1": "de"} if fault == "tags" else {})
+    e.pop("scanned")
+    request = dict(keep_track_indices=[1], default_track_index=1, keep_backup=True,
+                   expected_policy_revision="approved", expected_last_scanned=case.media.last_scanned.isoformat(),
+                   write_languages=e["languages"])
+    refresh_mtime(queue.source)
+    refresh_mtime(case.backup)
+    if fault in ("backup", "output"):
+        victim = queue.source if fault == "output" else case.backup
+        victim.write_bytes(b"X" * victim.stat().st_size)
+    elif fault == "incomplete":
+        del e["backup_sha256"]
+    elif fault == "selection":
+        request["keep_track_indices"] = [0]
+    elif fault == "flags":
+        e["default_index"] = request["default_track_index"] = 0
+    elif fault == "order":
+        e.update(kept=[0, 2], default_index=2, original_flags=[True, False, False])
+        request.update(keep_track_indices=[2, 0, 2], default_track_index=2)
+        monkeypatch.setattr(scanner.AudioAnalyzer, "analyze", lambda *_: {
+            "container": "Matroska", "audio_tracks": [
+                {"index": 0, "language": "ja", "is_default": False},
+                {"index": 1, "language": "en", "is_default": True}]})
+    elif fault == "missing":
+        case.backup.rename(case.backup.with_suffix(".retained"))
+    async with queue.sessions() as db:
+        entry = await db.get(EditRecord, case.entry.id)
+        entry.kind = "remove_audio"
+        entry.stage = "interrupted" if fault == "interrupted" else "review"
+        entry.evidence = e
+        db.add(Job(id=entry.job_id, user_id=queue.other.id if fault == "other_owner" else queue.user.id,
+                   kind=entry.kind, status="failed", finished_at=jobs.utcnow(),
+                   error="Different failure" if fault == "unrelated" else "Unexpected output. Inspect the source and backup.",
+                   payload={"file_id": case.media.id, "request": request}))
+        if fault == "newer":
+            db.add(EditRecord(user_id=queue.user.id, job_id=94, kind=entry.kind, stage="restored",
+                              path=entry.path, evidence=e))
+        await db.commit()
+    def contents():
+        return {p.name: p.read_bytes() for p in queue.source.parent.iterdir() if p.is_file()}
+    before = contents()
+    assert (await queue.client.get(case.review)).status_code == 409
+    if fault == "library":
+        await enqueue_scan(queue)
+    else:
+        queued = await queue.client.post(f"/api/media/files/{case.media.id}/rescan")
+        assert queued.status_code == 202
+    if fault in ("cancel", "cancel_persisted"):
+        from app.models import engine
+        reserve = engine.reserve_sqlite_writer
+
+        async def cancel_before_reservation(db):
+            jid = queued.json()["id"]
+            if fault == "cancel":
+                assert (await queue.client.post(f"/api/jobs/{jid}/cancel")).status_code == 200
+            else:
+                async with queue.sessions() as other:
+                    await other.execute(update(Job).where(Job.id == jid).values(cancel_requested=True))
+                    await other.commit()
+            await reserve(db)
+
+        monkeypatch.setattr(engine, "reserve_sqlite_writer", cancel_before_reservation)
+    if fault == "cancel_late":
+        save = queue.manager.save_progress
+
+        async def cancel_after_commit(*args, **kwargs):
+            response = await queue.client.post(f"/api/jobs/{queued.json()['id']}/cancel")
+            assert response.status_code == 409 and "already verified" in response.json()["detail"]
+            await save(*args, **kwargs)
+
+        monkeypatch.setattr(queue.manager, "save_progress", cancel_after_commit)
+    rescan = await execute_next(queue)
+    assert contents() == before
+    async with queue.sessions() as db:
+        record = await db.get(EditRecord, entry.id)
+        assert (await db.get(Job, entry.job_id)).status == "failed"
+        if fault not in (None, "order", "cancel_late"):
+            assert record.stage == entry.stage and record.evidence == e
+            if fault in ("cancel", "cancel_persisted"):
+                assert rescan.status == "cancelled"
+            if fault in ("missing", "output", "backup", "flags", "tags", "incomplete"):
+                assert rescan.status == "completed" and "manual review" in rescan.result["message"]
+                assert (await db.get(MediaFile, case.media.id)).source_identity == identity(queue.source)
+            assert (await queue.client.get(case.review)).status_code == 409
+            return
+        assert rescan.status == "completed", rescan.progress
+        assert record.stage == "completed" and record.evidence["scanned"]
+        assert record.evidence["reverified_by"] == rescan.id
+        assert record.evidence["output"] == identity(queue.source)
+        assert record.evidence["backup_identity"] == identity(case.backup)
+        assert (await db.get(MediaFile, case.media.id)).source_identity == identity(queue.source)
+    edit, = (await queue.client.get("/api/jobs/edits/history")).json()["items"]
+    assert edit["job"] == entry.job_id and edit["reverified_by"] == rescan.id
+    assert (await queue.client.get(case.review)).json()["delete_key"]
+    assert await queue.manager.claim() is None
+    assert case.backup.exists()
 
 
 @pytest.mark.asyncio

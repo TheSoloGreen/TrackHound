@@ -350,7 +350,7 @@ async def start_scan(
 
     job = await job_manager.enqueue(db, current_user.id, "scan", {
         "location_ids": [loc.id for loc in locations], "incremental": request.incremental,
-    })
+    }, locations={(loc.id, loc.path, loc.media_type) for loc in locations})
     return scan_status(job)
 
 

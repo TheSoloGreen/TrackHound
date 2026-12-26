@@ -78,7 +78,7 @@ export default function JobsPage() {
 
 type Edit = {
   id: number; job: number; path: string; stage: string; kind: string; created_at: string
-  flags: boolean[]; backup?: string; saved?: string; temporary?: string; verified_output: boolean
+  flags: boolean[]; backup?: string; saved?: string; temporary?: string; verified_output: boolean; reverified_by?: number
 }
 
 function EditHistory({ jobId }: { jobId?: number }) {
@@ -131,6 +131,7 @@ function EditRow({ edit }: {edit: Edit}) {
   return <article className="space-y-2 break-all border-t border-gray-300 dark:border-gray-700 pt-3">
     <h3 className="font-semibold">Job #{edit.job} · {edit.kind === 'remove_audio' ? 'Audio track edit' : edit.kind === 'language_tag' ? 'Language tag' : 'Default audio'} · {edit.stage}</h3>
     <p>{formatServerDate(edit.created_at)} · {edit.path}</p>
+    {edit.reverified_by && <p>Rescan #{edit.reverified_by} verified the edited tracks and both file checksums. The original job remains in history as failed.</p>}
     <p>Original default audio indices (zero-based): {edit.flags.flatMap((flag, i) => flag ? [i] : []).join(', ') || 'none'}</p>
     {edit.stage === 'deleted' && <p>Backup deleted. The edited file was kept.</p>}
     {edit.backup && edit.stage !== 'deleted' && <p>{edit.verified_output ? 'Recorded backup path' : 'Planned backup path (creation unconfirmed)'}: {edit.backup}</p>}

@@ -174,17 +174,23 @@ def _build_media_file_response(mf: MediaFile) -> MediaFileResponse:
 
 
 async def _refresh_media_file_analysis(db: AsyncSession, mf: MediaFile, current_user: User, *,
-                                       release_snapshot=True) -> None:
+                                       release_snapshot=True) -> str | None:
     """Re-analyze one media file and refresh audio track + issue metadata."""
     from app.core.job_context import current_job
+    from app.core.edit_recheck import pending_install, recheck_install, record_rescan
     from app.core.recovery import verify_install
+    from app.models.engine import reserve_sqlite_writer
     from app.models.entities import EditRecord
     job = current_job.get()
     entry = None
+    prior = None
+    warning = None
     if job and job.kind in ("remove_audio", "default_audio", "language_tag", "batch"):
         entry = await db.scalar(select(EditRecord).where(
             EditRecord.job_id == job.job_id, EditRecord.user_id == current_user.id,
             EditRecord.path == mf.file_path, EditRecord.stage == "completed"))
+    elif job and job.kind == "rescan_file" and job.user_id == current_user.id:
+        prior = await pending_install(db, mf, current_user.id)
     analyzer = AudioAnalyzer()
     # Worker sessions use expire_on_commit=False. Release the read snapshot
     # before probing so queue admissions cannot invalidate a SQLite WAL upgrade.
@@ -206,7 +212,6 @@ async def _refresh_media_file_analysis(db: AsyncSession, mf: MediaFile, current_
                 if file_identity(before) != file_identity(after):
                     raise AudioAnalysisError("File changed again during analysis. Preserve the backup and rescan.")
                 verified = await asyncio.to_thread(verify_install, entry, file_identity(before), file_identity(after))
-            entry.evidence = dict(verified, scanned=True)
         if file_identity(before) != file_identity(after):
             raise AudioAnalysisError("File changed during analysis. Please rescan it again.")
     except (AudioAnalysisError, OSError) as exc:
@@ -218,7 +223,32 @@ async def _refresh_media_file_analysis(db: AsyncSession, mf: MediaFile, current_
             detail=f"Analysis could not be refreshed; previous metadata was preserved. {exc}",
         ) from exc
     refreshed_tracks = refreshed_audio.get("audio_tracks", [])
-
+    sidecars = await asyncio.to_thread(sidecar_tracks, mf.file_path)
+    if prior:
+        try:
+            verified = await asyncio.to_thread(recheck_install, prior, file_identity(before), file_identity(after),
+                                               refreshed_tracks, job.job_id)
+        except HTTPException as exc:
+            if exc.status_code != 409:
+                raise
+            # Recovery is optional. Persist a successful, stable catalog probe
+            # independently, leaving the failed edit and all evidence untouched.
+            verified = None
+            warning = "Catalog refreshed. The previous edit could not be verified. Keep any backup for manual review."
+            try:
+                current = await asyncio.to_thread(Path(mf.file_path).stat)
+            except OSError as error:
+                raise HTTPException(409, "File unavailable during verification. Please rescan.") from error
+            if file_identity(current) != file_identity(after):
+                raise HTTPException(409, "File changed during verification. Please rescan.") from exc
+    if release_snapshot:
+        # Only reserve a writer for the short catalog update, never for a
+        # native probe, share access or checksum. Commit the evidence with it.
+        await reserve_sqlite_writer(db)
+    if entry:
+        entry.evidence = dict(verified, scanned=True)
+    if prior:
+        await record_rescan(db, job, prior, verified)
     await db.refresh(mf, attribute_names=["show", "issue_records"])
 
     await db.execute(delete(AudioTrack).where(AudioTrack.media_file_id == mf.id))
@@ -244,7 +274,7 @@ async def _refresh_media_file_analysis(db: AsyncSession, mf: MediaFile, current_
     mf.container_format = refreshed_audio.get("container")
     mf.duration_ms = refreshed_audio.get("duration_ms")
     mf.analysis_version = ANALYSIS_VERSION
-    record_subtitles(mf, refreshed_audio, await asyncio.to_thread(sidecar_tracks, mf.file_path))
+    record_subtitles(mf, refreshed_audio, sidecars)
     mf.last_scanned = datetime.now(timezone.utc).replace(tzinfo=None)
     mf.file_size = after.st_size
     mf.last_modified = datetime.fromtimestamp(after.st_mtime)
@@ -255,6 +285,7 @@ async def _refresh_media_file_analysis(db: AsyncSession, mf: MediaFile, current_
 
     await db.flush()
     await db.refresh(mf, attribute_names=["audio_tracks", "show"])
+    return warning
 
 # ============== Dashboard Stats ==============
 
@@ -1009,10 +1040,10 @@ async def rescan_media_file(
     if not mf:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media file not found")
 
-    await _refresh_media_file_analysis(db, mf, current_user)
+    warning = await _refresh_media_file_analysis(db, mf, current_user)
 
     return UpdateDefaultAudioResponse(
-        message="File rescan complete.",
+        message=warning or "File rescan complete.",
         media_file=_build_media_file_response(mf),
     )
 
@@ -1118,7 +1149,8 @@ async def _queue_file_job(db, current_user, file_id, kind, request=None):
         else:
             request.expected_last_scanned = mf.last_scanned
         payload["request"] = request.model_dump(mode="json")
-    return await job_manager.enqueue(db, current_user.id, kind, payload)
+    return await job_manager.enqueue(db, current_user.id, kind, payload,
+                                     selection=(mf.file_path, mf.last_scanned))
 
 
 @router.post("/files/{file_id}/default-audio", response_model=JobResponse, status_code=202)

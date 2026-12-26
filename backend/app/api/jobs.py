@@ -77,6 +77,7 @@ async def edit_history(current_user: Annotated[User, Depends(get_current_user)],
     return {"more": len(entries) > 25, "items": [
         {"id": row.id, "job": row.job_id, "path": row.path, "stage": row.stage, "kind": row.kind,
          "created_at": row.created_at, "flags": row.evidence.get("original_flags", []),
+         "reverified_by": row.evidence.get("reverified_by"),
          "saved": row.evidence.get("saved"), "temporary": row.evidence.get("temporary"),
          "backup": row.evidence.get("backup"), "verified_output": bool(row.evidence.get("output"))}
         for row in entries[:25]]}
@@ -129,9 +130,10 @@ async def queue_delete_backup(edit_id: int, request: DeleteBackupRequest,
         if request.key != review_key("delete_backup", entry, media.id, actual, backup):
             raise HTTPException(409, "Backup review expired. Review the edit again.")
         return await job_manager.enqueue(db, user_id, "delete_backup",
-            {"edit_id": edit_id, "file_id": file_id, "reviewed": actual, "confirmed_backup": backup, "key": request.key})
+            {"edit_id": edit_id, "file_id": file_id, "reviewed": actual, "confirmed_backup": backup, "key": request.key},
+            selection=(media.file_path, media.last_scanned))
     except HTTPException as exc:
-        if exc.status_code == 404:  # Unknown and other owners' edits leave no history.
+        if exc.status_code in (401, 404, 503):  # No access, unknown edit or catalog unavailable.
             raise
         job_id = await _record_rejection(db, user_id, edit_id, file_id, exc.detail)
         raise HTTPException(exc.status_code, f"Deletion rejected (job #{job_id}). {exc.detail}", headers=exc.headers) from exc
@@ -152,7 +154,8 @@ async def queue_restore(edit_id: int, request: RestoreRequest,
     if request.key != review_key("restore", entry, media.id, actual, backup):
         raise HTTPException(409, "Restore target changed. Review the backup again.")
     return await job_manager.enqueue(db, current_user.id, "restore",
-        {"edit_id": entry.id, "file_id": media.id, "reviewed": actual, "confirmed_backup": backup, "key": request.key})
+        {"edit_id": entry.id, "file_id": media.id, "reviewed": actual, "confirmed_backup": backup, "key": request.key},
+        selection=(media.file_path, media.last_scanned))
 
 
 @router.get("/{job_id}/changes")

@@ -107,8 +107,10 @@ async def tag_preview(file_id: int, track_index: int, user: Account, db: Databas
 
 @router.post("/tag", response_model=JobResponse, status_code=202)
 async def tag(file_id: int, track_index: int, approval: TagApproval, user: Account, db: Database):
-    plan = await tag_preview(file_id, track_index, user, db)
+    file, track = await owned_track(db, user.id, file_id, track_index)
+    plan = await asyncio.to_thread(preview, file, track)
     if plan["key"] != approval.key:
         raise HTTPException(409, "The language plan is stale. Review it again.")
     return await jobs.job_manager.enqueue(db, user.id, "language_tag",
-                                          dict(file_id=file_id, track_index=track_index, key=approval.key))
+                                          dict(file_id=file_id, track_index=track_index, key=approval.key),
+                                          selection=(file.file_path, file.last_scanned))

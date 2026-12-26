@@ -1,7 +1,7 @@
 """Write-ahead edit evidence and explicitly reviewed, single-worker restores."""
 import asyncio
 import hashlib
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import errno
 import os
 import logging
@@ -18,6 +18,7 @@ from sqlalchemy import select
 from app.config import get_settings
 from app.core import media_access
 from app.core.job_context import current_job
+from app.models.engine import reserve_sqlite_writer
 from app.models.entities import EditRecord, MediaFile
 
 logger = logging.getLogger(__name__)
@@ -227,6 +228,7 @@ def checkpoint(stage, record_id=None, *, path=None, kind=None, **evidence):
 
     async def save():
         async with jobs.async_session_maker() as db:
+            await reserve_sqlite_writer(db)
             if record_id is None:
                 entry = EditRecord(user_id=job.user_id, job_id=job.job_id, path=str(path),
                                    kind=kind, stage=stage, evidence=evidence)
@@ -257,26 +259,73 @@ class ChecksumMismatch(ValueError):
     """The file bytes do not match the checksum recorded at edit time."""
 
 
-def check_content(path, expected, digest, *, settle=False):
-    """Only allow mtime drift with a stable, pinned, byte-identical file."""
-    current = _check_copy(path.lstat(), expected, str(path), allow_mtime=settle)
-    if settle and current == expected:
-        return current
-    if not digest or path.resolve(strict=True) != path:
-        raise ValueError("Missing evidence or redirected path")
+@contextmanager
+def _pinned_reader(path, expected, label, *, refresh_on_open=False):
+    if path.resolve(strict=True) != path:
+        raise ValueError(f"Redirected {label}")
+    _check_copy(path.lstat(), expected, label)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     with os.fdopen(os.open(path, flags), "rb") as stream:
-        _check_copy(os.fstat(stream.fileno()), current, "opened file")
-        if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
-            raise ChecksumMismatch("SHA-256 mismatch")
-        _check_copy(os.fstat(stream.fileno()), current, "hashed file")
-    _check_copy(path.lstat(), current, "verified path")
-    if current != expected:
-        logger.warning("Verified late mtime by SHA-256 path=%s expected=%s actual=%s", path, expected, current)
+        current = _check_copy(os.fstat(stream.fileno()), expected, f"opened {label}", allow_mtime=refresh_on_open)
+        _check_copy(path.lstat(), current, label)
+        yield stream, current
+        _check_copy(os.fstat(stream.fileno()), current, f"hashed {label}")
+    _check_copy(path.lstat(), current, f"verified {label}")
+    if path.resolve(strict=True) != path:
+        raise ValueError(f"Redirected {label}")
+
+
+def _verify_digest(stream, digest, label):
+    if not digest or hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+        raise ChecksumMismatch(f"{label} SHA-256 mismatch")
+
+
+def check_content(path, expected, digest):
+    """Confirmation, cleanup and restore never accept a different timestamp."""
+    with _pinned_reader(path, expected, str(path)) as (stream, current):
+        _verify_digest(stream, digest, str(path))
     return current
 
 
-def verify_install(entry, before, after):
+def verify_installed_files(source, expected, output_digest, backup, saved, backup_digest, *, require_hash=False):
+    """Snapshot the pair, then bind any new timestamp to both pre-install digests."""
+    files = [(source, expected, output_digest, "installed output")]
+    if backup is not None:
+        files.append((backup, saved, backup_digest, "installed backup"))
+    observed = []
+    for path, recorded, digest, label in files:
+        if not recorded or not digest or path.resolve(strict=True) != path:
+            raise ValueError(f"Missing evidence or redirected {label}")
+        actual = _check_copy(path.lstat(), recorded, label, allow_mtime=True)
+        observed.append(actual)
+        require_hash = require_hash or actual != recorded
+    if require_hash:
+        # Opening a share can itself refresh mtime. Accept at most one new
+        # value per file, before either read. Pin both files for both hashes.
+        with ExitStack() as stack:
+            readers = []
+            for i, (path, recorded, digest, label) in enumerate(files):
+                stream, opened = stack.enter_context(_pinned_reader(
+                    path, observed[i], label, refresh_on_open=observed[i] == recorded))
+                observed[i] = opened
+                readers.append((stream, digest, label))
+                if opened != recorded:
+                    job = current_job.get()
+                    backup_log.info("Media job=%s checking late %s mtime by SHA-256 path=%r expected=%s actual=%s",
+                                    job.job_id if job else None, label, str(path), recorded, opened)
+            for reader in readers:
+                _verify_digest(*reader)
+    for (path, recorded, _, label), actual in zip(files, observed, strict=True):
+        if path.resolve(strict=True) != path:
+            raise ValueError(f"Redirected {label}")
+        _check_copy(path.lstat(), actual, label)
+        if actual != recorded:
+            backup_log.info("Verified late %s mtime by SHA-256 path=%r expected=%s actual=%s",
+                            label, str(path), recorded, actual)
+    return observed[0], observed[1] if backup is not None else None
+
+
+def verify_install(entry, before, after, *, require_hash=False):
     """Bind analysis to the exact output and backup of this job."""
     evidence = entry.evidence
     source = Path(entry.path)
@@ -285,9 +334,10 @@ def verify_install(entry, before, after):
     try:
         if before[:3] != expected[:3] or after[:3] != expected[:3] or (before != after and after == expected):
             raise ValueError("Unexpected identity during analysis")
-        output = check_content(source, expected, evidence["output_sha256"], settle=True)
-        saved = check_content(backup, evidence["backup_identity"], evidence["backup_sha256"], settle=True)
-        if output != after or identity(source) != output or identity(backup) != saved:
+        output, saved = verify_installed_files(
+            source, expected, evidence["output_sha256"], backup, evidence["backup_identity"],
+            evidence["backup_sha256"], require_hash=require_hash)
+        if output != after:
             raise ValueError("Identity changed during verification")
         return dict(evidence, output=output, backup_identity=saved)
     except (ValueError, OSError, RuntimeError) as exc:

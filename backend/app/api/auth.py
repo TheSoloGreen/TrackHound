@@ -160,16 +160,21 @@ async def get_authenticated_user(
     if user is None:
         raise credentials_exception
 
-    if await db.get(RevokedSession, _session_digest(credentials.credentials)):
+    digest = _session_digest(credentials.credentials)
+    if await db.get(RevokedSession, digest):
         raise credentials_exception
     if payload.get("ver", 0) != user.auth_version:
         raise credentials_exception
-    if payload.get("method", "plex") == "plex":
+    method = payload.get("method", "plex")
+    if method == "plex":
         if not user.plex_user_id:
             raise credentials_exception
         await require_session_plex_user(user.plex_user_id, db)
-    elif payload.get("method") != "password" or not user.password_hash:
+    elif method != "password" or not user.password_hash:
         raise credentials_exception
+    # A standalone queue admission can outlive a read snapshot or a session
+    # while hashing a large backup. Keep verified facts only, never the token.
+    db.info["queue_auth"] = (user.id, user.auth_version, method, digest, payload.get("exp"))
     return user
 
 
@@ -181,6 +186,7 @@ async def get_session_user(
     if config and not config.auth_required:
         owner = await db.get(User, config.owner_user_id)
         if owner:
+            db.info["queue_auth"] = (owner.id, owner.auth_version, None, None, None)
             return owner
         raise HTTPException(status_code=503, detail="Shared library account is unavailable.")
     # Missing configuration fails closed; startup creates the default once.
@@ -196,6 +202,26 @@ async def get_current_user(
     if (config is None or config.auth_required) and user.must_change_password:
         raise HTTPException(status_code=403, detail="Change the initial password in Account before using TrackHound.")
     return user
+
+
+async def recheck_queue_auth(db, user_id):
+    proof = db.info.get("queue_auth")
+    if proof is None:  # Internal callers have no HTTP session.
+        return
+    uid, version, method, digest, expires = proof
+    login = method is not None
+    config = await db.get(InstanceSettings, 1, populate_existing=True)
+    user = await db.get(User, user_id, populate_existing=True)
+    if (not user or uid != user_id or version != user.auth_version
+            or login != (config is None or config.auth_required)
+            or (not login and config.owner_user_id != user_id)
+            or (login and (user.must_change_password or type(expires) is not int or expires <= time.time()
+                           or await db.get(RevokedSession, digest, populate_existing=True)))
+            or (method == "password" and not user.password_hash)
+            or (method == "plex" and not user.plex_user_id)):
+        raise HTTPException(401, "Account access changed. Sign in again before queuing work.")
+    if method == "plex":
+        await require_session_plex_user(user.plex_user_id, db)
 
 
 @router.get("/config")

@@ -20,7 +20,7 @@ from threading import Lock
 from app.core.analyzer import normalize_language
 from app.core.job_context import current_job
 from app.core.recovery import (BackupVerificationError, checkpoint, copy_working_file, identity, match_permissions,
-                               preserve_exclusive, working_directory)
+                               preserve_exclusive, verify_installed_files, working_directory)
 from app.core.audio_roles import audio_role, select_main_track
 
 _edit_lock = Lock()
@@ -208,7 +208,6 @@ def write_and_probe_staged(work, created, probe, command, timeout, *, source, or
             # Reopen before probing so remote attributes can refresh. Only mtime
             # may settle here. Never retry or adopt a new identity during a probe.
             previous = seen[3]
-            drift = unstable
             for _ in range(5):
                 time.sleep(0.1)
                 with os.fdopen(os.open(work, flags), "rb") as reader:
@@ -216,24 +215,24 @@ def write_and_probe_staged(work, created, probe, command, timeout, *, source, or
                 current = _check_staged(work, pinned, "settling", settling=True)
                 if previous == sample[3] == current[3]:
                     break
-                drift = True
                 logger.warning("Staged mtime settling before probe for %s: %s -> %s -> %s",
                                work, previous, sample[3], current[3])
                 previous = current[3]
             else:
                 raise AudioTrackRemovalError("Staged mtime did not stabilize before verification. The original was retained.")
-            if drift:
-                with os.fdopen(os.open(work, flags), "rb") as reader:
-                    _check_staged(work, current, "before rehash", os.fstat(reader.fileno()))
-                    _check_staged(work, current, "before rehash")
-                    if _digest(reader, first.st_size) != fingerprint:
-                        logger.error("Staged content changed while settling %s", work)
-                        raise AudioTrackRemovalError("Staged content changed before verification. The original was retained.")
-                    _check_staged(work, current, "after rehash", os.fstat(reader.fileno()))
-                _check_staged(work, current, "after rehash")
-                if unstable:
-                    logger.warning("Media edit job=%s initial SHA-256 verified by independent edit and stable rehash path=%r",
-                                   job.job_id if job else None, str(work))
+            # A same-size rewrite can land in the same filesystem clock tick
+            # as the writer. Always read back through a fresh, pinned descriptor.
+            with os.fdopen(os.open(work, flags), "rb") as reader:
+                _check_staged(work, current, "before rehash", os.fstat(reader.fileno()))
+                _check_staged(work, current, "before rehash")
+                if _digest(reader, first.st_size) != fingerprint:
+                    logger.error("Staged content changed while settling %s", work)
+                    raise AudioTrackRemovalError("Staged content changed before verification. The original was retained.")
+                _check_staged(work, current, "after rehash", os.fstat(reader.fileno()))
+            _check_staged(work, current, "after rehash")
+            if unstable:
+                logger.warning("Media edit job=%s initial SHA-256 verified by independent edit and stable rehash path=%r",
+                               job.job_id if job else None, str(work))
             _check_staged(work, current, "before probe", os.fstat(fd))
             _check_staged(work, current, "before probe")
             inventory = probe(str(work))
@@ -276,8 +275,10 @@ def publish_verified(source, work, backup, original, record, output, fingerprint
     with edit_step("Creating or verifying the exclusive backup", source, backup):
         backup_hash = hashlib.sha256()
         saved = preserve_exclusive(source, backup, original, backup_hash) if backup else None
+    output_digest = fingerprint.hex()
+    backup_digest = backup_hash.hexdigest() if backup else None
     checkpoint("replacing", record, output=output, backup_identity=saved,
-               output_sha256=fingerprint.hex(), backup_sha256=backup_hash.hexdigest() if backup else None)
+               output_sha256=output_digest, backup_sha256=backup_digest)
     with edit_step("Rechecking files before replacement", source, backup):
         refreshed = _verify_late_timestamp(work, output, fingerprint)
         if refreshed != output:
@@ -292,11 +293,19 @@ def publish_verified(source, work, backup, original, record, output, fingerprint
         _check_staged(work, output, "before replacement")
     with edit_step("Atomic replacement of the original", source, backup):
         work.replace(source)
-    with edit_step("Checking the installed output", source, backup):
-        if identity(source) != output:
-            raise AudioTrackRemovalError("Unexpected output. Inspect the source and backup.")
-    checkpoint("completed", record)
-    return output
+    try:
+        installed, retained = verify_installed_files(
+            source, output, output_digest, backup, saved, backup_digest, require_hash=True)
+    except (OSError, ValueError, RuntimeError) as exc:
+        job = current_job.get()
+        logger.exception("Media edit job=%s post-replacement verification failed edit=%s source=%r "
+                         "backup=%r expected_output=%s expected_backup=%s",
+                         job.job_id if job else None, record, str(source), str(backup), output, saved)
+        raise AudioTrackRemovalError(
+            "The file was replaced, but verification failed before the catalog refresh. "
+            "Preserve the edited file and any backup. Check the container log before retrying.") from exc
+    checkpoint("completed", record, output=installed, backup_identity=retained)
+    return installed
 
 
 def set_default_track_by_index(file_path: str, audio_tracks: list[dict], track_index: int,

@@ -5,6 +5,12 @@ from sqlalchemy.engine import URL, make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 
+async def reserve_sqlite_writer(db):
+    """Start a fresh SQLite transaction that cannot need a WAL snapshot upgrade."""
+    if db.get_bind().dialect.name == "sqlite":
+        await db.connection(execution_options={"sqlite_transaction_mode": "IMMEDIATE"})
+
+
 def create_database_engine(url: str | URL, *, echo: bool = False):
     sqlite = make_url(url).get_backend_name() == "sqlite"
     engine = create_async_engine(
