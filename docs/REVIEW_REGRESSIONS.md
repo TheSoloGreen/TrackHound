@@ -1,5 +1,20 @@
 # Library review regression checks
 
+## 1.4.2 remote share and queue checks
+
+1. On a disposable two-track MKV, remove the first track and make the second
+   the default. Simulate a timestamp change just after replacement, including
+   a delayed backup timestamp. Verify both SHA-256 values, the retained
+   streams, the refreshed catalog and the edit record before reviewing cleanup.
+2. Change bytes at the same size, swap a file, add a link or move a timestamp
+   again during verification. Check the log and confirm that no cleanup runs.
+3. Rescan a file with the prior combined edit failure. Only complete evidence,
+   matching tracks and two stable checksum reads may allow a fresh review.
+   Check that the failure is retained and review still requires confirmation.
+4. Commit scan progress between edit preflight and admission on another SQLite
+   connection. Check for one reservation, refusal of duplicate or stale requests
+   and a bounded busy response with no queued job if a writer holds the lock.
+
 ## 1.1.0 release checklist
 
 Follow the [post-upgrade checklist](OPERATIONS.md#post-upgrade-checklist). Test automatic requests against simulated managers only. Verify a missing language, a locally fixable default, an untagged score, an uncertain main track, a pending download, a failed submission and an imported file that still lacks required dialogue. Confirm opt-out prevents new requests.

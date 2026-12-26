@@ -177,14 +177,19 @@ async def _refresh_media_file_analysis(db: AsyncSession, mf: MediaFile, current_
                                        release_snapshot=True) -> None:
     """Re-analyze one media file and refresh audio track + issue metadata."""
     from app.core.job_context import current_job
+    from app.core.edit_recheck import pending_install, recheck_install
     from app.core.recovery import verify_install
+    from app.models.engine import reserve_sqlite_writer
     from app.models.entities import EditRecord
     job = current_job.get()
     entry = None
+    prior = None
     if job and job.kind in ("remove_audio", "default_audio", "language_tag", "batch"):
         entry = await db.scalar(select(EditRecord).where(
             EditRecord.job_id == job.job_id, EditRecord.user_id == current_user.id,
             EditRecord.path == mf.file_path, EditRecord.stage == "completed"))
+    elif job and job.kind == "rescan_file" and job.user_id == current_user.id:
+        prior = await pending_install(db, mf, current_user.id)
     analyzer = AudioAnalyzer()
     # Worker sessions use expire_on_commit=False. Release the read snapshot
     # before probing so queue admissions cannot invalidate a SQLite WAL upgrade.
@@ -206,7 +211,6 @@ async def _refresh_media_file_analysis(db: AsyncSession, mf: MediaFile, current_
                 if file_identity(before) != file_identity(after):
                     raise AudioAnalysisError("File changed again during analysis. Preserve the backup and rescan.")
                 verified = await asyncio.to_thread(verify_install, entry, file_identity(before), file_identity(after))
-            entry.evidence = dict(verified, scanned=True)
         if file_identity(before) != file_identity(after):
             raise AudioAnalysisError("File changed during analysis. Please rescan it again.")
     except (AudioAnalysisError, OSError) as exc:
@@ -218,7 +222,20 @@ async def _refresh_media_file_analysis(db: AsyncSession, mf: MediaFile, current_
             detail=f"Analysis could not be refreshed; previous metadata was preserved. {exc}",
         ) from exc
     refreshed_tracks = refreshed_audio.get("audio_tracks", [])
-
+    sidecars = await asyncio.to_thread(sidecar_tracks, mf.file_path)
+    if prior:
+        verified = await asyncio.to_thread(recheck_install, prior, file_identity(before), file_identity(after),
+                                           refreshed_tracks, job.job_id)
+        if job.cancelled.is_set():
+            raise HTTPException(409, "Rescan cancelled. The previous edit still needs review.")
+    if release_snapshot:
+        # Only reserve a writer for the short catalog update, never for a
+        # native probe, share access or checksum. Commit the evidence with it.
+        await reserve_sqlite_writer(db)
+    if entry:
+        entry.evidence = dict(verified, scanned=True)
+    if prior:
+        prior.stage, prior.evidence = "completed", verified
     await db.refresh(mf, attribute_names=["show", "issue_records"])
 
     await db.execute(delete(AudioTrack).where(AudioTrack.media_file_id == mf.id))
@@ -244,7 +261,7 @@ async def _refresh_media_file_analysis(db: AsyncSession, mf: MediaFile, current_
     mf.container_format = refreshed_audio.get("container")
     mf.duration_ms = refreshed_audio.get("duration_ms")
     mf.analysis_version = ANALYSIS_VERSION
-    record_subtitles(mf, refreshed_audio, await asyncio.to_thread(sidecar_tracks, mf.file_path))
+    record_subtitles(mf, refreshed_audio, sidecars)
     mf.last_scanned = datetime.now(timezone.utc).replace(tzinfo=None)
     mf.file_size = after.st_size
     mf.last_modified = datetime.fromtimestamp(after.st_mtime)
@@ -1118,7 +1135,8 @@ async def _queue_file_job(db, current_user, file_id, kind, request=None):
         else:
             request.expected_last_scanned = mf.last_scanned
         payload["request"] = request.model_dump(mode="json")
-    return await job_manager.enqueue(db, current_user.id, kind, payload)
+    return await job_manager.enqueue(db, current_user.id, kind, payload,
+                                     selection=(mf.file_path, mf.last_scanned))
 
 
 @router.post("/files/{file_id}/default-audio", response_model=JobResponse, status_code=202)

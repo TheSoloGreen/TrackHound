@@ -75,6 +75,11 @@ Payloads contain catalog IDs and reviewed options, never saved Plex credentials.
 Plex credentials and current preferences are loaded when work executes; write
 gates, file snapshots, ownership, and reviewed removal policies are checked again.
 Queued selections that have become stale fail for fresh review.
+On SQLite, standalone requests start a short write transaction after their
+read-only checks. A scan can keep running. If another writer holds the catalog
+through four attempts, the request returns HTTP 503 and no job is queued.
+Wait briefly and retry. A selection that changed during admission requires
+fresh review. Retrying the lock never repeats a media operation.
 
 Graceful shutdown stops read-only work cooperatively and waits for a running
 native write. TrackHound stops and reaps a timed-out MediaInfo probe after 60 seconds,
@@ -339,8 +344,8 @@ If only the staged modification time changes at the final check after backup,
 TrackHound reopens the file and compares a fresh SHA-256 hash with the first
 one. The log records `late staged mtime verified by SHA-256` on success.
 TrackHound saves the updated file identity for recovery and rechecks the
-source, backup and staged file before replacement. Any further drift stops
-the edit. This extra read can take time on a remote share.
+source, backup and staged file before replacement. Any further drift before
+replacement stops the edit. This extra read can take time on a remote share.
 A change of file, size or link count, a checksum mismatch, or a change
 during the stable reread or probe stops the edit. Keep the original and any
 backup. Record the job ID, stage and changed fields from Jobs and the
@@ -367,10 +372,24 @@ ownership restrictions.
 A successful replacement and a successful library refresh are separate steps.
 If the edit journal says completed but Jobs reports a failed refresh, preserve
 both files, rescan and check the resulting tracks before deciding what to do.
-During the immediate post-edit refresh, a late modification time can be accepted
-only for the same single-link file with the same size and matching SHA-256.
-An unstable analysis is discarded and repeated once. Recovery uses the updated
-identities only after the new analysis succeeds.
+Immediately after replacement and during the post-edit scan, TrackHound checks
+the installed MKV and original backup. A late modification time triggers full
+SHA-256 reads of both files. Both must stay at their recorded paths with one
+link, the same device, inode and size, and a stable timestamp throughout the
+reads. An unstable analysis is discarded and repeated once. The journal records
+the verified identities. Cleanup still needs a successful post-edit scan.
+
+For a previous combined track removal and default change that failed with
+**Unexpected output. Inspect the source and backup.**, preserve both files.
+Run **Rescan File** on that individual file in **Files**. The latest edit must
+match the retained failed job, its exact selection and the same catalog file.
+TrackHound checks that only the installed timestamp moved, verifies both
+checksums and confirms the retained tracks, default and requested language
+tags. **Jobs → Edit history and backup recovery** shows the verifying rescan.
+The original job remains failed. This rescan writes no media and queues no
+deletion. Library scans, interrupted edits, unrelated errors and missing
+evidence cannot promote a review. If verification fails, keep both files
+for manual review and check the log for the job and edit numbers.
 
 **Review backup** checks the recorded path again. If only the backup
 timestamp changed, review and confirmation each verify the full backup
@@ -381,7 +400,7 @@ a changed backup and permission problems have separate messages. Check
 the share and any temporary path before drawing conclusions about a missing
 backup. The recorded path alone cannot establish who removed a file.
 
-A confirmed deletion refused before queue admission appears in Jobs as
+A confirmed deletion refused by the file safety checks appears in Jobs as
 **rejected** with the reason and job number. No deletion runs for that
 request. Opening or cancelling a review creates no job. Old confirmation
 keys expire on upgrade, so finish pending restores and deletions first.

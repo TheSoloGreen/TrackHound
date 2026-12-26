@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.2
+
+- Remote shares can report a new modification time immediately after replacing an MKV. TrackHound now checks both the installed file and backup against the recorded SHA-256 checksums before accepting a timestamp change. A different file, link, size, checksum or unstable read stops verification.
+- If a combined removal and default change failed with “Unexpected output. Inspect the source and backup.” keep both files and use **Files → Rescan File**. When the original job, edit record, tracks and both checksums agree, edit history shows the verifying rescan. The original job stays failed. Check playback before separately reviewing and confirming any backup deletion.
+- A scan progress update can no longer leave a standalone SQLite queue request using an obsolete read snapshot. A busy catalog gets a short retry window. An outdated selection needs fresh review. No media edit is retried.
+
+Use `ghcr.io/thesologreen/trackhound:1.4.2` with your existing data and keys. No database migration is required from v1.4.1. Finish active work before upgrading. Test with a disposable MKV on your share.
+
 ## 1.4.1
 
 - If only the staged MKV timestamp changes during the first checksum, TrackHound independently repeats the edit from the original. Both outputs and a stable reread must match before verification continues. This check needs an anonymous temporary file on the media volume. Allow extra time on remote shares.

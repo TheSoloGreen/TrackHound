@@ -195,7 +195,26 @@ async def get_current_user(
     config = await instance_settings(db)
     if (config is None or config.auth_required) and user.must_change_password:
         raise HTTPException(status_code=403, detail="Change the initial password in Account before using TrackHound.")
+    # Standalone queue admissions may release a stale SQLite read snapshot.
+    # Keep only the authorization facts needed to recheck it, never the token.
+    login = config is None or config.auth_required
+    db.info["queue_auth"] = (user.id, user.auth_version, login,
+                             _session_digest(credentials.credentials) if login and credentials else None)
     return user
+
+
+async def recheck_queue_auth(db, user_id):
+    proof = db.info.get("queue_auth")
+    if proof is None:  # Internal callers have no HTTP session.
+        return
+    uid, version, login, digest = proof
+    config = await db.get(InstanceSettings, 1, populate_existing=True)
+    user = await db.get(User, user_id, populate_existing=True)
+    if (not user or uid != user_id or version != user.auth_version
+            or login != (config is None or config.auth_required)
+            or (not login and config.owner_user_id != user_id)
+            or (login and (user.must_change_password or not digest or await db.get(RevokedSession, digest)))):
+        raise HTTPException(401, "Account access changed. Sign in again before queuing work.")
 
 
 @router.get("/config")

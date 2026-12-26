@@ -834,6 +834,84 @@ def test_portuguese_default_and_english_second_on_fixed_mode_share(tmp_path, mon
     assert not list(tmp_path.glob(".trackhound-*"))
 
 
+@pytest.mark.parametrize("delta,backup_drift", [(432_294_900, False), (458_898_100, True), (0, True)])
+def test_rename_mtime_is_bound_to_both_checksums_and_journal(remux, monkeypatch, delta, backup_drift):
+    from app.core import recovery
+    source, backup, _ = remux
+    rename = Path.replace
+    saved = {}
+    reads = []
+    verify = recovery.check_content
+
+    def install(path, dest):
+        result = rename(path, dest)
+        assert dest == source
+        info = dest.stat()
+        os.utime(dest, ns=(info.st_atime_ns, info.st_mtime_ns + delta))
+        if backup_drift:
+            _tick(backup)
+        return result
+
+    def check(path, expected, digest):
+        reads.append(path)
+        return verify(path, expected, digest)
+
+    monkeypatch.setattr(Path, "replace", install)
+    monkeypatch.setattr(recovery, "check_content", check)
+    monkeypatch.setattr(audio_fixer, "checkpoint", lambda stage, *a, **kw: saved.update({stage: kw}))
+    audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+    assert reads == [source, backup]
+    assert saved["completed"]["output"] == recovery.identity(source)
+    assert saved["completed"]["backup_identity"] == recovery.identity(backup)
+    assert saved["completed"]["output"][3] - saved["replacing"]["output"][3] == delta
+    assert source.read_bytes() == b"verified remux" and backup.read_bytes() == b"original"
+
+
+@pytest.mark.parametrize("fault", ["output", "backup", "size", "linked", "swapped", "second_timestamp", "io"])
+def test_rename_verification_never_accepts_unstable_files(remux, monkeypatch, caplog, fault):
+    from app.core import recovery
+    source, backup, _ = remux
+    rename, verify = Path.replace, recovery.check_content
+    stages = []
+
+    def install(path, dest):
+        result = rename(path, dest)
+        _tick(source)
+        if fault in ("output", "backup"):
+            victim = source if fault == "output" else backup
+            info = victim.stat()
+            victim.write_bytes(b"X" * info.st_size)
+            os.utime(victim, ns=(info.st_atime_ns, info.st_mtime_ns))
+        elif fault == "size":
+            source.write_bytes(b"short")
+        elif fault == "linked":
+            source.with_suffix(".link").hardlink_to(backup)
+        elif fault == "swapped":
+            other = source.with_suffix(".swap")
+            other.write_bytes(source.read_bytes())
+            rename(other, source)
+        return result
+
+    def check(path, expected, digest):
+        if fault == "io":
+            raise OSError(errno.EIO, "private share error")
+        verify(path, expected, digest)
+        if fault == "second_timestamp" and path == backup:
+            _tick(source)
+
+    monkeypatch.setattr(Path, "replace", install)
+    monkeypatch.setattr(recovery, "check_content", check)
+    monkeypatch.setattr(audio_fixer, "checkpoint", lambda stage, *a, **kw: stages.append(stage))
+    with pytest.raises(audio_fixer.AudioTrackRemovalError, match="file was replaced") as error:
+        audio_fixer.remove_unwanted_audio_tracks(str(source), TRACKS, [0])
+    assert "private share error" not in str(error.value)
+    assert "post-replacement verification failed" in caplog.text and "expected_output=" in caplog.text
+    assert stages == ["writing", "replacing"]
+    assert source.exists() and backup.exists()
+    if fault != "backup":
+        assert backup.read_bytes() == b"original"
+
+
 @pytest.mark.parametrize("tamper", ["output", "backup", "inode", "linked"])
 def test_post_install_timestamp_requires_identical_files(tmp_path, tamper):
     import hashlib

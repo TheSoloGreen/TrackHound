@@ -9,6 +9,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import logging
+import sqlite3
 import time
 
 from fastapi import HTTPException
@@ -31,6 +32,20 @@ def utcnow():
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+async def reserve_admission(db):
+    """Take SQLite's writer lock before counting or inserting any jobs."""
+    conn = await db.connection()
+    timeout = (await conn.exec_driver_sql("PRAGMA busy_timeout")).scalar_one()
+    try:
+        await conn.exec_driver_sql("PRAGMA busy_timeout = 250")
+        # The request can already be inside BEGIN, where BEGIN IMMEDIATE
+        # would be invalid. A zero-row update reserves the writer without
+        # mutating data or discarding any already flushed changes.
+        await conn.exec_driver_sql("UPDATE jobs SET active_key = active_key WHERE 0")
+    finally:
+        await conn.exec_driver_sql(f"PRAGMA busy_timeout = {int(timeout)}")
+
+
 class JobManager:
     def __init__(self):
         self.coordination = asyncio.Lock()
@@ -40,9 +55,41 @@ class JobManager:
         self.execution = None
         self.worker_lock = None
 
-    async def enqueue(self, db, user_id, kind, payload):
-        async with self.coordination:
-            return await self.enqueue_locked(db, user_id, kind, payload)
+    async def enqueue(self, db, user_id, kind, payload, *, selection=None):
+        """Admit a standalone request after a read-only preflight."""
+        if (db.get_bind().dialect.name != "sqlite" or db.in_nested_transaction()
+                or db.new or db.dirty or db.deleted):
+            async with self.coordination:
+                return await self.enqueue_locked(db, user_id, kind, payload)
+
+        from app.api.auth import recheck_queue_auth
+        for attempt in range(4):
+            async with self.coordination:
+                try:
+                    await reserve_admission(db)
+                except OperationalError as exc:
+                    code = getattr(exc.orig, "sqlite_errorcode", None)
+                    if code is None or (code & 0xff) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                        raise
+                    # A scan progress commit can invalidate a WAL read snapshot.
+                    # Waiting on it cannot help. Retry only the reservation in
+                    # a new transaction and repeat the authorization checks.
+                    await db.rollback()
+                    if attempt == 3:
+                        logger.warning("Queue admission busy kind=%s user=%s sqlite_code=%s attempts=4",
+                                       kind, user_id, code)
+                        raise HTTPException(503, "The catalog is busy. No job was queued. Please retry shortly.",
+                                            headers={"Retry-After": "2"}) from exc
+                else:
+                    # Never retry insertion, commit or a physical operation.
+                    await recheck_queue_auth(db, user_id)
+                    if selection is not None:
+                        current = (await db.execute(select(MediaFile.file_path, MediaFile.last_scanned).where(
+                            MediaFile.id == payload["file_id"], MediaFile.user_id == user_id))).one_or_none()
+                        if current != selection:
+                            raise HTTPException(409, "The selection is out of date. Refresh the file and review again.")
+                    return await self.enqueue_locked(db, user_id, kind, payload)
+            await asyncio.sleep(0.05 * (attempt + 1))
 
     async def enqueue_locked(self, db, user_id, kind, payload):
         """Caller holds coordination; commit pending preferences and work together."""
