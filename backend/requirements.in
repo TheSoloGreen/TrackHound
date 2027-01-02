@@ -1,5 +1,5 @@
 # Web framework
-fastapi>=0.168.4
+fastapi>=0.170.4
 uvicorn[standard]>=0.58.0
 
 # Database
@@ -26,4 +26,4 @@ pymediainfo>=8.0.0
 plexapi>=4.15.0
 
 # Configuration
-python-dotenv>=1.0.0
+python-dotenv>=1.2.5
